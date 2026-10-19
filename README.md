@@ -1,37 +1,39 @@
-# cann-eigh
+# CANNJudge · eigh / lstsq 最好版本与真机结论
 
-华为 CANN / 昇腾算子竞赛 —— **eigh**（对称矩阵特征值分解）AscendC 算子实现。
+> 归档日期：2026-10-19 · 来源：本地 `CANNJudge-总库`（68 MB / 2546 文件）
+> 本仓库只放**可复现的最小资产**（源码 + 结论），完整归档在本地总库。
 
-> 私有团队仓库。提交面 = 本仓库 `op_host/` + `op_kernel/` 下的 4 份源码。
+---
 
-## 提交文件（4 份源码文本）
-- `op_kernel/linalg_eigh_tiling.h`
-- `op_kernel/tiling_key_linalg_eigh.h`
-- `op_host/linalg_eigh.cpp`
-- `op_kernel/linalg_eigh.cpp`
+## 1. eigh（`linalg_eigh`）
 
-## 竞赛官方链接
-| 用途 | 链接 |
+| 项 | 值 |
 |---|---|
-| 官网/登录 | https://cannjudge.cn |
-| 报名 | https://competition.gitcode.com/competition/2097551679805423618 |
-| 题目页 | https://cannjudge.cn/public/2026_electronic/eigh |
-| 提交页 | https://cannjudge.cn/public/2026_electronic/eigh/submit |
-| 题目包(ZIP, 免登录) | https://cannjudge.cn/api/problems/6ab0ff0ab0477ec41e34ea53/package |
-| 模板 | https://cannjudge.cn/api/problems/6ab0ff0ab0477ec41e34ea53/template |
+| 平台最好成绩 | **6 / 12 Pass** |
+| 对应提交 | `6ad30b9a193e507d8e5097ed`（2026-10-17 13:46 回滚恢复 6/12，整批 181 s） |
+| 同分提交 | `6ad30845193e507d8e4b9d80`、`6ad30c65193e507d8e51c736`、`6ad30da9193e507d8e53971a`（均 6/12） |
+| 源码位置 | `eigh/best-submit-6of12/`（当前 `submit/code`）、`eigh/versions/20261016-m2-dwfix-largen/`（2 文件快照 + host/tiling） |
+| 关键结论 | n>128 真跑会导致整批 12 case 全部 `FileNotFoundError`；n=200 两个 case 合计 +150 s（各 ~75 s），必须压进墙内；n=256（tc2/tc8）短期无望 |
+| 已排除的优化 | `gm-ub-cache`（+20%）、`vbrow`（+23%）、`colcache`（+20%）在 n≤128 全部负收益 |
 
-## 平台端点（实测）
-公开：`GET /api/problems/{id}` · `/name/{name}?contestId=` · `/{id}/template` · `/{id}/package` · `/{id}/ranking?page=&size=` · `/api/groups/public` · `/api/contests/group/{gid}` · `/api/users/captcha`
-需登录：`POST /api/users/login` · `POST /api/submissions/submit` · `GET /api/submissions/{sid}`
+## 2. lstsq（`linalg_lstsq`，driver=`gels`）
 
-## 算法要点
-- 一维 Jacobi 旋转 + MGS 重正交 + Rayleigh 商精化 + 升序排序
-- 分核维度 = batch；纯 AIV；UB 全驻（n≤128）
-- 提交形态：`POST /api/submissions/submit`，报文含上述 4 份源码字符串
+| 项 | 值 |
+|---|---|
+| 平台最好成绩 | **1 / 12 Pass**（c0 全对，pr=1.0） |
+| 源码位置 | `lstsq/best-submit-1of12/`（= 平台验证不 RE 的干净基线 `v13-mixguard`） |
+| 12 case pr | `1.0, 0, 0.751628, 0,0,0, 0,0,0, 0,0, 0.99875` |
+| 已钉死的根因（W14） | **坏点 = 4 个 batch**：1/2/3 个 batch 全对（V41 pr=0.75），跑满 4 个全错（连 b0–b2 一起毁） |
+| 已钉死的根因（W15） | **b3 对 `solution[3nk]` 的写**是破坏源：写 1 个 float 无害（V47）、写 4 KB 全毁（V48）、写整块全毁（基线）；同数据写到 workspace 无害（V44）；与 GlobalTensor 声明长度无关（V45） |
+| 反常事实 | c0（与 c6 同 shape、time≈208 µs）基线 pr=1.0，c6=0 ⇒ 破坏与 b3 的数据/时长相关，不是纯容量问题 |
+| 累计排除 | 35 类（读/写路径、对齐、并发、单核、UB 越界、MIX、编译器布局、常量折叠、volatile、句柄重建、PRINTF、tiling 读取、residuals 口径、touch 修复、写回旁路、buffer 长度、单次 DMA 上限） |
 
-## 构建
-```bash
-# host 语法门（实测 RC=0）
-g++ -fsyntax-only -std=c++17 -I$ASCEND/x86_64-linux/include -I$ASCEND/include \
-    -I$ASCEND/x86_64-linux/include/ascendc/host_api op_host/linalg_eigh.cpp
-```
+## 3. 真机（CANNLab 910B3）结论
+
+- 平台本身没坏：CANNLab 前端「无法使用」= Chrome DNS 把 `cdn-static.gitcode.com` 解析到死节点（`58.205.193.77/78`），用 `--host-resolver-rules` 固定可达 IP 后恢复。
+- 实例：`DevEnvC_Mkwfh`（a2 / 910B3 / CANN 9.0.0）/ `DevEnvC_cpu90`；额度 658/720 核时、100/100 卡时。
+- 启停 API：`POST https://web-api.gitcode.com/score-proxy/api/v1/shop/third-party/resources/{instance_key}/start?type=cann`（页面需点两次确认）。
+- WebIDE 走 `https://dev.gitcode.com/devdesktop/webide/instance/{id}`（**公网可达**；内网 `10.205.x.x:9300` 不可达）。
+- 远端文件读回：WebIDE 页面内 `fetch('https://127.0.0.1/oss-daf0db…/vscode-remote-resource?path=…')`，**稳定**。
+- 远端命令执行：CDP 驱动 xterm **时好时坏**（字符进 textarea 但 Enter 不提交）⇒ 建议「人工执行一条 + 自动读回」混合模式。
+- `start_time` / `expire_time` / `used_duration` 是**占位值**（每次查询变成查询时刻），不能用于计时。
