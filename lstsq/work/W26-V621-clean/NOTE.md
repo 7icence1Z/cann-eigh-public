@@ -2,7 +2,10 @@
 
 > 来源：`work/W24-V603-vecaxpy`（kernel 420 行，含 Axpy 向量化；线上 latest `6ad71ec9…`）
 > 本版：kernel 419 行，`PRINTF` **0 处**；`pr` 与来源逐位一致（本地 `m=128 n=64 k=4 b=1` 实测）
-> 日期：2026-10-20 · 分支 `feat/w25-crosscheck` · **已上机 1 发（见下）**
+> 日期：2026-10-20 · 分支 `feat/w25-crosscheck`
+> **真机结果：Runtime Error（sid `6ad7254b…`，c0 RE）—— 本变体不可用，仅作判别证据保留。**
+> 判别：只删 PRINTF 的 `W26-V623-noprintf` 同样 RE ⇒ 根因是「删 PRINTF」，不是 UB 守卫。
+> 详见 `docs/W25-交叉验证-20261020.md` §5。
 
 ## 改了什么（两处，零语义变更）
 
