@@ -5,7 +5,11 @@
 
 | 目录 | 一句话 | 基线 | kernel md5 | 线上成绩 |
 |:--|:--|:--|:--|:--|
-| `W21-V245-sanitize` | 删 7 处 PRINTF + 加 UB 容量守卫（零数值变更） | `best-submit-1of12` | `1c46e7be…` | 未提交 |
+| `W21-V245-sanitize` | 删 7 处 PRINTF + 加 UB 容量守卫（失败归档） | `best-submit-1of12` | `1c46e7be…` | **Runtime Error，禁止提交** |
+| `W26-V621-clean` | V603/Axpy + 同一套清洗改动（失败归档） | `W24-V603-vecaxpy` | — | **Runtime Error，禁止提交** |
+| `W26-V623-noprintf` | V603/Axpy 只删 PRINTF（判别归档） | `W24-V603-vecaxpy` | — | **Runtime Error，禁止提交** |
+
+> **当前可用基线**：`W24-V603-vecaxpy`（线上 latest `6ad71ec9…`，pr 均分 0.9919）。上面三份清洗/判别版本只保留实验依据，不得作为平台提交源。
 
 ## W21-V245-sanitize（2026-10-20）
 
