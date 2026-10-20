@@ -24,7 +24,20 @@ workflows/
     工作流钩子.md
     10agent-并行工作流-INDEX.md
 docs/                    # 判分情报与实验报告（W20/W21/十题目标/外部账号经验）
+eigh/                    # eigh 算子工程：best-submit-6of12 / versions/ / CHANGELOG.md（最全的施工史）
+lstsq/                   # lstsq 算子工程：best-submit-1of12 / work/ / trial-ledger.jsonl
+cannlab-真机/            # CANNLab 上机实况、两组并行与接替方案、交接
+op_host/ op_kernel/      # 仓库根的提交面工程（与平台 payload 同构）+ CMakeLists.txt
+关机快照-20261019.md     # W15 收工时的完整状态（额度/账号/坑位）
 ```
+
+## 当前状态（2026-10-20）
+
+- **eigh**：线上 **6/12 Pass**（均分 73.32%），best = `eigh/versions/20261016-m2-dwfix-largen`。
+  已查明它的 **n=200/256 本来就放行**（UB 只占 5%）⇒ 那 4 个 0 分 case 的原因**不在 UB**。
+- **lstsq**：线上 **1/12 Pass**（仅 c0）。
+- **最新动作**：`docs/W21-提交面清洗-20261020.md` —— 两个「提交面清洗版」就绪
+  （`eigh/versions/20261020-clean-noprobe`、`lstsq/work/W21-V245-sanitize`），**未提交平台**（算力要半夜抢）。
 
 ## 快速开始
 
@@ -52,4 +65,7 @@ sed -n 1,80p workflows/gemini4-real-machine/工作流钩子.md
 ## 协作
 
 - 分支：`main` 为稳定；改动走 `feat/<topic>` + PR。
-- 提交前自查：`grep -rE 'sk-[A-Za-z0-9]{16,}|ghp_|cannjudge_auth' .` 必须为空。
+- 提交前自查：`grep -rE 'sk-[A-Za-z0-9]{16,}|ghp_|cannjudge_auth' . --exclude=README.md` 必须为空
+  （不加 `--exclude` 会命中本行说明自身，属正常）。
+- 提交面体检（仓库外工具）：`python ..\tools\static_check.py --dir <版本目录>`
+  （查 UB 预算 / 保护 return / 平台高危词 / 四件 md5；有阻断项就别提交）。
