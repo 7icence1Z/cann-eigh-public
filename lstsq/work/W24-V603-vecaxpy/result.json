@@ -1,0 +1,47 @@
+{
+  "vp": "VP-603",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 产物：cp -r lstsq/work/W20-V228-colscale-lastslot/code -> lstsq/work/W24-V603-vecaxpy/code，再由 evidence/01-port_script.py 做 3 处移植（evS/evV=EVENT_ID3/ID4；QR 每列开头 ubV[0,mA) 清零；3a/3b 标量循环 -> S_V + Axpy(ubC,ubV,-w,mA) + V_MTE3）；md5(code/op_kernel/linalg_lstsq.cpp)=20f0ef8b2d42f74465d6897564e561e7，op_host/CMakeLists 与 V228 逐字节相同（evidence/02-artifacts.txt）",
+    "J2a 本地编译 rc=0：bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W24-V603-vecaxpy/code VP-603 --build-only => rc=0（evidence/03-build_v603_buildonly.log）；V228 基线同法 => rc=0（evidence/04-build_v228_baseline_buildonly.log）",
+    "J2b bit 对比（差异计数=0）：dump solution(256f)+residuals(4f)=1040B；cmp /tmp/vm3-VP-603-v228.bin /tmp/vm3-VP-603-v603.bin => IDENTICAL，两边 md5 均 1db025a3c5d1972f41126c0b60623e66，按 float 逐元素差异 0；batch=2（2080B）md5 均 11771b419512eb479db8ecc3e99c7e5c；m32n16b2（544B）md5 均 4c0d01fab78fd0f2687a761171594c8f（evidence/07-bitcompare.txt, 06-dump-*.bin）",
+    "J2c 基线自身数值（解释运行 rc=1）：V228 与 V603 用执行入口命令 --m=128 --n=64 --k=4 --batch=1 --cores=1 的 [result] 行逐字相同 sol_worst_rel=1.000e+00 margin=9815.568 bad_sol=1 / res_worst_rel=2.701e-02 margin=245.872 bad_res=1；把 lastslot 置 nk-1=0 去掉的对照探针在 m32n16b2 下 [summary] PASS bad_sol=0 bad_res=0 => bad_sol=1 来自 V228 设计特性（lastslot 置 0 与 fp64 golden 不符），非移植引入（evidence/08,09,12）",
+    "J3 diff ≤40：diff --old-line-format='-%L' --new-line-format='+%L' --unchanged-line-format='' V228 V603 | wc -l = 30（diff -u 全量 60 行含 hunk 头/上下文），只含 Axpy 段两处 + ubV 清零 + 2 个事件定义（evidence/02-artifacts.txt, v603-vs-v228.diff）",
+    "J3 32B 对齐（机器可判）：本地 ASCENDC_CPU_DEBUG=1 下 ASCENDC_DEBUG_ASSERT=ASCENDC_ASSERT=raise(SIGABRT) 且 CheckTensorAlignment 按 UB 内偏移判 32B；正变体 m=128（offset=0, mA*4=512B 为 32B 整数倍）运行无 SIGABRT（evidence/10-align_positive.log）；负向对照 Axpy(ubC[1],...) 立即 SIGABRT：'Failed to check dst tensor start address alignment in Axpy, its start address must align with 32 bytes, current start address is 4708'（4708%32=4）（evidence/11-align_negative.log）",
+    "J4 判读表：本地 solution+residuals 逐位相同 => 真机只测 time（目标 time 下降 >=20%）；本地 tikicpulib 无周期计数、wall_ms 是宿主仿真耗时（V603 8.7s vs 基线 4.1s，仿真 V 单元+清零开销），time 收益无法本地判，交 submit/worker 串行真机测；本地 bit 相同不覆盖真机向量 FP 路径，真机若 pr 变则回退"
+  ],
+  "artifacts": [
+    "instances/VP-603/evidence/01-port_script.py",
+    "instances/VP-603/evidence/02-artifacts.txt",
+    "instances/VP-603/evidence/03-build_v603_buildonly.log",
+    "instances/VP-603/evidence/04-build_v228_baseline_buildonly.log",
+    "instances/VP-603/evidence/05a-dump_main_inject.py",
+    "instances/VP-603/evidence/05b-builddump.sh",
+    "instances/VP-603/evidence/05c-mkprobe_align.py",
+    "instances/VP-603/evidence/05d-dump_main.cpp",
+    "instances/VP-603/evidence/06-dump-v228.bin",
+    "instances/VP-603/evidence/06-dump-v603.bin",
+    "instances/VP-603/evidence/06-dump-v228-b2.bin",
+    "instances/VP-603/evidence/06-dump-v603-b2.bin",
+    "instances/VP-603/evidence/06-dump-v228-s32.bin",
+    "instances/VP-603/evidence/06-dump-v603-s32.bin",
+    "instances/VP-603/evidence/07-bitcompare.txt",
+    "instances/VP-603/evidence/08-v603_full_run.log",
+    "instances/VP-603/evidence/09-baseline_full_run.log",
+    "instances/VP-603/evidence/10-align_positive.log",
+    "instances/VP-603/evidence/11-align_negative.log",
+    "instances/VP-603/evidence/12-nolast_probe.log",
+    "instances/VP-603/evidence/v603-vs-v228.diff",
+    "instances/VP-603/notes.md",
+    "/home/wzh/go/cannjudge/lstsq/work/W24-V603-vecaxpy/code/op_kernel/linalg_lstsq.cpp"
+  ],
+  "cost_tokens_est": 42000,
+  "notes": "本实例不提交真机（未调用任何平台接口）。PASS 含义严格限定为 J1-J4：变体成形、编译 rc=0、本地 solution/residuals 与 V228 逐位相同（3 组参数）、diff 30 行、32B 对齐正向+负向对照均成立、判读表要求真机只测 time。真机 pr 与 time>=20% 仍待 submit/worker 串行验证；若真机 pr 变化则该变体作废。运行日志里的 [summary] FAIL 是 V228 基线本条 shape 的既有行为（lastslot 置 nk-1=0 与 fp64 golden 不符，bad_sol=1），不是移植回归。",
+  "exploration": {
+    "node_id": "w24-l3-vecaxpy",
+    "parent": "root",
+    "status": "done",
+    "summary": "V240 Axpy 向量化（+ubV[0,j) 清零）移植到 V228：编译 rc=0，solution+residuals dump 与 V228 逐位相同（1040B md5 1db025a3…，差异 0；另 2 组亦 0），diff 30 行。对齐：offset=0、512B 通过 CheckTensorAlignment，ubC[1] 负向对照 SIGABRT(addr 4708)。V228 同参数本地本就 FAIL（bad_sol=1 源自 lastslot 置 nk-1=0，去掉即 PASS），非移植回归；本地 wall_ms 反为基线 2 倍，time 与真机 pr 待真机。",
+    "card": ""
+  }
+}
