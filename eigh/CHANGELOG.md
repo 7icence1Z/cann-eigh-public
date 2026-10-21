@@ -958,3 +958,45 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
   ② `EPS = 2.22e-16`——已被三次提交证明平台对 deflation 阈值不敏感。
 - **未验证项**：本地无 WSL/CANN，**真编译没跑过**（只做到括号/结构自检，两文件括号净差 `+0`）。
 - 详见 `docs/W21-提交面清洗-20261020.md`。
+
+---
+
+## [2026-10-21] W28 真机排查：aclnn 链路打通 + kernel 加载真相 + PRINTF 的真实代价（**未提交平台**）
+
+- **新增** `versions/20261021-brgvec-noprintf/`：基线 `variants/w28-brg-vec`（kernel `607d3b98…`，3075 行），
+  新 kernel `34c8d79f35f494558712867ddc113947`（3070 行，159977 B），**改动量 −5 行**（只删 `EIGHPROBE`）。
+- **★ 打通了 aclnn 单算子链路**（此前只有 msopst）。`rc=561002` 的真因是 tiling so 路径/命名：
+  `NnopbaseLoadTilingSo` 找 `<ASCEND_CUSTOM_OPP_PATH>/op_impl/ai_core/tbe/op_tiling/lib/linux/aarch64/libcust_opmaster_rt2.0.so`。
+  修法两条缺一不可：① `ASCEND_CUSTOM_OPP_PATH=<build>/tmp/vendors/custom`；
+  ② 把 `op_host/libcustom_ascendc_cust_optiling.so` 复制成该路径的 `libcust_opmaster_rt2.0.so`（`clean` 会清掉，重编后要补）。
+- **★★ kernel 静态编进 `libcust_opapi.so`，vendor 树的 `.o` 运行时根本不被读取**。
+  三重证据：`strings` 统计（旧库 `EIGHP2=0` / 新库 `35` / `.o` 内 `7`）、把 `.o` 清成 1 字节后算子照常运行、
+  `LD_LIBRARY_PATH` 切库后 `bin len` 由 `1018928` → `1085376`。
+  ⇒ **此前"设备 27 ms vs 平台 1987 ms"的长期矛盾有了答案：那段时间真机跑的是 `build-w32`，不是 BRG-VEC。**
+- **三条构建/加载硬事实**（会反复咬人）：① 改 `.cpp` 后普通 `cmake --build` **不重编 kernel**（自定义 target
+  只看自己的依赖戳），必须 `--clean-first`；② `LD_LIBRARY_PATH` 里 `opp/lib` 排在 `$BUILD` 前会用旧库，静默覆盖新构建；
+  ③ 上传包落成 `<dir>/upload.tar.gz/upload.tar.gz`（嵌套一层），解压后必须 `grep -c` 确认脚本真被替换。
+- **★ PRINTF 的真实代价（不是"多打几行字"）**：启用后 kernel json 多出 `"debugOptions":"printf"`、
+  `"debugBufSize":78643200`，且 `workspaceSize ≡ 78643200 + 用户需求`（n=16→78643200、n=64→78863360、n=200×2→82843648）。
+  删掉后：n=16 → **0**、n=64 → **220160**、n=200×2 → **4200448**。
+  **n=16 真机耗时 16.7 ms → 3.302 ms（5×）**，结果逐位不变（`max|AV−VL|=1.245e-07`、`max|VᵀV−I|=4.093e-08`）。
+  ⇒ **此前所有以那 78 MB 为前提的 workspace 布局推断作废；历史真机耗时全部含这份开销，不可跨版本比较。**
+- **n>50 崩溃：14 轮否证，最终确认与 PRINTF 无关**
+  - 第 13 轮用"公共代码双对照 + n=16 作基准"：`EIGHP6 ws-before` → `aread=859` → **`ws-after` 三形状全缺（含 n=16）**
+    ⇒ 启用 PRINTF 时写 `workspace_[0]` 覆盖转储缓冲区，**下一条 PRINTF 崩核**；同时证明 **GM 标量读正常**。
+  - 第 14 轮无 PRINTF 干净内核：n=16 通过；**n=64 / n=200 仍 `vector core exception`**（`fault kernel …_0`，`subErrType:4`）。
+  - **已排除**：PRINTF 混扰、UB 尺寸（n=64 仅 21472 B / 限 188416）、`GetUserWorkspace` 偏移（实测 0）、
+    workspace 空指针、GM 读能力。
+  - **新线索**：kernel json 有 `_0` / `_27` 两个实现，本 harness 只触发 tilingKey `0`（故障核名正是 `…_0`），
+    而平台 n=64 能出 `pr=0.9336`（未崩）⇒ 推断平台走另一条 key。**未验证**，列为低优先级。
+- **方法论教训（本轮最贵）**：① `PRINTF` 是唯一能到宿主的通道，但异常时转储可能被截断，"没打印"≠"没执行"；
+  ② workspace 标记值 + `[WS] head` **不可靠**（核异常时 D-cache 脏行不回写）；③ 本地 hostsim 只预测"会不会崩"、
+  不预测精度（本地 n=64 误差 95% vs 平台 6.64%）；④ 单变量必须真的单变量——本轮多次把"改代码"和
+  "改构建方式 / 改加载库"混在一起，导致三次结论互相矛盾，浪费约 5 轮真机时间；⑤ **先量 `bin len` / `strings` 再谈逻辑**。
+- **待完成**（详见 `docs/W28-真机排查总结-20261021.md` 第八节）：n>50 真机崩溃（低）、n=256 不支持（高，2/12 case）、
+  n=64 的 6.64% 误差（高，缺陷在共享数值核，三个路径变体均未移动该数字）、n=200 的 99.82% 误差（高，算法路径问题）。
+- **待优化**：与榜单最优差 **570×**，热点扫描显示数值核内 `DataCopy = 0`、向量指令 `= 0`，
+  全靠标量 double-double ⇒ 需重写三对角化（向量化 Householder rank-2）、回溯（向量化 GEMM）、
+  分治求解（`dlaed0..6` + `dsteqr`）。分解口径 827 / 244 / 920 ms 属 PRINTF 时代的测量，需重新标定。
+- **文档待修**：`docs/W21-提交面清洗-20261020.md`、`lstsq/work/W21-V245-sanitize/NOTE.md`、
+  `versions/20261020-clean-noprobe/NOTE.md` 中"75 s/case""`.run` 存在即成功"等表述；建议加 `.gitattributes`（`eol=lf`）。
