@@ -24,29 +24,32 @@ workflows/
     工作流钩子.md
     10agent-并行工作流-INDEX.md
 docs/                    # 判分情报与实验报告（W20/W21/十题目标/外部账号经验）
-eigh/                    # eigh 算子工程：best-submit-6of12 / versions/ / CHANGELOG.md（最全的施工史）
+eigh/                    # eigh 算子工程：best-submit-7of12 / best-submit-6of12(回退) / attempts/ / variants/ / CHANGELOG.md
 lstsq/                   # lstsq 算子工程：best-submit-1of12 / work/ / trial-ledger.jsonl
 cannlab-真机/            # CANNLab 上机实况、两组并行与接替方案、交接
 op_host/ op_kernel/      # 仓库根的提交面工程（与平台 payload 同构）+ CMakeLists.txt
 关机快照-20261019.md     # W15 收工时的完整状态（额度/账号/坑位）
 ```
 
-## 当前状态（2026-10-20 16:30 更正）
+## 当前状态（2026-10-22 16:20 更正）
 
 > 平台按 **latest** 计榜（每次提交覆盖线上成绩）。以下为**实测 latest**，不是历史最好。
 
 - **eigh**：线上 **7/12 Pass，均分 82.16%**（`w73-btvec-ok`：向量化回溯 + 放开 n=200；tc6 Pass 1714 ms、tc12 WA 2.01% 1704 ms；12 个 case 用时之和 ≈ 3.75 s）。
   - 上一档 6/12（均分 65.66%，safe128 基态）保留为回退点；差在 n=200 是否真算。
-  pr 分布 `1 / .9336 / 0 / 1 / .9801 / 0 / 1 / .9453 / 0 / 1 / .9804 / 0`。
+  pr 分布 `1 / .9336 / 0 / 1 / 1 / 1 / 1 / .9453 / 0 / 1 / 1 / .9799`（均分 82.16%）。
+  - **per-case 墙实测 < 1958 ms**：1714 ms 能跑，`candidate-w76`（tc3 预测 1958 ms）实测 Runtime Error => 1/12。
+    已重交 `best-submit-7of12` 回退。**任何 case 目标用时必须 <= 1.7 s。**
   **更正**：73.32% 是 2026-10-14 的 A2 版（`eigh/versions/vA2-submitted-20261014`），不是当前。
 - **lstsq**：线上 **8×total−1 + c2 差 28 元素**，pr 均分 **0.9919**（latest `6ad71ec9…`，V603/Axpy，555,533 µs）；
   平台 score 需 12/12 Pass 才非 0，故当前 0 分。
-- **eigh 4 个 0 分 case 的定论**：不是 UB（59,328 B / 7,424 B ≪ 188,416 B），而是
-  **算法慢 → 整批累积超墙**：safe128 整批 181 s → 6/12 Pass；safe200 整批 331 s → 12/12 Fail
-  ⇒ **整批时间墙 ∈ (181, 331] 秒**（W25 VP-615）。
-- **最新动作**：`docs/W25-交叉验证-20261020.md`（与 W21 对照）+ `lstsq/work/W26-V621-clean/`
-  （把 W21 的「删 7 处 PRINTF + UB 守卫」移植到 V603/Axpy 基线，编译 rc=0、数值逐位一致）。
-- **唯一活枝**：lstsq QR 点积 `Mul+ReduceSum`（c2 上占 91.63% 时间，预测 −69~−79%，需先本地验 pr）。
+- **eigh 0 分 case 的现状（2026-10-22 更新）**：只剩 **tc3/tc9（n=256）**，且不是超墙、是
+  **守卫主动返回**（`n>200` => 4 us 返回 => 100% 错）。真机 per-case 墙实测落在
+  **(1714, 1958] ms**（W25 VP-615 的「整批时间墙」推断已被 per-case 口径取代）。
+- **eigh 最新动作**：`docs/W51-跨核并行提速与tc2根因-20261022.md`（回溯向量化、平台 7/12、
+  本地->真机标定 7.77x、n=256 破墙复盘）；分支 `feat/eigh-w73-vec-backtransform`。
+- **eigh 剩余失分归因**：tc2/tc8/tc12 是**符号**问题——48-bit two-float 无法复现 double 的最后 1 bit，
+  导致 D&C deflation 的边界决策与 golden 不同（结构性上限）；tc3/tc9 是**速度**问题（还差 ~15% 才敢放开 n=256）。
 
 ## 快速开始
 
