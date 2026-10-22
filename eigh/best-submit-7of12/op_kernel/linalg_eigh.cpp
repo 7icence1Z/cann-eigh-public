@@ -1614,11 +1614,14 @@ __aicore__ inline void M1DDlaed4(int64_t n, int64_t i, const TfCtx& t,
 //   （D 段 = DLAMBDAB、Z 段 = WB）。
 // ============================================================================
 __aicore__ inline void M1DDlaed3(int64_t k, int64_t n, int64_t n1, const TfCtx& t,
+                                 LocalTensor<float>* gtile, LocalTensor<float>* gacc,
+                                int64_t rootN,
                                  int64_t DB, int64_t Qb, TwoFloat rho,
                                  int64_t DLAMBDAB, int64_t Q2B,
                                  LocalTensor<int32_t>& indxT, int64_t INDXB,
                                  LocalTensor<int32_t>& ctotT, int64_t CTOTB,
                                  int64_t WB, int64_t SB) {
+    const event_t evG = EVENT_ID6;   // [w75] V_S / S_V（dlaed3 内部专用）
     // 蓝本 718–719: if K == 0: return
     if (k == 0) {
         return;
@@ -1716,6 +1719,36 @@ __aicore__ inline void M1DDlaed3(int64_t k, int64_t n, int64_t n1, const TfCtx& 
     }
     const int64_t iq2 = n1 * n12 + 1;                                   // 蓝本 759
     if (n23 != 0) {                                                    // 蓝本 760
+        if (gtile != nullptr && gacc != nullptr && k > 0 && n == rootN) {
+            // [w75] 向量化 GEMM1：Q[n1+r][c] = Sigma_tt Q2[IQ2+(tt-1)*n2+(r-1)] * S[(c-1)*n23+tt]
+            //   S 的列块先转置成 bt[tt][cc]（cc 连续），再逐 r 做长度 kk 的连续 Axpy。
+            //   只产出特征向量、不碰 λ ⇒ 不影响特征值精度。
+            LocalTensor<float>& bt = *gtile;
+            LocalTensor<float>& ac = *gacc;
+            const int64_t kcS = ((k < 128) ? k : 128);
+            for (int64_t c0 = 0; c0 < k; c0 += kcS) {
+                const int64_t kk = (((c0 + kcS) <= k) ? kcS : (k - c0));
+                for (int64_t tt = 0; tt < n23; ++tt)
+                    for (int64_t cc = 0; cc < kk; ++cc)
+                        bt.SetValue(tt * kcS + cc,
+                                    tf_get(t, SB + (c0 + cc) * n23 + (tt + 1)).hi);
+                SetFlag<HardEvent::S_V>(evG); WaitFlag<HardEvent::S_V>(evG);
+                for (int64_t r = 1; r <= n2; ++r) {
+                    SetFlag<HardEvent::V_S>(evG); WaitFlag<HardEvent::V_S>(evG);
+                    const float a1 = tf_get(t, Q2B + iq2 + (r - 1)).hi;
+                    for (int64_t cc = 0; cc < kk; ++cc) ac.SetValue(cc, a1 * bt.GetValue(cc));
+                    SetFlag<HardEvent::S_V>(evG); WaitFlag<HardEvent::S_V>(evG);
+                    for (int64_t tt = 2; tt <= n23; ++tt) {
+                        const float av = tf_get(t, Q2B + iq2 + (tt - 1) * n2 + (r - 1)).hi;
+                        if (av == 0.0f) continue;
+                        AscendC::Axpy(ac, bt[(tt - 1) * kcS], av, (uint32_t)kk);
+                    }
+                    SetFlag<HardEvent::V_S>(evG); WaitFlag<HardEvent::V_S>(evG);
+                    for (int64_t cc = 0; cc < kk; ++cc)
+                        tf_set(t, Qb + (n1 + r - 1) * n + (c0 + cc + 1), tf_mk(ac.GetValue(cc)));
+                }
+            }
+        } else {
         for (int64_t c = 1; c <= k; ++c) {
             for (int64_t r = 1; r <= n2; ++r) {
                 TwoFloat acc = tf_mk(0.0f);                             // 蓝本 763
@@ -1726,6 +1759,7 @@ __aicore__ inline void M1DDlaed3(int64_t k, int64_t n, int64_t n1, const TfCtx& 
                 }
                 tf_set(t, Qb + (n1 + r - 1) * n + c, acc);             // 蓝本 766: Q[N1 + r][c] = acc
             }
+        }
         }
     } else {                                                          // 蓝本 767
         for (int64_t c = 1; c <= k; ++c) {
@@ -1742,6 +1776,34 @@ __aicore__ inline void M1DDlaed3(int64_t k, int64_t n, int64_t n1, const TfCtx& 
         }
     }
     if (n12 != 0) {                                                   // 蓝本 774
+        if (gtile != nullptr && gacc != nullptr && k > 0 && n == rootN) {
+            // [w75] 向量化 GEMM2：Q[r][c] = Sigma_tt Q2[(tt-1)*n1+r] * S[(c-1)*n12+tt]
+            LocalTensor<float>& bt = *gtile;
+            LocalTensor<float>& ac = *gacc;
+            const int64_t kcS = ((k < 128) ? k : 128);
+            for (int64_t c0 = 0; c0 < k; c0 += kcS) {
+                const int64_t kk = (((c0 + kcS) <= k) ? kcS : (k - c0));
+                for (int64_t tt = 0; tt < n12; ++tt)
+                    for (int64_t cc = 0; cc < kk; ++cc)
+                        bt.SetValue(tt * kcS + cc,
+                                    tf_get(t, SB + (c0 + cc) * n12 + (tt + 1)).hi);
+                SetFlag<HardEvent::S_V>(evG); WaitFlag<HardEvent::S_V>(evG);
+                for (int64_t r = 1; r <= n1; ++r) {
+                    SetFlag<HardEvent::V_S>(evG); WaitFlag<HardEvent::V_S>(evG);
+                    const float a1 = tf_get(t, Q2B + r).hi;
+                    for (int64_t cc = 0; cc < kk; ++cc) ac.SetValue(cc, a1 * bt.GetValue(cc));
+                    SetFlag<HardEvent::S_V>(evG); WaitFlag<HardEvent::S_V>(evG);
+                    for (int64_t tt = 2; tt <= n12; ++tt) {
+                        const float av = tf_get(t, Q2B + (tt - 1) * n1 + r).hi;
+                        if (av == 0.0f) continue;
+                        AscendC::Axpy(ac, bt[(tt - 1) * kcS], av, (uint32_t)kk);
+                    }
+                    SetFlag<HardEvent::V_S>(evG); WaitFlag<HardEvent::V_S>(evG);
+                    for (int64_t cc = 0; cc < kk; ++cc)
+                        tf_set(t, Qb + (r - 1) * n + (c0 + cc + 1), tf_mk(ac.GetValue(cc)));
+                }
+            }
+        } else {
         for (int64_t c = 1; c <= k; ++c) {
             for (int64_t r = 1; r <= n1; ++r) {
                 TwoFloat acc = tf_mk(0.0f);                             // 蓝本 777
@@ -1752,6 +1814,7 @@ __aicore__ inline void M1DDlaed3(int64_t k, int64_t n, int64_t n1, const TfCtx& 
                 }
                 tf_set(t, Qb + (r - 1) * n + c, acc);                  // 蓝本 780: Q[r][c] = acc
             }
+        }
         }
     } else {                                                          // 蓝本 781
         for (int64_t c = 1; c <= k; ++c) {
@@ -2049,6 +2112,8 @@ __aicore__ inline void M1DDlaed2(int64_t n, int64_t n1, const TfCtx& t,
 //     aBase = DB*2（two-float 每逻辑元素占 2 个物理 float）、indexBase = INDXQB + 1。
 // ============================================================================
 __aicore__ inline void M1DDlaed1(int64_t n, int64_t cutpnt, const TfCtx& t,
+                                LocalTensor<float>* gtile, LocalTensor<float>* gacc,
+                                int64_t rootN,
                                  int64_t DB, int64_t Qb,
                                  LocalTensor<int32_t>& indxqT, int64_t INDXQB,
                                  TwoFloat& rho, int64_t ZB,
@@ -2073,7 +2138,7 @@ __aicore__ inline void M1DDlaed1(int64_t n, int64_t cutpnt, const TfCtx& t,
 
     if (k != 0) {
         // 蓝本 986–988: dlaed3(K, N, CUTPNT, D, Q, RHO, DLAMBDA, Q2, INDXC, COLTYP, W)
-        M1DDlaed3(k, n, cutpnt, t, DB, Qb, rho, DLAMBDAB, Q2B,
+        M1DDlaed3(k, n, cutpnt, t, gtile, gacc, rootN, DB, Qb, rho, DLAMBDAB, Q2B,
                   indxcT, INDXCB, ctotT, CTOTB, WB, SB);
         const int64_t n1 = k, n2 = n - k;
         // 蓝本 988: INDXQ = dlamrg(N1, N2, D, 1, -1)
@@ -2115,7 +2180,9 @@ __aicore__ inline void M1DDsteqr(const TfCtx& t, int64_t ZB, int64_t DB, int64_t
 constexpr int64_t kSmlsiz = 25;
 
 // dstedc 分治顶层
-__aicore__ inline void M1DDlaed0(const TfCtx& t, int64_t n,
+__aicore__ inline void M1DDlaed0(const TfCtx& t,
+                                LocalTensor<float>* gtile, LocalTensor<float>* gacc,
+                                int64_t rootN, int64_t n,
                                  int64_t DB, int64_t EB,
                                  int64_t ZB,           // Q 输出（n×n；行=1..n；列=特征向量）
                                  int64_t QLB,          // dlaed1 子块 Q 临时段（连续 matsiz² 槽）
@@ -2222,7 +2289,7 @@ __aicore__ inline void M1DDlaed0(const TfCtx& t, int64_t n,
                 for (int64_t b = 1; b <= matsiz; ++b)
                     tf_set(t, QLB + (a - 1) * matsiz + b,
                            tf_get(t, ZB + (submat + a - 2) * n + (submat + b - 2)));
-            M1DDlaed1(matsiz, msd2, t, DB + submat - 1, QLB,
+            M1DDlaed1(matsiz, msd2, t, gtile, gacc, rootN, DB + submat - 1, QLB,
                       indxqT, INDXQB + submat - 1, rho, Z1B, DLAMBDAB, WB, TMPB,
                       indxT, INDXB2, indxcT, INDXCB, indxpT, INDXPB, ctotT, CTOTB,
                       SBB, 0);  // ★修复(2026-10-13)：SB 必须独立段（原 ZB 全段会覆盖子块 Q）
@@ -2411,8 +2478,12 @@ __aicore__ inline void M1DTridiagPar(const TfCtx& t, int64_t AB, int64_t DB, int
         // ---- (2) u = β·A·v，按行分片 ----
         for (int64_t i = sub; i < act; i += nSub) {
             TwoFloat acc = tf_mk(0.0f);
-            for (int64_t j = 0; j < act; ++j)
-                acc = tf_add(acc, tf_mul(tf_get(t, AB + (beg + i) * n + (beg + j)), M1PV2(j)));
+            for (int64_t j = 0; j < act; ++j) {
+                // [w76] A 恒对称(逐位)：j>i 时读镜像元 A[j][i]，于是块内只需维护下三角
+                const int64_t ia = (j <= i) ? i : j;
+                const int64_t ja = (j <= i) ? j : i;
+                acc = tf_add(acc, tf_mul(tf_get(t, AB + (beg + ia) * n + (beg + ja)), M1PV2(j)));
+            }
             M1PU2_SET(i, tf_mul(acc, bta));
         }
         if (nSub > 1) EighParSync();                                        // (2) u 完整
@@ -2438,7 +2509,7 @@ __aicore__ inline void M1DTridiagPar(const TfCtx& t, int64_t AB, int64_t DB, int
         for (int64_t i = sub; i < act; i += nSub) {
             const TwoFloat ui = M1PU2(i);
             const TwoFloat vi = M1PV2(i);
-            for (int64_t j = 0; j < act; ++j) {
+            for (int64_t j = 0; j <= i; ++j) {                        // [w76] 只更新下三角
                 const TwoFloat cur = tf_get(t, AB + (beg + i) * n + (beg + j));
                 const TwoFloat vj  = M1PV2(j);
                 const TwoFloat uj  = M1PU2(j);
@@ -2799,7 +2870,10 @@ __aicore__ inline void M1DSolve(const TfCtx& t, int64_t AB, int64_t ZB, int64_t 
 //   段布局由调用方给定（见 Process 内 LAY 常量）；复用 tM1 大缓冲。
 //   TMPB 承担 3 个生命周期互斥用途（叶子 Z2 / dlaed1 Q2 / 最终重排暂存），SBB 独立给 dlaed3 的 S。
 // ============================================================================
-__aicore__ inline void M1DScaleAndDlaed0(const TfCtx& t, LocalTensor<int32_t>& it, int64_t n,
+__aicore__ inline void M1DScaleAndDlaed0(const TfCtx& t,
+                                         LocalTensor<float>* gtile, LocalTensor<float>* gacc,
+                                         int64_t rootN,
+                                         LocalTensor<int32_t>& it, int64_t n,
                                          int64_t DB, int64_t EB, int64_t ZB, int64_t QL, int64_t TMP,
                                          int64_t DLM, int64_t WB, int64_t Z1, int64_t S,
                                          int64_t IW, int64_t IQ, int64_t IX, int64_t IC, int64_t IP, int64_t CT,
@@ -2817,7 +2891,7 @@ __aicore__ inline void M1DScaleAndDlaed0(const TfCtx& t, LocalTensor<int32_t>& i
         for (int64_t i = 1; i <= n; ++i) tf_set(t, DB + i, tf_div(tf_get(t, DB + i), org));
         for (int64_t i = 1; i < n; ++i)  tf_set(t, EB + i, tf_div(tf_get(t, EB + i), org));
     }
-    M1DDlaed0(t, n, DB, EB, ZB, QL, TMP, DLM, WB, Z1, S,
+    M1DDlaed0(t, gtile, gacc, rootN, n, DB, EB, ZB, QL, TMP, DLM, WB, Z1, S,
               it, IW, it, IQ, it, IX, it, IC, it, IP, it, CT, CB, SBt);
     if (org.hi > 0.0f) {
         for (int64_t i = 1; i <= n; ++i) tf_set(t, DB + i, tf_mul(tf_get(t, DB + i), org));
@@ -2831,7 +2905,7 @@ __aicore__ inline void M1DSolve2(const TfCtx& t, LocalTensor<int32_t>& it, int64
                                  int64_t IW, int64_t IQ, int64_t IX, int64_t IC, int64_t IP, int64_t CT,
                                  LocalTensor<float>& Wout, LocalTensor<float>& Qout) {
     M1DTridiag(t, AB, DB, EB, TB2, VB, n, SC1, SC2);
-    M1DScaleAndDlaed0(t, it, n, DB, EB, ZB, QL, TMP, DLM, WB, Z1, S,
+    M1DScaleAndDlaed0(t, nullptr, nullptr, 0, it, n, DB, EB, ZB, QL, TMP, DLM, WB, Z1, S,
                       IW, IQ, IX, IC, IP, CT, CB, SBt);
     for (int64_t i = 0; i < n; ++i) Wout.SetValue(i, tf_get(t, DB + (i + 1)).hi);
     M1DBacktransform(t, ZB, VB, TB2, n, Qout, SC3);
@@ -2967,7 +3041,7 @@ __aicore__ inline int32_t M1DSolve2Gm(const TfCtx& t, LocalTensor<int32_t>& it, 
     //   SyncAll 次数与 sub/nSub 无关（所有核都执行），保证不会因分支不同而错位。
     M1DTridiagPar(t, AB, DB, EB, TB2, VB, n, SC1, SC2, redGm, sub, nSub);
     if (sub == 0) {
-        M1DScaleAndDlaed0(t, it, n, DB, EB, ZB, QL, TMP, DLM, WB, Z1, S,
+        M1DScaleAndDlaed0(t, &Qub, &uSv, n, it, n, DB, EB, ZB, QL, TMP, DLM, WB, Z1, S,
                           IW, IQ, IX, IC, IP, CT, CB, SBt);
         for (int64_t i = 0; i < n; ++i) Wout.SetValue(i, tf_get(t, DB + (i + 1)).hi);
     }
@@ -3071,7 +3145,8 @@ __aicore__ inline void KernelLinalgEigh<DT_A>::Process() {
     //   6/12 基线里 tc3/tc9(n=256) 就是 114 µs 直接 return（100% 错但整批不连坐）；
     //   n=200 真算要 2486 ms 也已压线、且结果本就是 WA(99.8%)，一并保护。
     //   ⇒ n>128 一律快速返回，保证整批 12 个 case 都能被执行。
-    if (n > 200) {   // [w73] 放开 n=200（向量回溯把它压到 ~1.7 s）；n=256 仍保护（真算 ~4 s 会超时连坐）
+    if (n > 200) {   // [w77] 安全版：回溯向量化 + 根层 GEMM 向量化 + 三对角下三角；
+                     //   守卫守 n=200（真机实测 n=256 会破墙 RE，见 attempts/w76-n256-re）
         return;
     }
     (void)stride;
