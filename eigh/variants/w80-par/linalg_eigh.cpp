@@ -2342,55 +2342,45 @@ __aicore__ inline void M1DDlaed0(const TfCtx& t,
 // [w51-par] 跨核屏障的唯一封装点。AscendC 的 SyncAll 会把所有 AIV 核对齐并
 //   保证 GM 可见性；如果某个 CANN 版本里它的名字/签名不同，只需要改这一行。
 // ============================================================================
-// [w80-par] 跨核屏障：真实现（纯 GM 标量读写 + 有界自旋，不依赖 SyncAll/Dcci 等新 API）
+// [w80-par] 跨核屏障：真实现（纯 GM 标量读写 + 有界自旋，不用 SyncAll/Dcci 等新 API）
+//
+// 注意：AscendC 禁止 __aicore__ 函数引用命名空间级全局变量
+//   （真机报错 "global variable ... is not allowed in aicore function"）
+//   ⇒ 屏障状态全部走参数：bar 由调用方给（每个矩阵组用自己切片的 redGm+128）。
 //
 // 设计要点：
 //   * 用「epoch 递增」而不是「标志位置位」：workspace 里可能残留上一条用例写下的值，
-//     若用固定标志位会被假通过；epoch 只比较 >=，每个核只写自己那一格，天然抗残留。
-//   * 每个矩阵的并行组有自己独立的 red 区（redGm = gmQ + n²，按 b 切片）
-//     ⇒ 组内 nSub 个核同步，组间互不干扰。
-//   * 有界自旋：真机若根本不支持 GM 互见，超时后置「全局放弃」标志并返回 false，
+//     固定标志位会被假通过；epoch 只比较 >=，每核只写自己那一格，天然抗残留。
+//   * 有界自旋：若本机不支持 GM 互见，超时后置「全局放弃」标志并返回 false，
 //     调用方退回串行映射 ⇒ 不会死锁、不会连坐成 Runtime Error。
 // ============================================================================
-__gm__ float* g_parBar = nullptr;   // [0..nSub-1] 各核 epoch，[nSub] 放弃标志
-int64_t g_parSub  = 0;
-int64_t g_parNSub = 1;
-
-__aicore__ inline void EighParSetup(__gm__ float* bar, int64_t sub, int64_t nSub) {
-    g_parBar  = bar;
-    g_parSub  = sub;
-    g_parNSub = nSub;
-}
-
-__aicore__ inline bool EighParAborted() {
-    if (g_parBar == nullptr || g_parNSub <= 1) return false;
-    volatile __gm__ float* bar = (volatile __gm__ float*)g_parBar;
-    return (bar[g_parNSub] != 0.0f);
-}
 
 // 返回 true = 所有 nSub 个核都已到达；false = 超时/已放弃
-__aicore__ inline bool EighParSyncFlag() {
-    if (g_parBar == nullptr || g_parNSub <= 1) return true;
-    volatile __gm__ float* bar = (volatile __gm__ float*)g_parBar;
-    const int64_t nSub = g_parNSub;
+__aicore__ inline bool EighParSyncAt(__gm__ float* bar, int64_t sub, int64_t nSub,
+                                    int64_t spinMax = 8000) {
+    if (bar == nullptr || nSub <= 1) return true;
+    volatile __gm__ float* b = (volatile __gm__ float*)bar;
     // 自己那一格的 epoch+1（防御：残留的荒谬值一律从 1 重新起算）
-    float mine = bar[g_parSub];
+    float mine = b[sub];
     mine = (mine >= 0.0f && mine < 1.0e6f) ? (mine + 1.0f) : 1.0f;
-    bar[g_parSub] = mine;
-    const int64_t spinMax = 8000;       // 最坏 ≈ 百来万次 GM 读 ≈ 数十 ms，且仅在屏障不可用时付一次
+    b[sub] = mine;
     for (int64_t it = 0; it < spinMax; ++it) {
-        if (bar[nSub] != 0.0f) return false;          // 别的核已超时 ⇒ 一起退回
+        if (b[nSub] != 0.0f) return false;            // 别的核已超时 ⇒ 一起退回
         int64_t cnt = 0;
         for (int64_t ss = 0; ss < nSub; ++ss) {
-            if (bar[ss] >= mine) ++cnt;
+            if (b[ss] >= mine) ++cnt;
         }
         if (cnt >= nSub) return true;
     }
-    bar[nSub] = 1.0f;                                  // 自己超时 ⇒ 置全局放弃
+    b[nSub] = 1.0f;                                    // 自己超时 ⇒ 置全局放弃
     return false;
 }
 
-__aicore__ inline void EighParSync() { (void)EighParSyncFlag(); }
+__aicore__ inline bool EighParAbortedAt(__gm__ float* bar, int64_t nSub) {
+    if (bar == nullptr || nSub <= 1) return false;
+    volatile __gm__ float* b = (volatile __gm__ float*)bar;
+    return (b[nSub] != 0.0f);
+}
 
 __aicore__ inline void M1DTridiag(const TfCtx& t, int64_t AB, int64_t DB, int64_t EB,
                                   int64_t TB, int64_t VB, int64_t n,
@@ -2521,7 +2511,7 @@ __aicore__ inline void M1DTridiagPar(const TfCtx& t, int64_t AB, int64_t DB, int
             }
             if (skip) { tf_set(t, TB + k, tf_mk(0.0f)); tf_set(t, EB + k + 1, tf_mk(0.0f)); }
         }
-        if (nSub > 1) EighParSync();                                        // (1) v/β/α 已发布
+        if (nSub > 1) EighParSyncAt(redGm + 128, sub, nSub);                                        // (1) v/β/α 已发布
         const TwoFloat bta = tf_get(t, TB + k);
         if (bta.hi == 0.0f) continue;                              // 所有核读到同一个值 ⇒ 分支一致
         // ---- (2) u = β·A·v，按行分片 ----
@@ -2535,7 +2525,7 @@ __aicore__ inline void M1DTridiagPar(const TfCtx& t, int64_t AB, int64_t DB, int
             }
             M1PU2_SET(i, tf_mul(acc, bta));
         }
-        if (nSub > 1) EighParSync();                                        // (2) u 完整
+        if (nSub > 1) EighParSyncAt(redGm + 128, sub, nSub);                                        // (2) u 完整
         // ---- (3) proj = vᵀu 的跨核部分和 ----
         {
             TwoFloat part = tf_mk(0.0f);
@@ -2543,7 +2533,7 @@ __aicore__ inline void M1DTridiagPar(const TfCtx& t, int64_t AB, int64_t DB, int
             redGm[2 * sub]     = part.hi;
             redGm[2 * sub + 1] = part.lo;
         }
-        if (nSub > 1) EighParSync();                                        // (3) 部分和就绪
+        if (nSub > 1) EighParSyncAt(redGm + 128, sub, nSub);                                        // (3) 部分和就绪
         TwoFloat proj = tf_mk(0.0f);
         for (int64_t s = 0; s < nSub; ++s) {
             TwoFloat p; p.hi = redGm[2 * s]; p.lo = redGm[2 * s + 1];
@@ -2553,7 +2543,7 @@ __aicore__ inline void M1DTridiagPar(const TfCtx& t, int64_t AB, int64_t DB, int
         // ---- (4) u <- u + v·corr，按行分片 ----
         for (int64_t i = sub; i < act; i += nSub)
             M1PU2_SET(i, tf_add(M1PU2(i), tf_mul(M1PV2(i), corr)));
-        if (nSub > 1) EighParSync();                                        // (4) u 最终值
+        if (nSub > 1) EighParSyncAt(redGm + 128, sub, nSub);                                        // (4) u 最终值
         // ---- (5) A -= u vᵀ + v uᵀ，按行分片（u_i/v_i 逐行提到寄存器）----
         for (int64_t i = sub; i < act; i += nSub) {
             const TwoFloat ui = M1PU2(i);
@@ -2566,7 +2556,7 @@ __aicore__ inline void M1DTridiagPar(const TfCtx& t, int64_t AB, int64_t DB, int
                 tf_set(t, AB + (beg + i) * n + (beg + j), tf_sub(cur, d));
             }
         }
-        if (nSub > 1) EighParSync();                                        // (5) A 更新完成
+        if (nSub > 1) EighParSyncAt(redGm + 128, sub, nSub);                                        // (5) A 更新完成
     }
     if (sub == 0) {
         if (n >= 2) tf_set(t, EB + (n - 1), tf_get(t, AB + (n - 1) * n + (n - 2)));
@@ -3088,15 +3078,14 @@ __aicore__ inline int32_t M1DSolve2Gm(const TfCtx& t, LocalTensor<int32_t>& it, 
     //   tridiag(按行并行) → dstedc(串行) → 回溯(按列并行) → MGS(串行)
     //   每个阶段之间 SyncAll：并行段的读写必须先于/后于串行段完成。
     //   SyncAll 次数与 sub/nSub 无关（所有核都执行），保证不会因分支不同而错位。
-    // [w80-par] 本矩阵组的屏障区：redGm 之后 128 偏移处（redGm 只用到 2*nSub≤80 个 float）
-    EighParSetup(redGm + 128, sub, nSub);
+    // [w80-par] 本矩阵组的屏障区 = redGm + 128（redGm 只用 2*nSub≤80 个 float）
     M1DTridiagPar(t, AB, DB, EB, TB2, VB, n, SC1, SC2, redGm, sub, nSub);
     if (sub == 0) {
         M1DScaleAndDlaed0(t, &Qub, &uSv, n, it, n, DB, EB, ZB, QL, TMP, DLM, WB, Z1, S,
                           IW, IQ, IX, IC, IP, CT, CB, SBt);
         for (int64_t i = 0; i < n; ++i) Wout.SetValue(i, tf_get(t, DB + (i + 1)).hi);
     }
-    if (nSub > 1) EighParSync();
+        if (nSub > 1) EighParSyncAt(redGm + 128, sub, nSub);
     // [W28-BRG-VEC] 回溯 + MGS：n 为 8 的倍数时走向量化 UB 快路。向量指令要求
     // 32B 对齐，而 Qub 的行偏移是 r*n*4 字节，故仅当 n%8==0 才成立；
     // 其余 n 回退原标量 GM 实现，保证正确性优先（先 Pass 后性能）。
@@ -3111,9 +3100,9 @@ __aicore__ inline int32_t M1DSolve2Gm(const TfCtx& t, LocalTensor<int32_t>& it, 
     } else {
         M1DBacktransformGm(t, ZB, VB, TB2, n, QoutGm, uSz, sub, nSub);
     }
-    if (nSub > 1) EighParSync();
+        if (nSub > 1) EighParSyncAt(redGm + 128, sub, nSub);
     if (sub == 0) PostMGSAndNormalizeColsGm(QoutGm, n);
-    if (nSub > 1) EighParSync();
+        if (nSub > 1) EighParSyncAt(redGm + 128, sub, nSub);
 
     return 1;
 }
@@ -3228,23 +3217,29 @@ __aicore__ inline void KernelLinalgEigh<DT_A>::Process() {
     int64_t sub         = 0;
     int64_t batchStart  = blkIdx;
     int64_t batchStride = blkNum;
-    if (n > 50 && batch >= 1 && batch <= blkNum && (blkNum % batch) == 0) {
+    // [w80-真机结论 2026-10-22] 跨核 GM 屏障在本机不可用：
+    //   探测通过后，三对角化里的真屏障不收敛（host synchronize 超时），
+    //   根因是 GM 写缺少跨核可见性保证（判题工具链没有 SyncAll，也没有 dcci 类的 flush）。
+    //   ⇒ 默认关闭（kParEnable=false），行为与 w77 完全一致；保留代码供将来有同步 API 时启用。
+    constexpr bool kParEnable = false;
+    if (kParEnable && n > 50 && batch >= 1 && batch <= blkNum && (blkNum % batch) == 0) {
         const int64_t candNSub = blkNum / batch;
         if (candNSub > 1 && candNSub <= 40) {
             __gm__ float* const barProbe =
                 reinterpret_cast<__gm__ float*>(workspace_ + (int64_t)EIGH_WS_PAD_BYTES)
                 + 2 * EighGmTfSlots(n) + n * n + 128;
             barProbe[candNSub] = 0.0f;                       // 清放弃标志
-            EighParSetup(barProbe, blkIdx / batch, candNSub);
-            const bool probeOk = EighParSyncFlag() && EighParSyncFlag();
+            const int64_t probeSub = blkIdx / batch;
+            // [w80b] 探测只自旋 200 轮（≈1 ms）：GM 可见性正常时几十轮就通过；
+            //   不可见时每个核都独立超时 => 全体一致退回串行，且不依赖「放弃标志」跨核可见。
+            const bool probeOk = EighParSyncAt(barProbe, probeSub, candNSub, 200) &&
+                                 EighParSyncAt(barProbe, probeSub, candNSub, 200);
             // 共享放弃标志为权威：有任何一个核超时，所有核一致退回串行
-            if (probeOk && !EighParAborted()) {
+            if (probeOk) {
                 nSub        = candNSub;
                 sub         = blkIdx / batch;
                 batchStart  = blkIdx % batch;
                 batchStride = batch;
-            } else {
-                EighParSetup(nullptr, 0, 1);
             }
         }
     }
@@ -3418,7 +3413,7 @@ __aicore__ inline void KernelLinalgEigh<DT_A>::Process() {
             const int64_t IW = 0, IQ = (n + 8), IX = 2 * (n + 8), IC = 3 * (n + 8);
             const int64_t IP = 4 * (n + 8), CT = 5 * (n + 8);
             for (int64_t j = 0; j < 6 * (n + 8); ++j) it.SetValue(j, 0);
-            if (nSub > 1) EighParSync();   // A 载入完成，进入串行主干（tridiag/dstedc 由 sub==0 执行）
+        if (nSub > 1) EighParSyncAt(redGm + 128, sub, nSub);   // A 载入完成，进入串行主干（tridiag/dstedc 由 sub==0 执行）
             // 注意：这里绝不能 return —— 并行映射下其它核还在等屏障，提前返回会死锁。
             (void)M1DSolve2Gm(tGm, it, n, AB, ZB, VB, DB, EB, TB2, CB, SBt, QL, TMP, DLM, WB, Z1, S,
                             SC1, SC2, SC3, IW, IQ, IX, IC, IP, CT, W, gmQ,
@@ -3449,8 +3444,12 @@ __aicore__ inline void KernelLinalgEigh<DT_A>::Process() {
         }
 
         // [w51-par] 本轮矩阵结束：所有核在此对齐，避免下一轮 A 载入覆盖本轮仍在读的 workspace
-        if (parOk) {
-            if (nSub > 1) EighParSync();
+        //   （redGm 在下面的分支里才有作用域，这里按同一定义重算本矩阵的屏障区）
+        if (nSub > 1) {
+            __gm__ float* const barEnd =
+                reinterpret_cast<__gm__ float*>(workspace_ + (int64_t)EIGH_WS_PAD_BYTES)
+                + b * EighGmSliceFloats(n) + 2 * EighGmTfSlots(n) + n * n + 128;
+            EighParSyncAt(barEnd, sub, nSub);
         }
 
         if (b + batchStride < batch) {
