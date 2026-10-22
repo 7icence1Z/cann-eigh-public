@@ -1,0 +1,39 @@
+--- /mnt/c/Users/汪子恒/cannjudge-bot/src_eigh_w77/op_kernel/linalg_eigh.cpp	2026-10-22 16:50:57.711660500 +0800
++++ /mnt/c/Users/汪子恒/cannjudge-bot/src_eigh_w79/op_kernel/linalg_eigh.cpp	2026-10-22 17:01:34.925486400 +0800
+@@ -2652,11 +2652,15 @@
+ __aicore__ inline void M1DBacktransformGmVec(const TfCtx& t, int64_t ZB, int64_t VB, int64_t TB,
+                                              int64_t n, __gm__ float* QoutGm,
+                                              LocalTensor<float>& tile, LocalTensor<float>& wbuf,
+-                                             int64_t W, int64_t col0) {
++                                             int64_t W, int64_t sub, int64_t nSub) {
+     const event_t evSV = EVENT_ID5;      // S_V / V_MTE3 / MTE3_S
+     GlobalTensor<float> gQ;
+     gQ.SetGlobalBuffer(QoutGm, n * n);
+-    for (int64_t j0 = col0; j0 < n; j0 += W) {
++    // [w79-btpar] 列分片：nSub>1 时每核只负责自己那一块（W = ceil(n/nSub) ⇒ 恰好一块），
++    //   原有的 col0/W 语义是「块起点/块宽、单核轮转全部列」，在 sub>0 时会漏掉 [0,sub) 列。
++    const int64_t jStart = (nSub > 1) ? (sub * W) : 0;
++    const int64_t jStep  = (nSub > 1) ? (nSub * W) : W;
++    for (int64_t j0 = jStart; j0 < n; j0 += jStep) {
+         const int64_t w = ((j0 + W) <= n) ? W : (n - j0);
+         // 1) Z 的 [0,n)×[j0,j0+w) 解交错 -> f32 tile
+         for (int64_t r = 0; r < n; ++r) {
+@@ -3053,10 +3057,14 @@
+     //   实测 n=64/128/200 的坏列数均为 0/64、0/128、0/200 ⇒ MGS 的 O(n²) 清理段
+     //   从不触发，只剩 n² 次范数检查。
+     (void)Qub; (void)SC3; (void)uSv; (void)RB;
+-    if (n > 50 && nSub == 1) {
+-        // [w70] 向量化回溯（列块常驻 UB + Axpy）；nSub>1 的交错分配仍走标量版
+-        const int64_t kBW = ((n < kBackW) ? n : kBackW);   // 块宽 = min(n,128)
+-        M1DBacktransformGmVec(t, ZB, VB, TB2, n, QoutGm, Qub, uSv, kBW, sub);
++    if (n > 50) {
++        // [w79-btpar] 并行下也走向量化回溯：块宽 = ceil(n/nSub)（每核恰好一块），
++        //   单核（nSub==1）时保持原语义 min(n,kBackW) 轮转全部列。
++        //   分片按列切、列间无依赖 ⇒ 与单核结果逐位等价（仅 k 循环内 Axpy 宽度不同）。
++        const int64_t kBW = (nSub > 1)
++            ? ((n + nSub - 1) / nSub)
++            : ((n < kBackW) ? n : kBackW);
++        M1DBacktransformGmVec(t, ZB, VB, TB2, n, QoutGm, Qub, uSv, kBW, sub, nSub);
+     } else {
+         M1DBacktransformGm(t, ZB, VB, TB2, n, QoutGm, uSz, sub, nSub);
+     }

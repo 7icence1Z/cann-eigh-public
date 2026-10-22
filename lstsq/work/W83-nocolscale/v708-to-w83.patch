@@ -1,0 +1,47 @@
+--- /mnt/c/Users/汪子恒/cannjudge-bot/src_lstsq_v708/op_kernel/linalg_lstsq.cpp	2026-10-22 17:18:39.135048700 +0800
++++ /mnt/c/Users/汪子恒/cannjudge-bot/src_lstsq_w83/op_kernel/linalg_lstsq.cpp	2026-10-22 17:30:49.962613100 +0800
+@@ -197,6 +197,11 @@
+ 
+         AscendC::PRINTF("P2 TA ok b=%d\n", (int32_t)b);
+ 
++        // [W83-reuse] 关闭列均衡（LAPACK sgels 无此步）：s_j ≡ 1 ⇒ A 不缩放、x = y。
++        //   依据：colscale 是 W17-V76 为修 c2 引入的非 LAPACK 步骤；tau 形式（V707）之后
++        //   c2 的主要误差已不在缩放，而 nk-1 仍末位不匹配。单变量验证 golden 是否无缩放。
++        for (uint32_t c = 0; c < mN; ++c) ubS.SetValue(c, 1.0f);
++
+         // ---------- 1b) W17-V76: 按列 inf-范数缩放 AT（AT0 保持原始值，供残差用） ----------
+         //   A_s = A * D^{-1}, D = diag(s_j)；s_j 下限 1e-30f ⇒ 全 0 列 inv=1e30，0*1e30=0 不产生 NaN。
+         const AscendC::DataCopyExtParams cpColSc(1, colBytes, 0, 0, 0);
+@@ -300,11 +305,13 @@
+                         AscendC::PipeBarrier<PIPE_ALL>();
+                         w = tau * ubRed.GetValue(0);
+                     } else {
+-                        float wC = 0.0f;
++                        // [W80-reuse / V625-plain-dot] LAPACK ddot 是普通顺序累加（非补偿）
++                        //   ⇒ 对齐 golden 的 sdot 舍入。只改 A 侧标量分支（mA>=256 的 c2/c8），
++                        //   B 侧点积与 xnorm 仍保留 tsum_add ⇒ c0（mA=128 走向量分支）不受影响。
+                         for (uint32_t i = j; i < mA; ++i) {
+-                            tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
++                            w += ubV.GetValue(i) * ubC.GetValue(i);
+                         }
+-                        w = tau * (w + wC);
++                        w = tau * w;
+                     }
+                     // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
+                     //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
+@@ -324,11 +331,12 @@
+                     AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
+                     AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                     AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                    float w = 0.0f, wC = 0.0f;
++                    // [W81-reuse / V625-plain-dot] B 侧点积同样对齐 ddot 的普通顺序累加
++                    float w = 0.0f;
+                     for (uint32_t i = j; i < mA; ++i) {
+-                        tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
++                        w += ubV.GetValue(i) * ubC.GetValue(i);
+                     }
+-                    w = tau * (w + wC);
++                    w = tau * w;
+                     // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
+                     //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
+                     AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);

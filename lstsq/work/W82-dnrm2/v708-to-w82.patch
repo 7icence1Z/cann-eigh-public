@@ -1,0 +1,64 @@
+--- /mnt/c/Users/汪子恒/cannjudge-bot/src_lstsq_v708/op_kernel/linalg_lstsq.cpp	2026-10-22 17:18:39.135048700 +0800
++++ /mnt/c/Users/汪子恒/cannjudge-bot/src_lstsq_w82/op_kernel/linalg_lstsq.cpp	2026-10-22 17:27:03.396866600 +0800
+@@ -256,12 +256,25 @@
+             // [W29-V707] LAPACK dlarfg 形式（tau；v[0] 隐含 1）。目标：与 golden=scipy sgels 的舍入对齐。
+             //   本地对照（/tmp/w29/vp667_tau.py）：n=16 与 n=64 的容差违例 0/64、0/512（旧单位化形式 n=64 有 2 个）。
+             const float a0 = ubCol.GetValue(j);
+-            float ss = 0.0f, ssC = 0.0f;
++            // [W82-reuse] xnorm 改用 LAPACK dnrm2 的分层缩放递推（scale/ssq），
++            //   而不是 Neumaier 补偿 sqrt(Σx²)：两者都准，但舍入轨迹不同，
++            //   dlarfg 的 beta/tau/v 全部依赖它 ⇒ 直接决定 nk-1 的末位。
++            float dnScale = 0.0f, dnSsq = 1.0f;
+             for (uint32_t i = j + 1u; i < mA; ++i) {
+                 const float v = ubCol.GetValue(i);
+-                tsum_add(ss, ssC, v * v);
++                if (v != 0.0f) {
++                    const float ax = (v >= 0.0f) ? v : -v;
++                    if (dnScale < ax) {
++                        const float r = dnScale / ax;
++                        dnSsq = 1.0f + dnSsq * r * r;
++                        dnScale = ax;
++                    } else {
++                        const float r = ax / dnScale;
++                        dnSsq += r * r;
++                    }
++                }
+             }
+-            const float xnorm = sqrt(ss + ssC);
++            const float xnorm = (dnScale == 0.0f) ? 0.0f : (dnScale * sqrt(dnSsq));
+             const float beta = ((a0 >= 0.0f) ? -1.0f : 1.0f) * dlapy2(a0, xnorm);
+             const float tau = (beta != 0.0f) ? ((beta - a0) / beta) : 0.0f;
+             const float denom = a0 - beta;
+@@ -300,11 +313,13 @@
+                         AscendC::PipeBarrier<PIPE_ALL>();
+                         w = tau * ubRed.GetValue(0);
+                     } else {
+-                        float wC = 0.0f;
++                        // [W80-reuse / V625-plain-dot] LAPACK ddot 是普通顺序累加（非补偿）
++                        //   ⇒ 对齐 golden 的 sdot 舍入。只改 A 侧标量分支（mA>=256 的 c2/c8），
++                        //   B 侧点积与 xnorm 仍保留 tsum_add ⇒ c0（mA=128 走向量分支）不受影响。
+                         for (uint32_t i = j; i < mA; ++i) {
+-                            tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
++                            w += ubV.GetValue(i) * ubC.GetValue(i);
+                         }
+-                        w = tau * (w + wC);
++                        w = tau * w;
+                     }
+                     // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
+                     //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
+@@ -324,11 +339,12 @@
+                     AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
+                     AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                     AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                    float w = 0.0f, wC = 0.0f;
++                    // [W81-reuse / V625-plain-dot] B 侧点积同样对齐 ddot 的普通顺序累加
++                    float w = 0.0f;
+                     for (uint32_t i = j; i < mA; ++i) {
+-                        tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
++                        w += ubV.GetValue(i) * ubC.GetValue(i);
+                     }
+-                    w = tau * (w + wC);
++                    w = tau * w;
+                     // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
+                     //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
+                     AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);

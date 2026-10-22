@@ -1,0 +1,184 @@
+--- /mnt/c/Users/汪子恒/cannjudge-bot/src_lstsq_w85/op_kernel/linalg_lstsq.cpp	2026-10-22 17:42:02.701730500 +0800
++++ /mnt/c/Users/汪子恒/cannjudge-bot/src_lstsq_w86/op_kernel/linalg_lstsq.cpp	2026-10-22 18:01:47.151324200 +0800
+@@ -14,6 +14,59 @@
+ 
+ __aicore__ inline uint32_t alignUp8(uint32_t x) { return (x + 7u) & ~7u; }
+ 
++// ============================================================================
++// [W86] two-float（hi/lo 双字，~46~48 bit 有效精度）标量工具
++//   依据 W36：平台 golden = dgelsd（f64），f64 全过；f32 从 n>=50 起余量为 0。
++//   W35 的 f32acc64 只改内积仍不够（余量 0.8~1.4x）⇒ 本次把 beta/tau/denom/v/
++//   内积/回代/缩放全部升到双字（存储仍 f32，出口统一用 hi+lo 正确舍入回 f32）。
++// ============================================================================
++struct TfD { float hi, lo; };
++__aicore__ inline TfD tf_mk(float h) { TfD r; r.hi = h; r.lo = 0.0f; return r; }
++__aicore__ inline TfD tf_neg(TfD a) { TfD r; r.hi = -a.hi; r.lo = -a.lo; return r; }
++__aicore__ inline float tf_out(TfD a) { return a.hi + a.lo; }
++
++__aicore__ inline TfD tf_quick_two_sum(float a, float b) {
++    TfD r; r.hi = a + b; r.lo = b - (r.hi - a); return r;
++}
++__aicore__ inline TfD tf_two_sum(float a, float b) {
++    TfD r; r.hi = a + b;
++    const float bv = r.hi - a, av = r.hi - bv;
++    r.lo = (a - av) + (b - bv);
++    return r;
++}
++__aicore__ inline TfD tf_two_prod(float a, float b) {
++    const float SPLIT = 4097.0f;
++    TfD r; r.hi = a * b;
++    const float ca = SPLIT * a, da = ca - a, ah = ca - da, al = a - ah;
++    const float cb = SPLIT * b, db = cb - b, bh = cb - db, bl = b - bh;
++    r.lo = (((ah * bh - r.hi) + ah * bl + al * bh) + al * bl);
++    return r;
++}
++__aicore__ inline TfD tf_add(TfD a, TfD b) {
++    TfD s = tf_two_sum(a.hi, b.hi);
++    s.lo += a.lo + b.lo;
++    return tf_quick_two_sum(s.hi, s.lo);
++}
++__aicore__ inline TfD tf_sub(TfD a, TfD b) { return tf_add(a, tf_neg(b)); }
++__aicore__ inline TfD tf_mul(TfD a, TfD b) {
++    TfD p = tf_two_prod(a.hi, b.hi);
++    p.lo += a.hi * b.lo + a.lo * b.hi;
++    return tf_quick_two_sum(p.hi, p.lo);
++}
++__aicore__ inline TfD tf_div(TfD a, TfD b) {
++    const float q0 = a.hi / b.hi;
++    TfD r = tf_sub(a, tf_mul(tf_mk(q0), b));
++    const float q1 = tf_out(r) / b.hi;
++    return tf_add(tf_mk(q0), tf_mk(q1));
++}
++__aicore__ inline TfD tf_sqrt(TfD a) {
++    if (a.hi <= 0.0f) return tf_mk(0.0f);
++    const float y = sqrt(a.hi);
++    TfD r = tf_sub(a, tf_two_prod(y, y));
++    const float c = tf_out(r) / (2.0f * y);
++    return tf_quick_two_sum(y, c);
++}
++
+ // 无分支补偿累加（TwoSum / Knuth）
+ __aicore__ inline void tsum_add(float &sum, float &comp, float x) {
+     const float t = sum + x;
+@@ -256,20 +309,27 @@
+             // [W29-V707] LAPACK dlarfg 形式（tau；v[0] 隐含 1）。目标：与 golden=scipy sgels 的舍入对齐。
+             //   本地对照（/tmp/w29/vp667_tau.py）：n=16 与 n=64 的容差违例 0/64、0/512（旧单位化形式 n=64 有 2 个）。
+             const float a0 = ubCol.GetValue(j);
+-            float ss = 0.0f, ssC = 0.0f;
++            // [W86] xnorm 用双字累加 Σx²（f64 级），随后 beta/tau/denom 全程双字
++            TfD ss = tf_mk(0.0f);
+             for (uint32_t i = j + 1u; i < mA; ++i) {
+-                const float v = ubCol.GetValue(i);
+-                tsum_add(ss, ssC, v * v);
++                const TfD v = tf_mk(ubCol.GetValue(i));
++                ss = tf_add(ss, tf_mul(v, v));
+             }
+-            const float xnorm = sqrt(ss + ssC);
+-            const float beta = ((a0 >= 0.0f) ? -1.0f : 1.0f) * dlapy2(a0, xnorm);
+-            const float tau = (beta != 0.0f) ? ((beta - a0) / beta) : 0.0f;
+-            const float denom = a0 - beta;
++            const TfD a0t = tf_mk(a0);
++            const TfD sumsq = tf_add(tf_mul(a0t, a0t), ss);   // a0^2 + Σx^2（beta = -sign(a0)*sqrt(sumsq)）
++            TfD betaT = tf_sqrt(sumsq);
++            if (a0 >= 0.0f) betaT = tf_neg(betaT);
++            const TfD tauT = (betaT.hi != 0.0f) ? tf_div(tf_sub(betaT, a0t), betaT) : tf_mk(0.0f);
++            const TfD denomT = tf_sub(a0t, betaT);
++            const float beta = tf_out(betaT);
++            const float tau = tf_out(tauT);
++            const float denom = tf_out(denomT);
+ 
+             if (tau != 0.0f && denom != 0.0f) {
+                 ubV.SetValue(j, 1.0f);
+                 for (uint32_t i = j + 1; i < mA; ++i) {
+-                    ubV.SetValue(i, ubCol.GetValue(i) / denom);
++                    // [W86] 双字除法后正确舍入回 f32
++                    ubV.SetValue(i, tf_out(tf_div(tf_mk(ubCol.GetValue(i)), denomT)));
+                 }
+ 
+                 // 3a) A 的右侧列
+@@ -305,19 +365,12 @@
+                         //   B 侧点积与 xnorm 仍保留 tsum_add ⇒ c0（mA=128 走向量分支）不受影响。
+                         // [W85] 复刻 BLAS ddot 的 5 路展开（Fortran 左结合：
+                         //   ((((w+t1)+t2)+t3)+t4)+t5，不能写成 w += t1+t2+t3+t4+t5）
+-                        uint32_t i = j;
+-                        for (; i + 4u < mA; i += 5u) {
+-                            w = (((((w
+-                                + ubV.GetValue(i)     * ubC.GetValue(i))
+-                                + ubV.GetValue(i + 1u) * ubC.GetValue(i + 1u))
+-                                + ubV.GetValue(i + 2u) * ubC.GetValue(i + 2u))
+-                                + ubV.GetValue(i + 3u) * ubC.GetValue(i + 3u))
+-                                + ubV.GetValue(i + 4u) * ubC.GetValue(i + 4u));
+-                        }
+-                        for (; i < mA; ++i) {
+-                            w += ubV.GetValue(i) * ubC.GetValue(i);
++                        // [W86] 内积双字累加（W35 证明只改内积不够，但它是必要项）
++                        TfD wT = tf_mk(0.0f);
++                        for (uint32_t i = j; i < mA; ++i) {
++                            wT = tf_add(wT, tf_mul(tf_mk(ubV.GetValue(i)), tf_mk(ubC.GetValue(i))));
+                         }
+-                        w = tau * w;
++                        w = tf_out(tf_mul(tf_mk(tau), wT));
+                     }
+                     // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
+                     //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
+@@ -337,23 +390,12 @@
+                     AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
+                     AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                     AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                    // [W85] B 侧同样用 BLAS ddot 的 5 路展开（左结合）
+-                    float w = 0.0f;
+-                    {
+-                        uint32_t i = j;
+-                        for (; i + 4u < mA; i += 5u) {
+-                            w = (((((w
+-                                + ubV.GetValue(i)     * ubC.GetValue(i))
+-                                + ubV.GetValue(i + 1u) * ubC.GetValue(i + 1u))
+-                                + ubV.GetValue(i + 2u) * ubC.GetValue(i + 2u))
+-                                + ubV.GetValue(i + 3u) * ubC.GetValue(i + 3u))
+-                                + ubV.GetValue(i + 4u) * ubC.GetValue(i + 4u));
+-                        }
+-                        for (; i < mA; ++i) {
+-                            w += ubV.GetValue(i) * ubC.GetValue(i);
+-                        }
++                    // [W86] B 侧内积同样双字累加
++                    TfD wT = tf_mk(0.0f);
++                    for (uint32_t i = j; i < mA; ++i) {
++                        wT = tf_add(wT, tf_mul(tf_mk(ubV.GetValue(i)), tf_mk(ubC.GetValue(i))));
+                     }
+-                    w = tau * w;
++                    float w = tf_out(tf_mul(tf_mk(tau), wT));
+                     // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
+                     //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
+                     AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);
+@@ -389,18 +431,24 @@
+                 AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+                 // W17-V76: 除零守卫（全 0 列 ⇒ R_jj=0），避免 0/0 = NaN
+-                const float djj = ubCol.GetValue((uint32_t)jj);
+-                const float xj = (djj != 0.0f) ? (ubX.GetValue((uint32_t)jj) / djj) : 0.0f;
+-                ubX.SetValue((uint32_t)jj, xj);
++                // [W86] 回代除法/乘减双字（R 对角元 djj 是精度最敏感处）
++                const TfD djj = tf_mk(ubCol.GetValue((uint32_t)jj));
++                TfD xj = tf_mk(0.0f);
++                if (djj.hi != 0.0f) xj = tf_div(tf_mk(ubX.GetValue((uint32_t)jj)), djj);
++                ubX.SetValue((uint32_t)jj, tf_out(xj));
+                 for (uint32_t i = 0; i < (uint32_t)jj; ++i) {
+-                    ubX.SetValue(i, ubX.GetValue(i) - ubCol.GetValue(i) * xj);
++                    const TfD upd = tf_sub(tf_mk(ubX.GetValue(i)),
++                                           tf_mul(tf_mk(ubCol.GetValue(i)), xj));
++                    ubX.SetValue(i, tf_out(upd));
+                 }
+             }
+             for (uint32_t i = 0; i < mN; ++i) {
+                 // W17-V76: 反缩放 x_j = y_j / s_j（s_j 下限 1e-30f）
+-                const float si = ubS.GetValue(i);
+-                const float invS = (si > 1e-30f) ? (1.0f / si) : 1e30f;
+-                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i) * invS);
++                // [W86] 反缩放双字
++                const TfD si = tf_mk(ubS.GetValue(i));
++                const TfD invS = (si.hi > 1e-30f) ? tf_div(tf_mk(1.0f), si) : tf_mk(1e30f);
++                ubSol.SetValue((uint64_t)i * mK + c,
++                               tf_out(tf_mul(tf_mk(ubX.GetValue(i)), invS)));
+             }
+         }
+         // [W29-V708] tau 形式 + 不置 0：直接读「LAPACK dlarfg 舍入是否让 nk-1 匹配 golden」。

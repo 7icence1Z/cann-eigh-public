@@ -1,0 +1,59 @@
+--- /mnt/c/Users/汪子恒/cannjudge-bot/src_lstsq_v708/op_kernel/linalg_lstsq.cpp	2026-10-22 17:18:39.135048700 +0800
++++ /mnt/c/Users/汪子恒/cannjudge-bot/src_lstsq_w85/op_kernel/linalg_lstsq.cpp	2026-10-22 17:42:02.701730500 +0800
+@@ -300,11 +300,24 @@
+                         AscendC::PipeBarrier<PIPE_ALL>();
+                         w = tau * ubRed.GetValue(0);
+                     } else {
+-                        float wC = 0.0f;
+-                        for (uint32_t i = j; i < mA; ++i) {
+-                            tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
++                        // [W80-reuse / V625-plain-dot] LAPACK ddot 是普通顺序累加（非补偿）
++                        //   ⇒ 对齐 golden 的 sdot 舍入。只改 A 侧标量分支（mA>=256 的 c2/c8），
++                        //   B 侧点积与 xnorm 仍保留 tsum_add ⇒ c0（mA=128 走向量分支）不受影响。
++                        // [W85] 复刻 BLAS ddot 的 5 路展开（Fortran 左结合：
++                        //   ((((w+t1)+t2)+t3)+t4)+t5，不能写成 w += t1+t2+t3+t4+t5）
++                        uint32_t i = j;
++                        for (; i + 4u < mA; i += 5u) {
++                            w = (((((w
++                                + ubV.GetValue(i)     * ubC.GetValue(i))
++                                + ubV.GetValue(i + 1u) * ubC.GetValue(i + 1u))
++                                + ubV.GetValue(i + 2u) * ubC.GetValue(i + 2u))
++                                + ubV.GetValue(i + 3u) * ubC.GetValue(i + 3u))
++                                + ubV.GetValue(i + 4u) * ubC.GetValue(i + 4u));
+                         }
+-                        w = tau * (w + wC);
++                        for (; i < mA; ++i) {
++                            w += ubV.GetValue(i) * ubC.GetValue(i);
++                        }
++                        w = tau * w;
+                     }
+                     // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
+                     //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
+@@ -324,11 +337,23 @@
+                     AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
+                     AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                     AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                    float w = 0.0f, wC = 0.0f;
+-                    for (uint32_t i = j; i < mA; ++i) {
+-                        tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
++                    // [W85] B 侧同样用 BLAS ddot 的 5 路展开（左结合）
++                    float w = 0.0f;
++                    {
++                        uint32_t i = j;
++                        for (; i + 4u < mA; i += 5u) {
++                            w = (((((w
++                                + ubV.GetValue(i)     * ubC.GetValue(i))
++                                + ubV.GetValue(i + 1u) * ubC.GetValue(i + 1u))
++                                + ubV.GetValue(i + 2u) * ubC.GetValue(i + 2u))
++                                + ubV.GetValue(i + 3u) * ubC.GetValue(i + 3u))
++                                + ubV.GetValue(i + 4u) * ubC.GetValue(i + 4u));
++                        }
++                        for (; i < mA; ++i) {
++                            w += ubV.GetValue(i) * ubC.GetValue(i);
++                        }
+                     }
+-                    w = tau * (w + wC);
++                    w = tau * w;
+                     // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
+                     //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
+                     AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);
