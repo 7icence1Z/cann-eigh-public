@@ -1,0 +1,31 @@
+# CANN 9.0.0 中 32B(ONE_BLK_SIZE) 语义引用（供 L-01 判据 1/2/3 佐证）
+
+## ONE_BLK_SIZE = 32
+31:constexpr uint32_t ONE_BLK_SIZE = 32;
+
+## UB->GM DataCopyPad 实现：src(LocalTensor) 必须 32B 对齐；按 align_b32 搬运
+544:__aicore__ inline void DataCopyPadUB2GMImpl(__gm__ T* dst, __ubuf__ T* src, const DataCopyExtParams& intriParams)
+__aicore__ inline void DataCopyPadUB2GMImpl(__gm__ T* dst, __ubuf__ T* src, const DataCopyExtParams& intriParams)
+{
+    if ASCEND_IS_AIC {
+        return;
+    }
+    ASCENDC_DEBUG_ASSERT((TransUBAddr<TPosition::VECIN>(reinterpret_cast<uint64_t>(src)) % ONE_BLK_SIZE == 0), KERNEL_LOG_INTERNAL(KERNEL_ERROR, "Failed "
+        "to check src tensor address alignment in DataCopyPad from VECIN / VECOUT to GM, it should be 32B aligned.\n"));
+    CheckDataCopyPadParams<T>(intriParams.blockCount, intriParams.blockLen, false);
+    if constexpr (g_gm_overflow_check && (sizeof(T) == B8_BYTE_SIZE || sizeof(T) == B16_BYTE_SIZE
+
+## check 层：Local->GM 只断言 src 32B（GM 侧由硬件 DMA 的 32B block 语义承担）
+119:    CheckTensorAlignment(src, ONE_BLK_SIZE, "src", apiName);
+154:    CheckTensorAlignment(src, ONE_BLK_SIZE, "src", apiName);
+186:    CheckTensorAlignment(src, ONE_BLK_SIZE, "src", apiName);
+254:    CheckTensorAlignment(src, ONE_BLK_SIZE, "src", apiName);
+280:    CheckTensorAlignment(src, ONE_BLK_SIZE, "src", apiName);
+329:    CheckTensorAlignment(src, ONE_BLK_SIZE, "src", apiName);
+344:    CheckTensorAlignment(src, ONE_BLK_SIZE, "src", apiName);
+
+## 本地 tkicpulib 编译定义（与真机同一份 impl 头文件）
+DEF 中含 -DASCENDC_CPU_DEBUG=1（见 local/cpu_sim/build_and_run_lstsq.sh）
+31:#if ASCENDC_CPU_DEBUG
+103:#if ASCENDC_CPU_DEBUG
+164:#if ASCENDC_CPU_DEBUG

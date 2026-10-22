@@ -1,0 +1,34 @@
+===== 2026-10-18T15:01:03+08:00 dispatch W8-A7 =====
+## 结论
+
+**W8-A7 判定：PASS**（判据 0–5 全部满足）；**待验证假设不成立**——UB 总量远未逼近上限，记账与 `InitBuffer` 参数逐项一致。
+
+## 关键数据
+
+| 变体 | 7 个 buffer 字节 | 总和 | 上限 | over |
+|---|---|---|---|---|
+| b4 (m16 n8 k4) | 288/288/96/96/96/96/160 | **1120 B** | 196608 B | 0 |
+| b3 (m32 n16 k4) | 544/544/160/160/160/160/288 | **2016 B** | 196608 B | 0 |
+
+占用率仅 0.57% / 1.03%；逐项相加与打印总和完全一致（288+288+96×4+160=1120；544+544+160×4+288=2016），无重复计数或漏计。
+
+## 判据逐条
+
+1. **判据 0**：改动仅限 `work/W8-A7-ub-audit/code/op_kernel/linalg_lstsq.cpp:77-96`，在 `tSol` `InitBuffer` 之后新增审计块，打印 7 个 buffer 与总和，未改任何分配参数。
+2. **判据 1**：`diff -u` 仅 **1 个 hunk**（`@@ -73,6 +73,24 @@`），共 27 行 diff、实增 18 行、实删 0 行 ⇒ 无额外改动。
+3. **判据 2**：`python3 tools/compliance_check.py $V/code` → **rc=0**，规则 1/2/3 违规均为 0。
+4. **判据 3**：`build_and_check.sh` 两日志第 3 行均为 `[3/3] 运行`；`grep -E 'error:|undefined reference'` 无命中（rc=1）。对拍（仅记录）：b4 `sol_worst_rel=2.119e-06` PASS、b3 `2.086e-05` PASS。
+5. **判据 4**：`grep -c PRINTF` = **9**（≥1）。
+6. **判据 5**：`result.json`、`notes.md`（8 行）、`evidence/` 6 个文件均已落盘，JSON 校验通过，evidence 6 条。
+
+## 产物
+
+- `/home/wzh/go/verimode3/instances/W8-A7/result.json`（`"variant": "W8-A7-ub-audit"`，verdict PASS）
+- `/home/wzh/go/verimode3/instances/W8-A7/notes.md`
+- `/home/wzh/go/verimode3/instances/W8-A7/evidence/{w8a7-diff.txt, w8a7-b4.log, w8a7-b3.log, w8a7-compliance.log, w8a7-p0d-grep.txt, linalg_lstsq.w8a7.cpp}`
+
+## 说明
+
+- 任务书入口 `work/W8-a7` 不存在，实际变体目录为 `work/W8-A7-ub-audit`（已按既有目录执行，result.json 中已注明）。
+- 未调用任何平台提交接口；未触碰其它实例目录；STOP 文件不存在。
+===== 2026-10-18T15:02:42+08:00 exit rc=0 =====

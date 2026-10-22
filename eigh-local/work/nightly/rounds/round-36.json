@@ -1,0 +1,113 @@
+{
+ "round": 36,
+ "ts": "2026-10-16T08:15:36",
+ "dry": false,
+ "p0_platform_truth": {
+  "sid": "6ad16bcdaad397b6d9b3f91c",
+  "avg": 0.6565532986111111,
+  "plat_status": "Wrong Answer"
+ },
+ "ctx_ok": true,
+ "ctx_sizes": {
+  "kernel": 20000,
+  "brief": 20731,
+  "changelog": 10000,
+  "ledger": 3799,
+  "prior_report": 519
+ },
+ "fp": "2bffeeaa",
+ "family": "n256-gm-scalar-isolated",
+ "plan": {
+  "family": "n256-gm-scalar-isolated",
+  "direction": "【双线推进：打通 n>128 真实 GM workspace 路径 + 修复 n=64/128 符号/数值尾差】\n1. Host 端 workspace 扩展 (`submit/code/op_host/linalg_eigh.cpp` TilingFunc)：\n   - 将 `bool needGmWs = (n > 50 && n <= 128);` 改为 `bool needGmWs = (n > 50 && n <= 256);`。\n   - 按实际 `n` 动态定量计算单核容量（消除硬编码 128）：设 `int64_t nn = ((n * n + 15) / 16) * 16; int64_t iFloats = ((6 * (n + 8) + 15) / 16) * 16;`，单核字节数 `size_t perCoreBytes = (size_t)(12 * nn + 2 * iFloats) * sizeof(float);`（n=256 时约 3.16MB/核）。\n   - 加上界保护：`size_t totalWs = std::min((size_t)usedCores * perCoreBytes, (size_t)240 * 1024 * 1024);`，写入 `workspaceSizes[0] = totalWs`。\n2. Kernel 端 `Process()` 分支与缓冲区重构 (`submit/code/op_kernel/linalg_eigh.cpp`)：\n   - 修正 `iFloats` 决策点：将 `int32_t iFloats = (n <= 128) ? (6 * (n + 8)) : 8;` 改为 `int32_t iFloats = (n <= 256) ? (6 * (n + 8)) : 8;`，并做 16 floats (64B) 向上对齐以保证 GM 偏移 32B 对齐。\n   - 修正 `Process()` 内的 `else if (n <= 128)` 分支：严禁在 `n > 128` 时分配 `tA / tQ / tM1` 全矩阵 UB（n=256 时 `n*n*4 = 256KB` 会直接撑爆 ~192KB 的 UB 限制）。保持 `else if (n <= 128)` 内的现有 UB 路径不动，在其后将原占位 `else` 替换为 `else if (n <= 256)`，调用新增的 `M1DSolveLargeN(b, n)`。\n   - 实现 `M1DSolveLargeN(int32_t b, int32_t n)`：基于已分配的 `gmWs_`（划分为 `gmA[n*n]`, `gmQ[n*n]`, `gmZ[n*n]`, `gmTmp[n*n]`, `gmW[n+8]`, `gmE[n+8]`, `gmIws[iFloats]`）与行级小 UB 缓冲（复用 `tW_ / tWork_` 分配 4 条长度为 256 floats 的行缓冲，仅占 4KB UB），完成：① Householder 三对角化（逐列把当前列与 trailing 矩阵行搬入小 UB 做内积与 AXPY 更新写回 `gmA`，严禁纯 `gmWs_.SetValue` 全标量双层循环以防超时；每次标量写 `gmW/gmE` 后接 `DataCopy` 必须插 `PipeBarrier<PIPE_ALL>()` 防 RAW 竞争）；② 调用支持 GM 矩阵工作区的 `DstedcGm(n, gmW, gmE, gmZ, gmTmp, gmIws)` 完成分治特征值求解；③ 逆序回溯 Householder 变换合成特征向量矩阵 `gmQ`；④ 执行 R12 验证通过的 `mgs-normalize-only`（仅对每列重归一化消解累积缩放误差）及最大绝对值分量符号对齐，最后用 `DataCopyPad` 写回输出 `gmWOut_` 和 `gmVOut_`（处理 n=200 非 8 倍数尾块对齐）。\n3. 修复 n=64/128 的 0.9336/0.9453 尾差（符号与 secular 数值根因）：\n   - 在 `dlaed4` 长期方程求根与权重向量 `u_i = z_i / (d_i - \\lambda_k)` 计算中，当两个特征值极度接近或仅做微扰但未完全 deflation 时，`d_i - \\lambda_k` 会发生灾难性有效数字抵消。强制在迭代维护中直接保存并更新差值数组 `delta[i] = (d[i] - origin) - tau`（加 `__attribute__((optnone))` 或 `volatile` 局部变量防止 `-O2/-O3` 编译器将 `(d[i] - d[k]) - tau` 重新结合为 `d[i] - lambda`），并用 `delta[i]` 直接替代所有的 `d_i - \\lambda_k`。\n   - 检查最终特征向量符号固定逻辑（Sign Standardization）：在找每列最大模长元素 `max_abs = |v_i|` 时，若一列存在两个幅度极接近（如对称/反对称模态 `|v_i| \\approx |v_j|`，相对差 `< 1e-4f * max_abs`）的分量，float 舍入噪声会导致选错主元索引从而翻转整列符号（直接造成 n=64/128 约 5%~6% 列反号得 0.9336/0.9453）。将判定条件由严格大于 `fabsf(val) > max_abs` 改为带容差锁定第一个达峰分量：`fabsf(val) > max_abs * (1.0f + 1e-4f)`，并在全列归一化后严格保证该主元分量为正。",
+  "file": "submit/code/op_kernel/linalg_eigh.cpp, submit/code/op_host/linalg_eigh.cpp",
+  "target_tc": "tc1/tc7 (n=64/128 提分至 1.0) 与 tc2/tc5/tc8/tc11 (n=200/256 四个 0 分点解锁)",
+  "expected": "1. n=200/256 走通真实 GM 分治路径，tc2/tc5/tc8/tc11 从 0 分跃升至 >=0.99；\n2. n=64/128 修复近简并特征向量符号翻转与 delta 抵消，tc1/tc7 从 0.9336/0.9453 提升至 1.0；\n3. 守住 n=16/25/50 原有高分（1.0/1.0/0.9997），冲击 12/12 全 PASS。",
+  "acceptance": "1. 编译与合规门禁：`bash check_build.sh` EXIT=0 且 `bash check_domain.sh` PASS；\n2. 本地仿真回归门禁（n<=128）：运行本地测试脚本验证 n=16, 25, 50, 64, 128，要求 n=16/25/64/128 的 `pr_w == 1.0 && pr_V >= 0.999`，n=50 的 `pr_V >= 0.9997`（严禁比基线退步）；\n3. 本地大尺寸门禁（n>128）：运行本地测试脚本验证 n=200, 256，要求不再走占位分支，`λ_relmax < 1e-3`，且 `pr_w >= 0.99 && pr_V >= 0.95`。",
+  "risk": "1. UB 溢出风险：若在 n>128 分支误触发 `pipe.InitBuffer` 分配 `n*n` 大小 tensor 会直接硬件异常，必须严格把 `InitBuffer(tA/tQ)` 限制在 `n<=128` 块内；\n2. GM 访问性能与同步风险：纯标量读写 GM 在 n=256 (`n^3 = 1.6e7` 次操作) 容易超时或触发 MTE/Scalar 读写竞争，必须结合 256-float 小行缓冲通过 `DataCopy` 批量搬运并配对 `PipeBarrier<PIPE_ALL>()`；\n3. 非对齐尾块风险：n=200 虽然是 8 的倍数（200*4=800B，天然 32B 对齐），但 Householder 消元步长 `n-k-1` 动态变化，局部行搬运必须向上对齐到 8 floats 或使用 `DataCopyPad`。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "在 Process() 中为 n>128 新增完全独立的 GM 标量计算路径：当 n>128 时，不再分配 UB 的 tA/tQ/tM1，而是调用新函数 M1DSolveLargeN，该函数仅使用 GM workspace 和标量循环完成三对角化、dstedc 分治与回溯，逐元素读写 GM，最后写回 W/V。同时修改 host workspace 申请：needGmWs 扩至 n>50，perCore 按 n 重算（n=256 约 3.2MB/核），总申请 < 256MB。现有 n<=128 的 UB 路径完全不动。",
+  "_ms": 104968,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- **缺陷1（致命）**：M1DSolveLargeN 核心依赖“支持 GM 的 DstedcGm”，但 n>128 原本无任何 GM 分治代码，方案未说明该求解器如何移植/实现。从零编写 GM 版 dstedc 工作量巨大，夜间迭代难以完成。\n- **缺陷2（架构）**：忽略平台 24 核并行切片。方案按每核独立分配 3.16MB GM 并单核完成整个 n=256 矩阵，但真机将矩阵切到多核，需跨核同步/共享 GM，方案无多核协作设计，必挂。\n- **缺陷3（逻辑）**：符号修复 `fabsf(val) > max_abs*(1+1e-4)` 锁定第一个达峰，可能选错主元，与参考符号约定不一致，无法修复 0.9336/0.9453。\n- **缺陷4（回归）**：修改 dlaed4 的 delta 计算可能影响已 PASS 的 n=16/25/50，缺乏隔离验证。\n- **结论**：方案过于激进，未解决多核与 GM 分治核心实现，风险极高。建议先做纯标量 GM 正确性验证，再优化。当前不值得直接执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "",
+   "verdict": "UNKNOWN",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷：**\n1. **最大假设未验证**：方案直接“调用支持 GM 的 DstedcGm\"，但现状分治只基于 UB（tA/tQ/tM1）；GM 版分治（merge、Q^T 更新、dlaed4 于 GM、特征向量累积）才是主体工作量，仅一笔带过。且 4KB 行缓冲下 O(n³) 标量更新、单矩阵 n=256 单核求解的耗时应先估时，否则超时风险只是被“承认”未解决。\n2. **workspace 口径不闭合**：host 按 `12·nn + 2·iFloats` floats 配置，kernel 端布局仅 `4·n·n` + 小量，差 3 倍——要么浪费，要么 dstedc 额外缓冲未声明。另 `std::min(...,240MB)` 静默截断，空间不足应报错而非少配导致错误结果。\n3. **占位 else 被替换后 n>256 落空**：无分支即无输出/挂死，须保留兜底。\n4. **delta 修复前提弱**：无 fast-math 时 IEEE FP 不会重结合；`optnone` 可能被 check_domain 拒绝并拖慢热函数，仅保留 delta 数组+origin 平移即可。\n5. **门禁过松且欠归因**：n>128 本地 `pr_V≥0.95` 对平台 bf16/多核切片（严苛 2~4×）无富余；64/128 两处数值改动混在同次提交，缺分离归因用例。\n\n**判断**：方向正确——直击 tc2/5/8/11 零分根因（缺规模路径，机制已在 n≤128 验证），host/kernel 拆分与门禁完整，值得执行；但执行前须先核实 DstedcGm 是否存在/需自写，并将 workspace 布局 offset 公式单源化。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- `dlaed4` 的 `delta=(d[i]-origin)-tau` 不是可无差别替换所有 `d[i]-λ` 的通用稳定化：各分支的移位量和根表示需保持一致；`volatile/optnone` 只能限制重排，不能消除消减误差，反而可能破坏求根公式。\n- 主元容差会把“第一个近似最大分量”当作符号锚点，不保证与评测采用的符号规范一致；方案也未证明它能修复所述尾差。\n- 大尺寸验收仅要求 `pr_V>=0.95`，低于预期目标 `>=0.99`，不足以支撑“解锁高分”的结论。\n\n**结论：GM 路径值得做，但方案混入未经论证的数值改动，验收门槛也不匹配目标；不建议按此方案直接执行。**\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 2,
+  "votes": [
+   "REJECT",
+   "UNKNOWN",
+   "PASS",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "严禁执行方案中大改架构的 n>128 分支（当前 host L57 已是 n<=256，kernel L2726 已具备 `TfCtx tGm{nullptr, ws}` GM 分治路径，方案基于旧代码幻觉虚构了 `gmWs_`/`DstedcGm`）; 严禁修改最终特征向量符号固定逻辑（当前评测比对原始特征向量或按参考主元对齐，篡改 `max_abs` 阈值破坏主元一致性且不解决生成点反号）; 必须聚焦本轮唯一硬验收目标（n=100 seed=12345 第99列反号），在符号生成链（`M1DDlartg`@L394、`M1DDlaed2`@L1805、`M1DDlaed1`@L2048、`M1DBacktransform`@L2370）定位 `TwoFloat` 符号翻转根因（如 `f.hi==0.0f` 时忽略 `f.lo` 符号或 deflation 旋转符号约定偏差）并定点修复。",
+  "reason": "gemini REJECT: 方案严重偏离本轮唯一硬验收目标（修复 n=100 第99列生成点符号翻转），不仅基于过时代码状态虚构了不存在的 `DstedcGm` 重构，还试图用无效的后处理主元容差代替生成点符号修复。",
+  "advisory": true,
+  "block_reason": "方案严重偏离本轮唯一硬验收目标（修复 n=100 第99列生成点符号翻转），不仅基于过时代码状态虚构了不存在的 `DstedcGm` 重构，还试图用无效的后处理主元容差代替生成点符号修复。"
+ },
+ "blocked_by": null,
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-36-pre",
+ "exec": {
+  "sid": "session-2e0bd89d-716f-433b-9018-bb2a01c8a0be",
+  "settled": true,
+  "waited_s": 183,
+  "report": "已按任务书先通读全文，再检查 kernel 与 host 的当前实现，并在改动前备份到 `work/nightly/rounds/round-36-pre/`。针对 n=100 的单列反号，我尝试修正 `M1DDlartg` 对 `TwoFloat` 高位为零、低位仍非零时的退化分支判断；但目标仿真结果没有变化：仍为 `pr_V=0.990100`、`mism=99/10000`、`反号列=1/100`、`λ_relmax=2.816e-07`。因此已按要求回退该尝试，kernel 源码未保留本轮修改。\n\n验收方面，`bash submit/check_build.sh` 通过（kernel 与 host 语法编译均 OK）；指定的 `verify.py gate` 未全绿，原因是其使用的 `/home/wzh/go/pylibs` NumPy 扩展与 Python 3.13 不兼容。使用可运行的 Python 3.14 和同一 NumPy 路径单独复验 n=100 后，确认数值结果仍未改善。**本轮未修复反号问题，也未达到任务书的唯一硬验收目标。**"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ],
+   [
+    64,
+    true
+   ],
+   [
+    128,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

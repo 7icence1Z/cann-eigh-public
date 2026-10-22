@@ -1,0 +1,34 @@
+{
+  "vp": "VP-202",
+  "verdict": "FAIL",
+  "evidence": [
+    "J1: diff -ru /home/wzh/go/cannjudge/lstsq/work/W16-V70-normV/code /home/wzh/go/cannjudge/lstsq/work/W17-V74-iterrefine/code -> 仅命中 op_kernel/linalg_lstsq.cpp（diff.txt 93 行，+58/-2）；改动 = QR(qrFactor)/回代(backsolve) lambda 封装 + 4b 段（用只读 AT0/BT0 算 r=b-A*x1 -> AT<-AT0 -> qrFactor() 重跑 -> backsolve(true) 得 x1+delta -> 覆盖写 solution），无其它语义改动",
+    "J2: bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V74-iterrefine/code VP-202 --build-only -> rc=0（evidence/build.log 末行 rc=0）",
+    "J3: --m=32 --n=16 --k=4 --batch=4 --cores=4 -> bad_sol=0 bad_res=0，sol_worst_rel=3.408e-05，wall_ms=674.7（evidence/sim_b4.log）",
+    "J4(n64, m=128 n=64 k=4 batch=1): V70 sol_worst_rel=3.199e-04（wall_ms=3796.6）-> V74 1.411e-03（wall_ms=6802.5），比值 4.41x，不满足 <=0.6x（evidence/base_b1_n64.log、sim_b1_n64.log）",
+    "J4(n128, m=256 n=128 k=4 batch=1): V70 sol_worst_rel=2.021e-04（wall_ms=14970.6）-> V74 1.836e-04（wall_ms=25271.0），比值 0.908x，不满足 <=0.6x（evidence/base_b1_n128.log、sim_b1_n128.log）",
+    "J4 wall_ms 相对 V70 倍数：batch4 1.56x（432.5->674.7）、n64 1.79x、n128 1.69x（evidence/timing.txt）",
+    "J5: time 预算——batch=4/cores=4 单次 0.67s（仿真 wall_ms），batch=1 两档 6.80s / 25.27s（外部 elapsed 9.75s / 28.30s，含构建），最长 28.30s < 120s => 无 RISK（evidence/timing.txt、timing_var_n64.txt、timing_var_n128.txt）",
+    "J6: 判读=无改善（n64 恶化 4.41x，n128 仅 0.908x，均未过 0.6x）=> 误差不是一次 QR 舍入可被 f32 迭代精化修正，转 VP-209",
+    "诊断（排除实现 bug）: C++ 逐元素复刻同算法/同 Lcg/MakeMatrix（evidence/diag_sim.cpp）：n64 x1=3.1995e-04 x2=1.4106e-03（ratio 4.409），n128 x1=2.0208e-04 x2=1.8364e-04（ratio 0.909），与 CPU 仿真逐位吻合；r 改补偿求和后 n64 仍 ratio=1.260（evidence/diag_sim_n64.txt）",
+    "诊断机理: n64 下 ||r||=9.16 vs ||b||=12.41，解出 ||delta||=1.32e-04 远小于 x1 真误差量级（sol_worst_rel*||x1||≈0.09），delta 基本是 f32 残差相消/舍入噪声，故 x2 反而变差"
+  ],
+  "artifacts": [
+    "instances/VP-202/evidence/diff.txt",
+    "instances/VP-202/evidence/build.log",
+    "instances/VP-202/evidence/sim_b4.log",
+    "instances/VP-202/evidence/sim_b1_n64.log",
+    "instances/VP-202/evidence/sim_b1_n128.log",
+    "instances/VP-202/evidence/base_b4.log",
+    "instances/VP-202/evidence/base_b1_n64.log",
+    "instances/VP-202/evidence/base_b1_n128.log",
+    "instances/VP-202/evidence/timing.txt",
+    "instances/VP-202/evidence/diag_sim.cpp",
+    "instances/VP-202/evidence/diag_sim_n64.txt",
+    "instances/VP-202/evidence/diag_sim_n128.txt",
+    "instances/VP-202/notes.md",
+    "/home/wzh/go/cannjudge/lstsq/work/W17-V74-iterrefine/code/op_kernel/linalg_lstsq.cpp"
+  ],
+  "cost_tokens_est": 60000,
+  "notes": "两档 batch=1 形状取 m=128/n=64 与 m=256/n=128（与同波次 VP-201/204/205 的 n64/n128 口径一致）。J1/J2/J3 满足，J4 FAIL（两档均未达 <=0.6x：4.41x 与 0.908x），J5 无 RISK，J6 判读=转 VP-209。变体实现经 C++ 逐元素复刻交叉验证与 CPU 仿真逐位一致，恶化不是实现 bug，而是 f32 残差相消使一次迭代精化只能解出舍入噪声。"
+}

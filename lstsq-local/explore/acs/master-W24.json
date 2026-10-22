@@ -1,0 +1,329 @@
+{
+ "wave": "W24",
+ "by": "master-W24",
+ "ts": "2026-10-20T15:14:03+08:00",
+ "kb_brief": {
+  "used": true,
+  "reason": "启动器已注入三行契约（acs/kb-brief-W24.json，kb_unavailable=false，184 卡/92 边）；known/refuted/untested 原样结构化，conflicts 为本波人工比对结果。",
+  "known": [
+   {
+    "node_id": "lstsq:no-viable-pass-route",
+    "claim": "lstsq 当前无可行 Pass 路线：精度（全链/单点 two-float、朴素 sgels、f32 SVD 全族）、结构、同步、门禁规避五类全部真机排除；仅剩外部信息或转 eigh（4/12 Pass、73.32%）。"
+   },
+   {
+    "node_id": "lstsq:gate-window-probe-6shot",
+    "claim": "门禁测绘 6 发定论：nk-1 取 0/±1/+10/+100/2×/4× 全部安全，只有原值与 ±1e-4 邻域触发整 case 0；不是量级阈值/符号/残差，而是原值附近极窄邻域。"
+   },
+   {
+    "node_id": "eigh:golden-dsyevd-smlsiz25",
+    "claim": "平台 golden 为 numpy(f64)/LAPACK dsyevd，按 SMLSIZ=25 在 n≤25 走 dsteqr(QL)+two-float(~48bit)、n>25 切换 dstedc(分治)。"
+   }
+  ],
+  "refuted": [
+   {
+    "node_id": "lstsq:eigh-neg-perf-routes-refuted",
+    "claim": "已排除：UB 常驻缓存、VB 行 DMA、ZB 列 DMA（eigh 实测负收益）；行块 DMA 与向量化 rank-1 待同 shape 对比 time 复核。"
+   },
+   {
+    "node_id": "lstsq:c6-ubsol-nan-inf-refuted",
+    "claim": "已排除：c6 的 ubSol[nk-1] 为 NaN/Inf/denormal/超大值；V214 实测其落在 exp 128-135（量级 2~256）。"
+   },
+   {
+    "node_id": "lstsq:lastslot-nan-and-div-rounding-refuted",
+    "claim": "已排除：lstsq 末槽 NaN/Inf/denormal/超大值及除法舍入原因；V215 置 0 使 8 个 pr=0 的 case 跃升至 0.977–0.999。"
+   }
+  ],
+  "untested": [
+   {
+    "node_id": "eigh:transpose-tile-r-scan-plan",
+    "claim": "扫描 const uint32_t R=4/16/32（大 case c2/c8 与 c0 三发），确认「转置块→DMA 次数」是否为主因并由 R=32 验证 UB 悬崖。"
+   }
+  ],
+  "conflicts": [
+   {
+    "hit": "lstsq:w24-l2-lastslot-twofloat（只对 nk-1 走 two-float）",
+    "refuted": "lstsq:no-viable-pass-route",
+    "reason": "清单意图与库内已知高度相似：该卡已把「单点 two-float」列为真机排除项。按纪律判驳回，本轮 8/8 shape Δ=0 仅作复证留痕，不再发真机。"
+   },
+   {
+    "hit": "eigh:vp-610-rowdma（行块 DMA 在无缓存基底复核）",
+    "refuted": "lstsq:eigh-neg-perf-routes-refuted",
+    "reason": "名义冲突但该卡自留「同 shape 复核」口，不算无理由重试；本轮换 safe128 无 gm-ub-cache 基底复核，结论仍无收益（上限 4.3%），该项就此关闭。"
+   }
+  ]
+ },
+ "kb_edges": [
+  {
+   "from": "wave:W24:w24-l1-sgeqp3",
+   "to": "lstsq:no-viable-pass-route",
+   "kind": "supports",
+   "reason": "sgeqp3 家族 36 组 f32 复刻 improved_cases=0，35/36 组 nk-1 仍落 ±1e-4 门禁窗，强化「精度五类全排除」结论。"
+  },
+  {
+   "from": "wave:W24:w24-l2-lastslot-twofloat",
+   "to": "lstsq:no-viable-pass-route",
+   "kind": "supports",
+   "reason": "单点 two-float 在 8/8 shape 上 Δ=0 且 A≡「V228 去置 0」，复证库内「单点 two-float 已排除」。"
+  },
+  {
+   "from": "wave:W24:w24-l2-lastslot-twofloat",
+   "to": "eigh:two-float-48bit-golden-sign",
+   "kind": "cross_problem",
+   "reason": "lstsq golden 为纯 f32（单点 two-float 零效果、加 two-float 反降分），eigh 则必须 two-float 保符号；数值路线不可互迁。",
+   "scope": "precision",
+   "verdict": "not-portable"
+  },
+  {
+   "from": "wave:W24:vp-606-deflation-eps",
+   "to": "eigh:golden-dsyevd-smlsiz25",
+   "kind": "supports",
+   "reason": "审计确认 n≤50 走 M1DSolve2、无 dlasq 链、仅 dsteqr EPS 2×/4× 偏离，与 golden=dsyevd(SMLSIZ=25) 的分治路径一致。"
+  },
+  {
+   "from": "wave:W24:w24-e2-n64-degeneracy",
+   "to": "eigh:two-float-48bit-golden-sign",
+   "kind": "supports",
+   "reason": "失配 7.30/7.53% 由 float32 输入量化解释，佐证 golden 走 f64 轨迹、f32 输入构成精度下界。"
+  },
+  {
+   "from": "wave:W24:w24-e4-r-scan",
+   "to": "eigh:transpose-tile-r-scan-plan",
+   "kind": "refutes",
+   "reason": "该未测卡假定存在 const R 且「转置块→DMA 次数」为主因；实测无 const R（两处魔数 16），DMA 收益上限仅 0.016%。"
+  },
+  {
+   "from": "wave:W24:vp-610-rowdma",
+   "to": "lstsq:eigh-neg-perf-routes-refuted",
+   "kind": "supports",
+   "reason": "该卡自留「同 shape 复核」口；换 safe128 无 gm-ub-cache 基底后理论上限仍 4.3%<10%，据此关闭待复核项。"
+  },
+  {
+   "from": "wave:W24:vp-608-nlargen-gm",
+   "to": "eigh:ub-limit-and-scipy-driver-trap",
+   "kind": "supports",
+   "reason": "独立核算 AB 全驻 UB 边界为 n≤151（n=152 超 960B），与库内 UB 容量上限结论一致，并纠正任务书的 152/153。"
+  }
+ ],
+ "nodes": [
+  {
+   "node_id": "lstsq:w24-l1-sgeqp3",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "sgeqp3 36 组模拟 improved=0，35/36 组落 ±1e-4 门禁窗；3.3e-6 误差触发（VP-601/match_table.json）",
+   "next": "停止 sgeqp3/golden 算法族分支；lstsq 精度路线整体关闭",
+   "evidence_refs": [
+    "verimode3/instances/VP-601/result.json",
+    "fact:auto-W24-VP-601",
+    "instances/VP-601/evidence/match_table.json",
+    "instances/VP-601/evidence/k0_vs_kernel_parity.log"
+   ]
+  },
+  {
+   "node_id": "lstsq:w24-l2-lastslot-twofloat",
+   "decision": "驳回",
+   "info_gain": "mid",
+   "reason": "refutes_kb: lstsq:no-viable-pass-route；8/8 Δ=0、A≡去置 0（VP-602/verdict_table.md）",
+   "next": "停止此分支，不再发真机",
+   "evidence_refs": [
+    "verimode3/instances/VP-602/result.json",
+    "fact:auto-W24-VP-602",
+    "instances/VP-602/evidence/verdict_table.md"
+   ]
+  },
+  {
+   "node_id": "lstsq:w24-l3-vecaxpy",
+   "decision": "存疑",
+   "info_gain": "none",
+   "reason": "dup_of: f-026（真机已证 time −44%）；本地 bit 同、time 未测（VP-603/07-bitcompare.txt）",
+   "next": "并入 VP-613 合并真机单发（与 R=16 同发）测 time",
+   "evidence_refs": [
+    "verimode3/instances/VP-603/result.json",
+    "fact:auto-W24-VP-603",
+    "fact:f-026",
+    "instances/VP-603/evidence/07-bitcompare.txt"
+   ]
+  },
+  {
+   "node_id": "lstsq:w24-l4-rtile-scan",
+   "decision": "存疑",
+   "info_gain": "mid",
+   "reason": "R 四档 bit 等价、DMA 4448→556、UB 19.9KB≪196.6KB；10–30% 待真机（VP-604/J4-ub-and-dma.md）",
+   "next": "只发 R=16（弃 R=4，16B 非 32B 对齐 507035 风险），与 Axpy 合并 1 发",
+   "evidence_refs": [
+    "verimode3/instances/VP-604/result.json",
+    "fact:auto-W24-VP-604",
+    "instances/VP-604/evidence/J4-ub-and-dma.md",
+    "instances/VP-604/evidence/J3-bitcompare.txt"
+   ]
+  },
+  {
+   "node_id": "lstsq:vp-605-sideband-2bit",
+   "decision": "存疑",
+   "info_gain": "mid",
+   "reason": "J2 未闭合、无 .exit、result.json 为进行中态；仅有 J1/J3/J4 设计事实（档间 145.6us、645us 预算），无真机数据。",
+   "next": "补 P2 编译 + 三份 dump bit 对拍；真机额度优先级最低",
+   "evidence_refs": [
+    "verimode3/instances/VP-605/result.json",
+    "fact:auto-W24-VP-605",
+    "instances/VP-605/evidence/reading.md",
+    "instances/VP-605/evidence/time_budget.md"
+   ]
+  },
+  {
+   "node_id": "eigh:vp-606-deflation-eps",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "仅 dsteqr EPS 2×/4× 偏离且低于 two-float 精度；放宽 1e-6 反号仍 0/50（VP-606/J3_变体汇总.txt）",
+   "next": "并入 VP-612：查 dsteqr ISCALE/DLASCL 缩放块缺失",
+   "evidence_refs": [
+    "verimode3/instances/VP-606/result.json",
+    "fact:auto-W24-VP-606",
+    "instances/VP-606/evidence/J1_const_audit.md",
+    "instances/VP-606/evidence/J3_变体汇总.txt"
+   ]
+  },
+  {
+   "node_id": "lstsq:w24-e2-n64-degeneracy",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "float32 输入量化解释 7.30/7.53%；n=64 已走 dstedc，补丁 +598%（VP-607/decompose_pairs.json）",
+   "next": "tc1/tc7 记为输入量化下界，停止；勿再复刻合并层/翻号",
+   "evidence_refs": [
+    "verimode3/instances/VP-607/result.json",
+    "fact:auto-W24-VP-607",
+    "instances/VP-607/evidence/decompose_pairs.json",
+    "instances/VP-607/evidence/j1_summary.json"
+   ]
+  },
+  {
+   "node_id": "eigh:vp-608-nlargen-gm",
+   "decision": "存疑",
+   "info_gain": "high",
+   "reason": "无真机；分块仅省 20.5s/case、仍擦墙 412s，全驻边界纠正为 n≤151（VP-608/j2-mem-table.md）",
+   "next": "移交 L2 解 n=256 双守卫（n>200 return+ubFloats），tc2/tc8 现 pr=0",
+   "evidence_refs": [
+    "verimode3/instances/VP-608/result.json",
+    "fact:auto-W24-VP-608",
+    "instances/VP-608/evidence/j2-mem-table.md",
+    "instances/VP-608/evidence/j4-expect-and-falsifiers.md"
+   ]
+  },
+  {
+   "node_id": "eigh:w24-e4-r-scan",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "无 const R（两处魔数 16）；DMA 收益上限 0.016%≪1% 阈值（VP-609/J4 预期表）",
+   "next": "省 3 发；supersedes 未测卡；转 TransposeGm 的 4n² 标量转置行块化",
+   "evidence_refs": [
+    "verimode3/instances/VP-609/result.json",
+    "fact:auto-W24-VP-609",
+    "instances/VP-609/evidence/j2-j3-ub-dma-calc.txt",
+    "instances/VP-609/evidence/j4-expected-time-table.txt"
+   ]
+  },
+  {
+   "node_id": "eigh:vp-610-rowdma",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "4 shape bit 一致但上限仅 4.3%（backtransform 占 5%）；n>128 守卫 return（VP-610/J4 表）",
+   "next": "关闭行块 DMA/rank-1 路线，不再发真机",
+   "evidence_refs": [
+    "verimode3/instances/VP-610/result.json",
+    "fact:auto-W24-VP-610",
+    "instances/VP-610/evidence/j2_dump_compare.log",
+    "instances/VP-610/evidence/j4_judge_table.md"
+   ]
+  }
+ ],
+ "health": {
+  "inconclusive": [
+   "VP-605",
+   "VP-608"
+  ],
+  "mismatch": [
+   {
+    "vp": "VP-606",
+    "vp_state": "INCONCLUSIVE",
+    "result": "FAIL"
+   },
+   {
+    "vp": "VP-607",
+    "vp_state": "INCONCLUSIVE",
+    "result": "FAIL"
+   }
+  ],
+  "not_started": [],
+  "input_error": [
+   {
+    "what": "W24 卡片全部缺失",
+    "detail": "explore/lstsq/ 无 w24*/vp-6* 文件；acs/index.json 仍是 09:11 快照（n_nodes=34，未含 W24 节点）；acs/cards-backup-W24/ 只含旧卡。主控按 result.json 的 exploration 段如实转录补建 10 张最小卡（①段仅转录，②段为裁决），未改动任何既有卡片。"
+   },
+   {
+    "what": "node_id 前缀不一致",
+    "detail": "lstsq:w24-e2-n64-degeneracy 内容属 eigh campaign（tc1/tc7），ledger 行 41 前缀误写为 lstsq:；主控按 ledger 主键原样引用，未改写 ledger。"
+   },
+   {
+    "what": "eigh 卡目录不存在",
+    "detail": "explore/eigh/ 不存在（eigh/explore/acs 仅有 10-12 的 ledger.jsonl），5 张 eigh 节点卡统一落在任务书指定的 explore/lstsq/ 下。"
+   }
+  ]
+ },
+ "eig": [
+  {
+   "hypothesis": "n=256 的 tc2/tc8 现为 95us/pr=0 是 if(n>200)return 与 ubFloats 271424B 双守卫造成；按 R 行块消掉 ubFloats 越界后 pr 可回到 0.99 级",
+   "affects_cases": ["c2", "c8"],
+   "gap": "无可用变体、无真机证据（vN200opt 快照只跑到 n=200）",
+   "eig": 9.4
+  },
+  {
+   "hypothesis": "n=200 的 tc5/tc11 0 分可用「UB 行块 tridiag + 分块搬运」拉进 412s 墙内（预期 405–420s，擦边）",
+   "affects_cases": ["c5", "c11"],
+   "gap": "变体已本地验证但无真机 time；墙值本身未标定",
+   "eig": 8.6
+  },
+  {
+   "hypothesis": "n=50 的 2% 反号来自 dsteqr ISCALE/DLASCL 缩放块缺失（VP-606 审计发现），而非 deflation 阈值",
+   "affects_cases": ["c4", "c10"],
+   "gap": "本地 two-float 复现不出 2% 反号，需先造大动态范围输入",
+   "eig": 8.0
+  },
+  {
+   "hypothesis": "lstsq V228 合并「向量化 Axpy + R=16 转置块」可在 pr 不变前提下降低 time（eigh 侧量级类比：-44%/-10~-25%）",
+   "affects_cases": ["c0", "c2", "c11"],
+   "gap": "本地 tikicpulib 无周期计数，time 只能真机测",
+   "eig": 6.8
+  },
+  {
+   "hypothesis": "eigh TransposeGm 的 4n² 标量 GM 转置改为行块 DataCopyPad，是 n>128 唯一未被否证的搬运项",
+   "affects_cases": ["c2", "c5", "c8", "c11"],
+   "gap": "需先解 n>200 守卫，否则无可比 time；纯静态估算",
+   "eig": 5.6
+  }
+ ],
+ "next_wave": [
+  {
+   "vp": "VP-611",
+   "title": "eigh n=256 双守卫拆除：按 R 行块消 ubFloats 越界，验证 tc2/tc8 能否从 pr=0 恢复",
+   "node_id": "eigh:w24-e6-n256-guard",
+   "parent": "eigh:vp-608-nlargen-gm",
+   "quota": 1,
+   "why": "VP-609 实测 n=256,b=4 被 if(n>200)return(L2860)+ubFloats 271424B(L2855) 双重 return、95us/pr=0；先本地按 R 行块消越界，再 1 发真机看 pr 是否非 0。不属已排除方向（已排除的是整段 GM dstedc 与逐行 DMA）。"
+  },
+  {
+   "vp": "VP-612",
+   "title": "eigh dsteqr ISCALE/DLASCL 缩放块缺失与 n=50 反号的因果验证",
+   "node_id": "eigh:w24-e7-dsteqr-scale",
+   "parent": "eigh:vp-606-deflation-eps",
+   "quota": 0,
+   "why": "VP-606 J1 审计发现 submit kernel 的 dsteqr 缺 ISCALE/DLASCL 缩放块，这是 n=50 反号唯一未被排除的结构差异；先零额度本地用大动态范围输入尝试复现 2%，成功再申请真机。"
+  },
+  {
+   "vp": "VP-613",
+   "title": "lstsq V228 合并「向量化 Axpy + 转置块 R=16」单发真机 time 判读",
+   "node_id": "lstsq:w24-l5-perf-merge",
+   "parent": "lstsq:w24-l3-vecaxpy",
+   "quota": 1,
+   "why": "VP-603（Axpy 移植）与 VP-604（R=16）均本地 bit 等价，合并单发只测 time：pr 不变则是纯收益，pr 变即回退；R=4 因 16B 非 32B 对齐弃用。与 f-026 真机 -44% 同向，不是已排除方向。"
+  }
+ ]
+}

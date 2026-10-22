@@ -1,0 +1,30 @@
+===== 2026-10-18T15:00:51+08:00 dispatch W8-A1 =====
+所有判据均已通过，结果文件也已写入。`review` 不适用：本轮没有修改仓库代码，`git status` 显示的改动都来自编排器和其它实例；审查整个 branch 的 diff 与本 VP 无关，只会引入噪声。
+
+## 结论：PASS — W8-A1-mirror-last
+
+**判据逐条**
+
+| # | 判据 | 结果 | 证据 |
+|---|---|---|---|
+| 0/1 | 仅两处规定改动 | ✅ | `diff -u` = **20 行 / 2 hunk**，仅 `if (b == mBatch - 1u) {` 与 `if (mA > mN && b == mBatch - 1u) {`，无额外 hunk |
+| 2 | 合规 | ✅ | `compliance_check.py ... => rc=0`，规则 1/2/3 违规均为 0 |
+| 3 | 编译通过 | ✅ | `w8a1-b4.log:3`、`w8a1-b3.log:3` 均有 `[3/3] 运行`；两日志 `error:`=0、`undefined reference`=0 |
+| 4 | PRINTF 条数 | ✅ | `grep -c PRINTF` = **7** |
+| 5 | 结果文件写入 | ✅ | `result.json` 合法（verdict=PASS, variant 正确, evidence=7 条），`notes.md` 8 行，`evidence/` 6 个原始文件 |
+
+**假设的判别性证据**（不是“看起来对”）
+
+- `solBase = b * n * k`（`linalg_lstsq.cpp:121`），residuals 为 `b * k + c`（`:325`）。
+- b4：`bad_sol = 96 = 128 - 8*4*1`；b3：`bad_sol = 128 = 192 - 16*4*1` —— **正确元素恰好等于最后一个 batch 的 `n*k` 个**。
+- residuals 同步吻合：b4 `bad_res = 12 = 3*4`、b3 `bad_res = 8 = 2*4`。
+- 若写地址塌到同一处，最后 batch 的写会落在 `base 0`，正确段就不会出现在末尾 batch 区间 → **旧结论「写地址塌到同一处」不成立**；槽位互相独立。
+- 运行时 `P5 sol ok b=1,2,0,3`（blkNum=4，每核一个 batch）与 `[sol dbg] got[0..3]=0 0 0 0` 进一步证明：未写的 batch 槽位保持初值，未被覆盖。
+
+**说明**：任务书里的 `V=/home/wzh/go/cannjudge/lstsq/work/W8-a1` 不存在，我按 variant 名解析为 `work/W8-A1-mirror-last`；未调用任何平台提交。
+
+产物：
+- `/home/wzh/go/verimode3/instances/W8-A1/result.json`
+- `/home/wzh/go/verimode3/instances/W8-A1/notes.md`
+- `/home/wzh/go/verimode3/instances/W8-A1/evidence/`（diff / compliance ×2 / b4、b3 日志 / build stdout）
+===== 2026-10-18T15:02:45+08:00 exit rc=0 =====

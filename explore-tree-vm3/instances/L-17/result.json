@@ -1,0 +1,24 @@
+{
+  "vp": "L-17",
+  "verdict": "PASS",
+  "evidence": [
+    "判据1（调用点静态核对）：`grep -n 'DataCopyPad(' /tmp/vm3-L-17/lstsq/submit/code/op_kernel/linalg_lstsq.cpp | grep -v '://' | wc -l` = 18 个调用点；分段：T_A[108,132]=3、T_B[135,159]=3、QR[162,249]=6、BS[252,273]=2、SOL[275,284]=1、RES[287,327]=3（evidence/call_sites.txt，源 sha256=9670b2b848c59db59031eae563c9531827d3c50fa1f11c7dc0bcbf5ef5029214）。",
+    "判据1（闭式计数公式）：rb=ceil(m/8)；T(m,n,k)=rb*(1+2n) + rb*(1+2k) + [2n + n(n-1) + 2nk] + k(n+1) + 1 + [m>n]*k(n+2)。其中 QR 项逐列对应：对角列读 L166 + 写 L244，A 尾列每步读 L197 + 写 L210，B 全列每步读 L220 + 写 L233，回代每列读 L261（即题面『每列 3 类站点』）；sum_c(2c+2)=147840 加 2nk=3072 得 QR=150912。",
+    "判据1（公式与逐循环模拟互校）：`python3 instances/L-17/evidence/count_gm.py --src /tmp/vm3-L-17/lstsq/submit/code/op_kernel/linalg_lstsq.cpp --json instances/L-17/evidence/gm_count.json` ⇒ G3a(k=4) sim_total=228685，closed_form_total=228685，match=true（逐循环模拟按 L109-L327 的真实循环结构计数）。",
+    "判据2（代入 G3a m=768,n=384,k=4,batch=1）：rb=96；转置A 96*(1+768)=73824 + 转置B 96*(1+8)=864 + QR [2*384+384*383+2*384*4]=150912 + 回代 4*385=1540 + solution 1 + residuals 4*386=1544 ⇒ TOTAL=228685。k 敏感性 k=1/2/4/8/16/64 ⇒ 223492/225223/228685/235609/249457/332545，全部 >2.8ms 对应次数（28000 次）。",
+    "判据3（100ns/次下界）：228685 × 100ns = 22,868,500ns = 22.8685ms；与目标 tmax=2.8ms 比 = 8.17×（>1 ⇒ 该模型下 2.8ms 不可达）；与 G3a best_time=316us 比 = 72.4×（远超 316us）。复现：`python3 instances/L-17/evidence/derive.py`（输出 evidence/formula.txt）。",
+    "口径说明：100ns/次 是题面指定的单次 GM 访问代价模型（把 228685 次搬运按串行计价），不是实测 DMA 吞吐；若真机流水/多核重叠，实测可低于该下界。故本 PASS 的含义是『在给定 100ns/次 模型下 2.8ms 不可达』，与平台参考 best_time=316us 不矛盾（参考实现搬运次数远少于此逐列版本）。"
+  ],
+  "artifacts": [
+    "instances/L-17/evidence/gm_count.json",
+    "instances/L-17/evidence/gm_count.log",
+    "instances/L-17/evidence/formula.txt",
+    "instances/L-17/evidence/summary.txt",
+    "instances/L-17/evidence/call_sites.txt",
+    "instances/L-17/evidence/count_gm.py",
+    "instances/L-17/evidence/derive.py",
+    "instances/L-17/evidence/collect_call_sites.sh"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "Kernel 源：submit/code/op_kernel/linalg_lstsq.cpp（348 行，v6）。计数为 vtv>0 一般分支（列满秩前提下成立），也是次数上界。G3a 的 k 平台未公布，主结果取 k=4（与 L-04 实测档位一致），并对 k=1..64 做了敏感性，结论不变。batch 由 work≈m*n*batch=295k 反推为 1，且 op_host L44-48 在 batch=1 时只启 1 个 AIV 核，故全部调用落在单核。未调用任何平台提交接口。"
+}

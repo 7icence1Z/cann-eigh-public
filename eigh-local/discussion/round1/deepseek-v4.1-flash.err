@@ -1,0 +1,91 @@
+[finish] stop
+
+[reasoning]
+我们需要回答中文，严格按结构，总量≤1200字。需要独立判断。要分析题目。需要给方向推荐、第一步动作、风险、验收、探针设计。注意不能调用库/CPU。要针对 Ascend C UB/DataCopy/同步约束。 n≤512 batch≤64. 当前UB 192KB, 现有全UB只能n≤156。目标12/12 pass，时间无上限但有软墙1200s，RE连坐。评分 Pass后加速比。最新RE 0分，诊断性提交代价零。我们需要提出可行路线。需要理解 eigh 实对称。硬件 Ascend 910B，CANN 9.0.0，Ascend C，AIC/AIV? UB 192KB. DataCopy。候选 B/C/D/G. 需要推荐最多2主推，可能第9方案。我们要给具体实施步骤。
+
+关键：需要 12/12 pass优先。大 n 512 全UB不可行。现有小n UB Jacobi快。大 n 需要内存 O(n) 或 GM workspace。B DataCopy行流式 Jacobi可能实现简单但性能差，DataCopy次数多，但无时间上限，只要不 RE。然而 Jacobi round-robin sweeps O(n^2) rotations? 全配对 sweep 有 n(n-1)/2 旋转，每旋转6行 DataCopy -> O(n^3) DataCopy，n=512 每 sweep 130k rotations * 6 = 780k DataCopy per sweep，需要多个 sweep 10? 7.8M DataCopy，每个 DataCopy 512 floats 2KB。也许时间很大但可能 <1200s? 若每 DataCopy 几 us，几秒-几十秒。标量旋转每元素 GetValue/SetValue 慢，可能很慢。但 B 行流式：每次旋转针对两行/列? 对对称矩阵 Jacobi update A' = J^T A J。若存 A 和 Q^T row-major? 旋转 p,q。需要更新 A 的第 p,q 行列。对于所有 k != p,q，A_kp, A_kq 更新： new A_kp = c*A_kp - s*A_kq; new A_kq = s*A_kp + c*A_kq。同时 A_pp, A_qq, A_pq。这需要按行/列访问。如果 row-major，A_kp 跨列，不成行。若存 A、A^T、Q^T 三个副本 row-major，每次旋转 DataCopy 6 行入 UB：A 的第 p 行、q 行？A[p,k], A[q,k] 是行 p/q，连续；A[k,p], A[k,q] 需要 A^T 的行 p/q，即 A^T[p,k]=A[k,p] 连续。Q 更新 Q' = Q J，需要 Q 的第 p,q 列，即 Q^T 的第 p,q 行。所以三个 row-major 副本：A (for rows p/q), At (for columns p/q), Qt (for Q columns). 每旋转 DataCopy 6 行（长度 n）到 UB，标量/向量更新，写回。这样 UB O(n) 但每旋转搬运 6n floats。旋转次数 O(n^2 sweeps) 巨大，但无时间限制？n=512，Jacobi 通常需 6-10 sweeps，约 512^2/2*8=1M rotations。每旋转 6*512*4=12KB data，总 12GB DataCopy，可能几十秒到几分钟。标量操作 6n=3072 per rotation -> 3B scalar ops，太慢。需要用 vector ops。但 Ascend C 向量操作在 UB 上，可能可以。但每旋转 DataCopy + 同步开销 1M 次，可能 100us each -> 100s? 可能可行但接近软墙。B 简单，优先 pass。但需要处理 UPLO 和输出排序。
+
+C Householder tridiagonal + QL 是标准 O(n^3) 但更少操作，实现复杂。C 可以在 GM 做矩阵向量操作，但 Ascend C 缺乏灵活 BLAS。D 分块 Jacobi + cube GEMM 性能高但复杂，可能来不及。
+
+第9方案？ 可能：使用 GM workspace + DataCopy 分块（tile）Jacobi，块内 UB，跨块用向量化行流式，避免逐元素 GM。或者 hybrid：小 n 现有 UB 版，大 n 用 B 行流式，但优化为“双缓冲 + 向量化行更新”。另一个思路：把 A 的每行转置存储，利用 DataCopy 的 stride? Ascend DataCopy 支持 stride? 可以搬运二维带 stride? 但 UB 限制。可以分块：n>156 时，将矩阵分成 128x128 块，对角线块 UB Jacobi，非对角块用行流式更新。这类似 D 简化版。因为 Jacobi 全配对需要跨块。但可以只对对角块内旋转，然后通过块间旋转？复杂。
+
+第9个方案：**用 GM workspace 存 Q，A 用行/列流式，但将 Jacobi 旋转批量化为“sweep 行更新”**？ 具体：对于每个 p，与所有 q>p 旋转，可以按行更新。但依赖顺序。
+
+另一个：**利用 AIC cube 做 Jacobi 的 2x2 旋转**？不。
+
+我们需要提出主推 ≤2：G 组合：小 n 快路径 + 大 n B 行流式（向量化）。主推 B（行流式）作为保 pass，G 用于利用现有小 n。第9方案：**转置双缓冲 + 批量旋转（blocked Jacobi）**，把多个不相交旋转配对同时处理，减少 DataCopy/同步：一次 sweeps 中按奇偶配对，所有不相交 (p,q) 可并行更新，利用 UB 分块。但 Ascend C 多核？ 可以在单核内向量化。例如 Jacobi 循环按 p<q，但不全并行，因为共享行。可以分块：对每块列范围 k，用向量化更新 A[:,p], A[:,q] 等。但需要 DataCopy。
+
+探针设计：平台 12 个 case 真实 n/batch 未知。设计用 1-2 次提交探明。可以写一个探针 kernel：读取输入 shape，但不做正确计算，将 shape 信息输出？ 输出只能是 eigenvalues/eigenvectors 固定形状? 题目输出形状由输入决定？ 平台调用算子，输出 Tensor 形状大概 [*, n] 和 [*, n, n]。我们无法输出额外调试字符串。但可以通过故意让不同 n 产生不同错误码？或者通过性能时间？ 探针可提交一个 kernel，根据检测到的 n/batch 范围执行不同分支，比如若 n<=156 走现有正确，否则直接 `trap` 或返回错误，看哪些 case 通过/失败。但平台只反馈 Pass/RE/WA 和耗时？ 可用 1-2 次提交探明分布：第一次提交：小 n 正确，大 n 故意返回特定错误但记录？ 平台日志可能只有 status。如果 RE 连坐后续，不能随便 RE。但 latest 0分，诊断提交代价零，但 RE 会连坐同一提交内后续 case skipped。探针需避免 RE 导致后面 skipped，使得无法观察。可以返回 WA 而非 RE？ WA 不连坐？ 题目说任一 case RE 会连坐后续 case 全部 Skipped。WA 可能继续。所以探针可以故意对 n>阈值输出错误 eigenvalues（全部 0）导致 WA，但不会 RE。输出形状必须正确。然后观察哪些 case Pass（小 n）哪些 WA（大 n）。但要探明精确 n/batch，需要多个阈值二分。每天≤50次，可以多次。但要求 1-2 次。可以设计 kernel 对 n 落入不同区间时在输出中编码 n/batch，但平台不检查输出值？ 我们可以输出特殊值，然后本地无法读回平台输出。但平台可能只给 Pass/WA。无法读取输出。除非评测报告提供 error? 可能没有。所以只能通过 Pass/WA/耗时推断。
+
+另一个探针：利用耗时分组。提交一个 kernel，若 n≤阈值则快速返回（比如输出单位阵），若 n>阈值则 busy wait 不同时间。平台会报告每个 case 耗时？ 榜单 tbest 是官方 baseline，不一定提交耗时。cannjudge可能返回每个 case 时间。通过耗时分布可推断 n/batch。但不确定。
+
+可以设计一次提交：对 n 分 6 档设置不同人工延迟（如 0.1s,0.2s...），输出错误但 WA，不算 RE。平台若有耗时，可映射规模。同时测试多核/batch。但风险：人工延迟可能超软墙。可以用小延迟。或者利用返回码？ 不能。
+
+更实际：提交现有小 n UB 版（只支持 n≤156），看哪些 case Pass/WA/RE。如果 n>156 会越界可能 RE 连坐，不好。可加保护：若 n>156 直接输出单位阵/0，返回 WA 不 RE。这样一次提交可知哪些 case n≤156（Pass）哪些 n>156（WA）。再用第二次提交阈值 256 或 384 二分。因为 6 种规模配置：S/M/L2/L1 可能 n 小/中/大。从 tbest 推测 S 小 n，M 中，L2/L1 大。可能 n 分布：S n≤128, M n=256, L n=512 等。我们可以建议探针：提交带保护分档的 kernel，对 n 每档输出错误，用 WA 不 RE，观察 Pass 集合；第二次阈值变化，确定最大 n。同时 batch 可通过多核行为？ 如果 batch>1，输出多个矩阵，kernel 需循环。
+
+但任务要求 1-2 次提交探明 n/batch 分布。我们可以提出：输出中不直接读回，但通过构造“仅当 n 在区间 [a,b] 且 batch 在区间 [c,d] 时输出正确，否则输出 NaN/错值”导致 WA。平台反馈每个 case 状态。用 1 次提交覆盖 6 档：对每个 case，根据 n,batch 组合返回正确或错误？ 但每个 case 是独立输入，我们的 kernel 不知道 case 编号。可以按 n 分档设置正确/错误。比如 n<=156 正确；156<n<=256 输出 0；256<n<=384 输出 1；384<n<=512 输出 2。这样所有超过的小 n 都 WA，只有小 n Pass。无法同时区分大 n 档，因为都 WA。但可以结合 tbest 耗时？ 大 n 耗时不同。或者让大 n 输出不同“错误程度”导致不同 error code? 平台可能不显示。
+
+可以设计多阶段：第一次提交：n<=156 正确，其他 WA；第二次：n<=256 正确，其他 WA；第三次：n<=384 正确，其他 WA。最多 3 次。但要求 1-2 次。可以一次提交中根据 n 分档执行不同延迟，若有耗时报告可区分。或者利用 batch：不同 batch 输出不同。但无法读回。
+
+也许平台提供失败原因（WA/RE）和耗时，但不提供具体输出。探针可以通过“只在 n 精确等于某个值时 Pass”二分。但 12 case 只有 6 配置×2，n 可能只有几个值。一次提交可以同时探测多个阈值？ 例如对于 n<=156 正确；对于 157-256 输出矩阵但 eigenvalues 加常数导致 WA；对于 257-384 输出全 0；对于 385-512 输出 NaN。所有 >156 都 WA，只能知道哪些 <=156。无法知道大 n 具体。但结合官方 tbest 时间 S/M/L2/L1，可以推测。探针目的主要是确定最大 n 和 batch 是否 64。我们可以建议直接假设最坏 n=512,batch=64，不必探明？ 但任务要求设计探针。可以设计一个“用输出正确性编码”的方案：利用 12 个 case 中每个 case 的输出 eigenvector 第一行/第一列嵌入 n,batch，但平台不检查具体值？ 我们可以故意让某些元素等于特殊值，但如果其他检查通过，精度门禁可能失败。平台只给 Pass/WA，不能读回。所以不可行。
+
+或许 cannjudge 返回日志/错误信息包含 tensor 值？ 未知。保守：探针方案：提交一个“分档正确”的 kernel，用一次提交确定 n≤156 的 case 数；第二次提交将阈值提高到 384 并保护越界，确定 n≤384 的 case 数。batch 通过耗时/多核：若 batch 大，总时间与 batch 成正比；在 kernel 中每个 batch 独立并行，观察耗时是否随 case 规模线性增长。或者输出形状 batch 维度？ 平台输入 shape 我们可在 kernel 读 `GetInputShape`? Ascend C 运行时能否获得 shape？ 应该可以 host tiling 获取 shape，但 kernel 内不易。可以在 host 侧根据输入 shape 设置 tiling，探针中 host 可打印？ 平台不返回 stdout。但 host 可决定分支。我们无法看到。
+
+可以建议：第一次探针提交：保留现有小型正确实现，但对任何 n>156 直接返回一个构造的“对角+单位阵”输出（WA 不 RE），并统计 Pass/WA。第二次探针：将阈值改为 384，并增加 batch 循环（若 batch>1 用多核），看 Pass 是否变化以及耗时。若 12 个 case 中 Pass 数量与预期规模匹配，即可推断。若担心 RE，所有 GM 访问加边界保护。
+
+现在需要重点回答方向推荐。我认为主推：**G 小n快路径 + B 大n行流式 Jacobi**，保 12/12 Pass。第二主推：**C 两阶段 Householder+QL 作为性能路线**，但实现复杂，可能来不及。或者主推 B 和 C？ 目标先 Pass 再性能。B 太慢可能 Pass 但分数低。C 性能更好但风险高。竞赛时间到 11-06，还有不到一个月。建议先 B 保 Pass，后 C/D 冲性能。但任务要求 ≤2 主推。可推荐：主推1：G（现有 UB 小 n + B 行流式大 n）保 pass。主推2：C（Householder+QL）作为替代大 n 性能路线，若 B 太慢。第9方案：**块状 Jacobi + 双缓冲行流式（block Jacobi）**：把 n 分块，块内 UB Jacobi，块间用 DataCopy 行更新并批量处理不相交旋转，减少同步。这其实是 D 简化。
+
+第一步动作：对于 B：数据结构：GM 三个 row-major 缓冲：A（原始或工作）、At（转置）、Qt（Q 转置）。初始化：从输入 GM 根据 UPLO 填充 A 和 At，Q=I 存 Qt。内核按 batch 分核。每核处理一个 batch 或按 batch 分核？ batch≤64，核数 20? 910B AI Core 数约 20-24? 可以 batch 并行，每个核处理若干 batch。大 n 单 batch 用单核，batch 并行。若 batch=64，多核并行。Jacob i 循环：for sweep, for p=1..n-1, q=p+1..n: 从 A 取行 p,q；从 At 取行 p,q；从 Qt 取行 p,q；DataCopy 到 UB 双缓冲。计算 c,s：a_pp=A[p,p], a_qq=A[q,q], a_pq=A[p,q]（在 UB 行内）。用标量计算旋转。更新：行 p,q 的 A：for k: A[p,k]=c*A[p,k]-s*A[q,k]; A[q,k]=s*A[p,k]+c*A[q,k]（注意旧值）。行 p,q 的 At 同理更新列。Qt 的行 p,q 更新。写回 DataCopy。同步：DataCopy 后需 `SetFlag/WaitFlag` 或 `TQueSync`? Ascend C 中用 `TQue` 和 `pipe_barrier`。每旋转需 6 次 DataCopy in + 6 out。优化：用 `DataCopyPad` 处理非对齐。UB 分配：每个缓冲 2 行 * n * 4。n=512 => 4KB per row，6 rows=24KB，双缓冲 48KB，OK。向量化：用 `Vec` 指令（vsub/vmul/vadd）对行更新，避免 GetValue/SetValue 逐元素。标量只算 c,s 和 A[p,p] 等。同步：DataCopy 入队后 `TQueSync`。注意 At 和 A 需要保持一致性；每次旋转更新所有三个副本。排序：结束后 eigenvalues 在对角线 A[p,p]，但输出非降序。需要排序：将 (λ,Q列) 按 λ 升序。Q 列在 Qt 行中。排序可在 GM 做，小 n 在 UB。大 n 排序 O(n^2) 交换列，用 DataCopy 行交换。但 Qt 行是 Q 列，排序交换 Qt 的行即可，同时 eigenvalues 排序。MGS 重正交：大 n 不需要？ 精度门禁要求 QᵀQ-I 1e-4。Jacobi 累积 Q 通常正交，但多次旋转误差可能累积。可以做 MGS 重正交：对 Q 列逐列，用行流式 Gram-Schmidt，O(n^3) DataCopy。但可能不必，若 sweeps 足够。若需要，用 Qt 行做 MGS 更新 Q 列？ 复杂。可先不做，若精度不过再重正交。但风险。
+
+对于探针：建议先提交 B 的“保护版”：n<=156 用现有 UB 正确；n>156 输出零。WA 不 RE。看 Pass 数。若 4 个 S 通过，说明小 n 档 n≤156。第二次将阈值改为 384，用 B 行流式？ 但 B 未完成。可以用简单保护。为了探明 batch，可在 kernel 中根据 batch 是否 >1 选择正确/错误，但无法。可以建议利用耗时：若 batch=64，同一规模 case 耗时约 batch 倍；若单 batch，耗时小。平台返回每 case 耗时，可推断。
+
+验收标准：本地：CPU 仿真不可信 GM。解决：写 host 侧纯 CPU 参考生成输入/输出，在板端运行真实 kernel，通过 `aclrtMemcpy` 回读 GM 输出到 host，用 CPU 比对。即用 Ascend C 的 host 程序直接调用 kernel 并回读，不走 tikicpulib 仿真。小 n 可先 UB 验证，大 n 必须板端回读。平台：每天≤50，当前 0 分。先提交保护版确保不 RE 连坐，再逐步开启大 n。每次提交前本地板端回读验证 12 个模拟 case（S/M/L）。验收：12/12 Pass，单 case <1200s，无 RE，误差门禁。
+
+风险：B 风险：性能超软墙；DataCopy/同步开销；精度 Q 正交累积。规避：探针测 n=512 单旋转耗时；用双缓冲和向量化；增加 sweeps 或 MGS。C 风险：实现复杂度；同步/向量化；数值稳定性。规避：先 B 保 pass。
+
+第9方案：**分块 Jacobi + cube GEMM** 或 **A 的随机化？** 不能。第9：**用 GM 的连续行副本 + 批量不相交旋转（blocked/cyclic Jacobi）**，一次处理多对 (p,q) 的不相交旋转，减少 DataCopy 次数和同步。例如按 p 和 q 配对，并行更新多行。这算 B 的优化。或者 **使用 Ascend C 的 `DataCopy` 的 stride 功能直接搬运列**：如果 DataCopy 支持源 stride，则无需 At/Qt 副本，只用 A 和 Q，减少内存和搬运。但 UB 限制。Ascend C `DataCopy` 支持 `DataCopyParams` 有 blockCount, blockLen, srcStride, dstStride，可以搬运二维列？ 可以搬运 A 的列 p 通过 blockCount=n, blockLen=1, srcStride=n-1? 但每元素间隔，效率低。行流式更好。
+
+需要严格控制字数 ≤1200。中文。最终输出 5 段。每段可多句。总 1200 字。需要精炼。
+
+我们应明确回答。避免太长。可以写约 1000-1200 字。
+
+结构：
+1 方向推荐：主推 B+G；理由：保 Pass，实现简单，UB O(n)，不越界；小 n 用现有 UB 快。备选 C。第9：分块 Jacobi+双缓冲行流式（或 DataCopy stride 列直接搬运）。
+2 第一步动作：数据结构，内核循环，伪代码要点。
+3 风险清单。
+4 验收标准。
+5 探针设计。
+
+注意“不要建议调用现成库”已遵守。不要 CPU 回退，但本地 host 回读比对不算算子 CPU 回退？ 验收标准问本地验证怎么办，可以用 host 参考和板端回读，不是平台 CPU 回退。可以。
+
+需要提及 Ascend C UB/DataCopy/同步约束：UB 192KB，TQue 双缓冲，DataCopyPad，SetFlag/WaitFlag，pipe_barrier，事件同步，AIV 向量指令。避免 GetValue/SetValue 逐元素大 n。多核 batch 分核。
+
+探针设计：1-2 次提交。方案：提交“分档保护”kernel：n≤156 走现有正确；n>156 直接输出单位阵/零，保证不 RE。观察 Pass/WA 集合。第二次把阈值设为 384，并加入 batch 循环，看 Pass/WA 与耗时。若平台返回每 case 耗时，可据 tbest 比例推断 n/batch。若不能读输出，就靠 Pass/WA 二分。可接受 WA，避免 RE 连坐。同时测试多核：对 batch 维度用 blockIdx 分核，若 batch>1，Pass 数/耗时变化。
+
+需要“用 1-2 次提交探明 n/batch 分布”。可以具体：第一次：输出正确当且仅当 n<=156 且 batch<=8? 但 batch 未知。可以分档：若 n<=156 输出正确；否则输出矩阵全 0。结果：Pass 的 case 是 S 档。第二次：若 n<=384 且 batch<=16 输出正确？ 但大 n 正确需要实现。若没有 B 完成，可用“返回对角阵”不是正确。无法。探针可以只探测 n 上界，batch 通过多核耗时。更实际：第一次提交保护版，若某 case Pass 则 n≤156；若 WA 则 n>156。第二次提交保护版阈值 384，若 Pass 则 n≤384。结合 6 配置可确定。batch 若 >1，输出形状多矩阵，kernel 需循环；可在 host 根据 shape 设置 tiling，若 batch 未处理会 WA。但探针无法区分。可以假设 batch≤64，所有大 n 用 batch 循环。探针主要 n。
+
+注意任务要求“平台 12 个 case 的真实 n/batch 我们不知道”。可能 batch 每个 case 不同。我们可以设计探针：在 kernel 中根据 n 和 batch 设置不同的人工延迟（不改变正确性？） 但输出正确需要算法。或者仅对 n<=156 正确，其他 WA。通过 tbest 时间比例：S 0.42s, M 1.65s, L2 6.07s, L1 9.29s。若 n 翻倍，O(n^3) 时间约 8 倍。0.42->1.65 约 4x，n 约 1.6x；1.65->6.07 约 3.7x；6.07->9.29 1.5x。可能 n=128,256,384,512? batch 也影响。探针可输出错误但用 artificial delay 编码 n/batch：例如对每个 case，根据 host 侧读到的 n 和 batch 设置 `for delay = n*1000 + batch` 循环，平台总耗时显示。但可能不显示。不确定。可以提作为次选。
+
+最终回答要直接输出 5 段。需要控制字数。可以标注 1-5。
+
+我们写：
+1. 推荐：主推 G：小 n 现有 UB 快路径，大 n B 行流式 Jacobi；理由：UB O(n) 不越界，改动小，保 Pass。第二主推 C：Householder+QL，性能高但后置。第9：B 的块化/双缓冲版——按 batch 分核，块内不相交旋转并行，DataCopy 行/列批量更新，减少同步。
+2. 第一步：实现 B。GM: A, At, Qt 三个 row-major，Q=I。每核处理 batch。for sweep: for p<q: DataCopy A 行 p,q 和 At 行 p,q 和 Qt 行 p,q 到 UB 双缓冲；标量算 c,s；用 AIV 向量指令更新三对行；DataCopy 写回。同步：TQue Alloc/EnQue，SetFlag/WaitFlag，pipe_barrier。UB 24KB*2。结束后 A 对角线为 λ，Qt 行是 Q 列；排序交换 Qt 行和 λ；必要时 MGS 重正交。小 n 直接走现有 UB。
+3. 风险：性能超软墙，DataCopy/同步 1M 次；精度正交累积；UB/GM 一致性。验证：板端 n=512 单 sweep 计时；双缓冲/向量化；QᵀQ 回读。兜底：小 n 正确，大 n 先 WA 不 RE。
+4. 验收：本地用板端 host 回读 GM 比对，不用 tikicpulib；生成 12 模拟 case。平台先提交保护版不 RE，每次 12 模拟全过再提；目标 12/12，单 case <1200s，无 RE。
+5. 探针：提交分档保护 kernel：n≤156 走现有正确，n>156 输出零，保证 WA 不 RE；看 Pass 集合确定小档。第二次阈值 384，并加 batch 循环，看 Pass/WA 与耗时；若平台给耗时，按 tbest 比例反推 n/batch。人工延迟可选。所有 GM 访问加边界保护，避免 RE 连坐。
+
+需要确保字数。可以。最终直接输出。
+
+但需要更深入？ 用户要求“严格按此结构，总量 ≤1200 字”。我们输出 5 段。可以。
+
+注意不要提及“CPU 回退”建议。本地 host 回读比对可以，不是算子调用 CPU。可以。
+
+关于 Ascend C 同步：用 `TQue<TPosition::VECIN, 2>` 等。但简略。
+
+需要指出 DataCopy 6 行入 UB：A行p,q, At行p,q, Qt行p,q。更新 At 行 p,q 对应 A 列 p,q。更新 Qt 行 p,q 对应 Q 列 p,q。行列更新公式。可写伪代码。
+
+第9方案：如果行流式 DataCopy 太慢，用 `DataCopy` 的 stride 直接搬列，省 At/Qt 副本？ 但 Qt 仍需。可以提“块化 Jacobi：一次取 UB 多行，批量做不相交旋转”。
+
+现在最终。
+[usage] {'prompt_tokens': 1558, 'completion_tokens': 6944, 'total_tokens': 8502, 'prompt_tokens_details': {'audio_tokens': 0, 'cached_tokens': 1536, 'cache_creation_input_tokens': 0, 'cache_write_tokens': 0}, 'completion_tokens_details': {'accepted_prediction_tokens': 0, 'audio_tokens': 0, 'reasoning_tokens': 6311, 'rejected_prediction_tokens': 0}}

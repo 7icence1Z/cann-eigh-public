@@ -1,0 +1,93 @@
+diff -ru cannjudge/lstsq/work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp cannjudge/lstsq/work/W17-V74-iterrefine/code/op_kernel/linalg_lstsq.cpp
+--- cannjudge/lstsq/work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp	2026-10-19 15:33:05.464395187 +0800
++++ cannjudge/lstsq/work/W17-V74-iterrefine/code/op_kernel/linalg_lstsq.cpp	2026-10-19 16:22:00.823802517 +0800
+@@ -172,6 +172,9 @@
+ 
+         AscendC::PRINTF("P3 TB ok b=%d\n", (int32_t)b);
+         // ---------- 3) Householder QR ----------
++        // W17-V74: 封装为 lambda，供迭代精化的第二遍原样重跑（AT 先由只读副本 AT0 恢复）。
++        const AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
++        auto qrFactor = [&]() {
+         for (uint32_t j = 0; j < mN; ++j) {
+             const uint64_t colJ = atBase + (uint64_t)j * mMp;
+             AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
+@@ -258,8 +261,13 @@
+             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+         }
+ 
++        };
++        qrFactor();
++
+         AscendC::PRINTF("P4 QR ok b=%d\n", (int32_t)b);
+         // ---------- 4) 回代（按列，右到左）：解 R X = C ----------
++        // W17-V74: 封装为 lambda（accumulate=true 时把本遍解累加到 ubSol，即 x = x1 + δ）。
++        auto backsolve = [&](bool accumulate) {
+         for (uint32_t c = 0; c < mK; ++c) {
+             const uint64_t bCol = btBase + (uint64_t)c * mMp;
+             AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
+@@ -278,9 +286,13 @@
+                 }
+             }
+             for (uint32_t i = 0; i < mN; ++i) {
+-                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i));
++                const uint64_t idx = (uint64_t)i * mK + c;
++                const float xi = ubX.GetValue(i);
++                ubSol.SetValue(idx, accumulate ? (ubSol.GetValue(idx) + xi) : xi);
+             }
+         }
++        };
++        backsolve(false);
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）
+         {
+             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+@@ -292,6 +304,50 @@
+         }
+ 
+         AscendC::PRINTF("P5 sol ok b=%d\n", (int32_t)b);
++        // ---------- 4b) W17-V74 迭代精化：r = B - A*x1，重跑一次 QR+回代求 δ，x = x1 + δ ----------
++        //   r 只用只读副本 AT0/BT0 计算（AT0 不得写）；r 写回 btBase 覆盖第一遍的 C。
++        for (uint32_t c = 0; c < mK; ++c) {
++            AscendC::DataCopyPad(ubC, mWs[bt0Base + (uint64_t)c * mMp], cpCol, pad0);
++            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++            for (uint32_t j = 0; j < mN; ++j) {
++                AscendC::DataCopyPad(ubCol, mWs[at0Base + (uint64_t)j * mMp], cpCol, pad0);
++                AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++                AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++                const float xj = ubSol.GetValue((uint64_t)j * mK + c);
++                for (uint32_t i = 0; i < mA; ++i) {
++                    ubC.SetValue(i, ubC.GetValue(i) - ubCol.GetValue(i) * xj);
++                }
++            }
++            AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::DataCopyPad(mWs[btBase + (uint64_t)c * mMp], ubC, cpCol);
++            AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++        }
++        // AT <- AT0：第二遍 QR 会覆写 AT，故先由只读副本恢复（AT0 全程只读）
++        for (uint32_t j = 0; j < mN; ++j) {
++            AscendC::DataCopyPad(ubCol, mWs[at0Base + (uint64_t)j * mMp], cpCol, pad0);
++            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++            AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::DataCopyPad(mWs[atBase + (uint64_t)j * mMp], ubCol, cpCol);
++            AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++        }
++        qrFactor();
++        backsolve(true);
++        // 覆盖写 solution（x1 + δ）
++        {
++            AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::DataCopyExtParams cpS(1, mN * mK * (uint32_t)sizeof(float), 0, 0, 0);
++            AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);
++            AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++        }
++        AscendC::PRINTF("P5b iterrefine ok b=%d\n", (int32_t)b);
+         // ---------- 5) residuals（仅 m>n）：Σ_{i=n}^{m-1} (B_i - A_i·X)² ----------
+         //   用 AT0/BT0（原始矩阵的列主序副本）逐列累加，不走 QᵀB 尾部公式
+         if (mA > mN) {

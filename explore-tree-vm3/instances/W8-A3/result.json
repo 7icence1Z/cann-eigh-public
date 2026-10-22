@@ -1,0 +1,27 @@
+{
+  "vp": "W8-A3",
+  "variant": "W8-A3-res-align",
+  "verdict": "PASS",
+  "evidence": [
+    "规定改动核查：kernel 新增 mOffRes/mResSeg（linalg_lstsq.cpp:50-52,361），SolveOne 内 residuals 先 ubV.SetValue(c,...) 收集再整段 DataCopyPad 写 mWs[mOffRes+b*mResSeg]（:345-356），Process 末尾 blk==0 汇总并经 mResGm[0] 一次 DataCopyPad 写出（:96-123）；host workspace 追加 resSeg 段（op_host/linalg_lstsq.cpp:53-56）。符号清单见 evidence/res_align_symbols.txt",
+    "差异审查：diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp /home/wzh/go/cannjudge/lstsq/work/W8-A3-res-align/code/op_kernel/linalg_lstsq.cpp => rc=1（有差异），84 行 / 3 hunk，均为本 VP 规定改动，无额外 hunk；host 侧 diff 13 行 / 1 hunk。原始 diff 见 evidence/kernel.diff、evidence/host.diff",
+    "合规：python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py /home/wzh/go/cannjudge/lstsq/work/W8-A3-res-align/code => rc=0，规则1=0 规则2=0 规则3=0，输出『✓ 提交红线（规则1+规则2）0 违规，可提交。』见 evidence/compliance.log",
+    "编译运行：bash /tmp/vm3-lane/build_and_check.sh /home/wzh/go/cannjudge/lstsq/work/W8-A3-res-align w8a3 => rc=0；w8a3-b3.log 与 w8a3-b4.log 各含 1 次『[3/3] 运行』，error:=0、undefined reference=0。见 evidence/build_checks.txt",
+    "本地对拍（仅记录，不作判据）：b4 [result] sol_worst_rel=2.119e-06 bad_sol=0 res_worst_rel=2.408e-07 bad_res=0 => PASS；b3 [result] sol_worst_rel=2.086e-05 bad_sol=0 res_worst_rel=1.718e-07 bad_res=0 => PASS。见 evidence/w8a3-b3.log、evidence/w8a3-b4.log",
+    "PRINTF 条数：grep -c PRINTF /home/wzh/go/cannjudge/lstsq/work/W8-A3-res-align/code/op_kernel/linalg_lstsq.cpp => 7（>=1）",
+    "落盘核查：instances/W8-A3/result.json 合法 JSON，variant=W8-A3-res-align，evidence 7 条；instances/W8-A3/notes.md 存在；原始日志在 instances/W8-A3/evidence/"
+  ],
+  "artifacts": [
+    "instances/W8-A3/evidence/kernel.diff",
+    "instances/W8-A3/evidence/host.diff",
+    "instances/W8-A3/evidence/compliance.log",
+    "instances/W8-A3/evidence/build_checks.txt",
+    "instances/W8-A3/evidence/w8a3-b3.log",
+    "instances/W8-A3/evidence/w8a3-b4.log",
+    "instances/W8-A3/evidence/res_align_symbols.txt",
+    "instances/W8-A3/result.json",
+    "instances/W8-A3/notes.md"
+  ],
+  "cost_tokens_est": 1500,
+  "notes": "假设成立：逐元素非对齐 DMA 改为按 k 对齐分段（mResSeg=alignUp(k,8)）先落 UB 再整段写 workspace，末尾 blk==0 汇总后单次连续写 mResGm[0]，两配置 residuals 误差分别 2.4e-07/1.7e-07，bad_res=0。未提交平台。"
+}

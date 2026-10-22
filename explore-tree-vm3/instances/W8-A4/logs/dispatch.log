@@ -1,0 +1,30 @@
+===== 2026-10-18T14:58:12+08:00 dispatch W8-A4 =====
+## 结论：W8-A4 **PASS**
+
+待验证假设成立：在仿真真机路径中，kernel 读取到的 tiling `m/n/k/batch/usedCores` 与 host 写入值逐字段相等。
+
+### 判据逐条结果
+
+| 判据 | 结果 | 证据 |
+|---|---|---|
+| 0) 规定改动 | ✅ | `work/W8-A4-echo-tiling/code/op_kernel/linalg_lstsq.cpp` 在 P0 PRINTF 之后新增 P0b，未改逻辑 |
+| 1) 差异审查 | ✅ | `diff -u`：**1 个 hunk**（`@@ -84,6 +84,9 @@`），新增 3 行、删除 0 行，无额外 hunk |
+| 2) 合规 | ✅ | `compliance_check.py $V/code` **exit=0**，规则 1/2/3 全 0 违规 |
+| 3) 编译通过 | ✅ | b4/b3 日志均含 `[3/3] 运行`，`grep -E 'error:\|undefined reference'` 无匹配；对拍 b4/b3 均 PASS（仅记录） |
+| 4) PRINTF 条数 | ✅ | `grep -c PRINTF` = **8**（≥1） |
+| 5) 落盘 | ✅ | `result.json` 合法 JSON，含 `variant: "W8-A4-echo-tiling"`、`verdict: PASS`、7 条 evidence；`notes.md` 10 行；日志在 `evidence/` |
+
+### 字段对比（host 写入 vs 真机读取）
+
+- **b4**（`--m=16 --n=8 --k=4 --batch=4 --cores=4`）：host `[cfg] m=16 n=8 k=4 batch=4 cores=4`；4 个核的 `P0` 均为 `m=16 n=8 k=4 batch=4 blkNum=4 mp=16`，`P0b used=4`。
+- **b3**（`--m=32 --n=16 --k=4 --batch=3 --cores=3`）：host `[cfg] m=32 n=16 k=4 batch=3 cores=3`；3 个核的 `P0` 均为 `m=32 n=16 k=4 batch=3 blkNum=3 mp=32`，`P0b used=3`。
+- 派生字段自洽：`mp=alignUp8(m)`、`offEnd=2*(n+k)*mp*batch`（1536 / 3840）、`nk=n*k`（32 / 64）、`total=n*k*batch`（128 / 192）；`blk` 集合恰为 `0..used-1`。
+
+### 产物
+
+- `instances/W8-A4/result.json`
+- `instances/W8-A4/notes.md`
+- `instances/W8-A4/evidence/{diff.txt, compliance.log, build_and_check.log, w8a4-b4.log, w8a4-b3.log, field_compare.log}`
+
+未调用任何平台提交接口；`/home/wzh/go/verimode3/STOP` 不存在，全程无 STOP 中断。踩坑记录：比较脚本第一版把 `blk`（核号）误当 `used` 断言，产生假 MISMATCH，已修正为「blk 集合 == 0..used-1 且 blkNum == used」后 OVERALL PASS。
+===== 2026-10-18T14:59:54+08:00 exit rc=0 =====

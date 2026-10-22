@@ -1,0 +1,138 @@
+{
+ "query": "VP-611 VP-611 E6 · eigh n=50 的 2% 反号：补 ISCALE/DLASCL 缩放段（LAPACK 原样） tc4/tc10（n=50,b=3）的 ~2% 反号来自 dsteqr 缺失 ISCALE/DLASCL 缩放段（VP-606 J1-D4 唯一未被排除的结构差异）；按 dsteqr.f L267-L290 + L516-L527 补回后，大动态范围输入下反号率下降，pr 从 0.9801/0.9804 到 1.0。 J1 从 work/lapack-src/dsteqr.f 抄出 ISCALE 段（ANORM / SSFMAX / SSFMIN / 缩放 / 回缩放），逐行标注 LAPACK 行号。\nJ2 产出变体：只加缩放段（≤70 行 diff，不改其它常量），语法编译 rc=0。\nJ3 本地 n=50 b=3 用 4 种分布（含大动态范围：SIM_A_DIST 可选值 + 自定义 diag 跨 1e-6..1e6）各 3 seed 跑，给反号率表（基线 vs 变体）。\nJ4 判定：任一分布上反号率下降 ≥50% → PASS 并产 submit-candidate；全 0 或上升 → FAIL 写死 底：/home/wzh/go/cannjudge/eigh/work/m4-compute-apply-20261016/cannlab-kit/variants/safe128/\n参考：/home/wzh/go/cannjudge/eigh/work/lapack-src/dsteqr.f\n产出：/home/wzh/go/cannjudge/eigh/work/m4-compute-apply-",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W24:VP-606",
+   "claim": "eigh n=50,b=3 的 2% 反号与 deflation 阈值无关：审计 submit/code kernel 仅 dsteqr EPS_F=2^-53/EPS2F=2^-106 偏离 LAPACK(2^-52/2^-104，严格2×/4×)，dlaed2/4/6/dlaev2 均已是 2^-52，无 dlasq 链。本地 two-float n=50 b=3 多分布多 seed pr=1.000000、反号 0/50；变体 EPS_F→2^-52、→2^-48、→1e-6 反号率均 0.000%（下降 0%<50%）⇒ 判据在 two-float 下永不触发，非杠杆，tc4/tc10",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 45
+    }
+   ],
+   "score": 0.2299,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:eigh:vp-606-deflation-eps",
+   "claim": "裁决=采信（info_gain=high）：仅 dsteqr EPS 2×/4× 偏离且低于 two-float 精度；放宽 1e-6 反号仍 0/50（VP-606/J3_变体汇总.txt）；下一步：并入 VP-612：查 dsteqr ISCALE/DLASCL 缩放块缺失",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W24.json",
+     "line": null
+    }
+   ],
+   "score": 0.1521,
+   "transfer": null
+  },
+  {
+   "node_id": "eigh:cpu-sim-vs-real-eps-threshold",
+   "claim": "CPU 仿真（n=50×batch=60 全 0 反号）不等于真机（平台 tc4 pr=0.9801 约 2% 反号），机制为 EPS/deflation 阈值边界效应而非尾数截断。",
+   "campaign": "eigh",
+   "kind": "conclusion",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/00-规范与钩子/工作流钩子.md",
+     "line": 688
+    }
+   ],
+   "score": 0.0901,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W25:VP-611",
+   "claim": "ISCALE 非 n=50 2% 反号主因：LAPACK 原样常量(SSFMAX 2.2e153/SSFMIN 3e-123)在 f32-hi 域永不触发，输出逐位同基线；f32 适配(SSFMIN 7.63e-6)仅对 M1DSolve2 归一化后 ANORM<7.63e-6 的叶子块触发(diagwide 5 次/矩阵)，精度与尺度无关。5×3seed：diagwide 反号 57/450→57/450(0%↓)、pr_V 0.516622 同；pairs/uniscale 0→0；反号源于 f32 丢小特征值(λ 误差 4e3-6e3，集中小|λ|列)。FAIL 不提交。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 50
+    }
+   ],
+   "score": 0.1517,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-612",
+   "claim": "n=50 b=3 uplo=0 本地 117 次 sim（12 族×3seed+22 配置+36 次 log 谱 seed）：真整列反号最多 1/150=0.67%（8 次，均伴 8~17 列 NaN、pr_V 0.88~0.94），从未达平台 2%（3 列）；无 NaN 的 6 族反号恒 0/150 ⇒「f32+大动态/近简并」不能复现 tc4 反号，输入侧假设否证。uplo=1 同输入反号 16.7%~28%（|dot|=1.000、VᵀV-I≤3.3e-8）为纯符号约定差，平台若 upper 则 pr≈0.5 与实测 0.980 矛盾，排除。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 51
+    }
+   ],
+   "score": 0.1208,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:lstsq:w25-e6-iscale",
+   "claim": "裁决=驳回（info_gain=high）：ISCALE/DLASCL 两种形态 0% 改善（diagwide 57/450→57/450），f32 适配仅触发 5 次/矩阵；下一步：关闭 n=50 缩放段线，不再发真机",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W25.json",
+     "line": null
+    }
+   ],
+   "score": 0.1151,
+   "transfer": null
+  }
+ ],
+ "untested": [],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "wave:W24:VP-606",
+   "to": "wave:W25:VP-612",
+   "kind": "supports",
+   "reason": "117 次扫描无法复现 tc4 的 2%（无 NaN 族恒 0），强化「平台失配非本地可复现」。"
+  },
+  {
+   "from": "eigh:cpu-sim-vs-real-eps-threshold",
+   "to": "eigh:refuted-dstedc-bits-scan",
+   "kind": "supports",
+   "reason": "明确翻转杠杆在于eps阈值而非纯尾数截断，支持真机与CPU仿真反号差异源于EPS/deflation阈值边界效应。"
+  },
+  {
+   "from": "eigh:cpu-sim-vs-real-eps-threshold",
+   "to": "wave:W25:VP-611",
+   "kind": "refutes",
+   "reason": "ISCALE/DLASCL 缩放段实装后反号率 0% 变化 ⇒ EPS/缩放均非 n=50 2% 反号的杠杆。"
+  }
+ ],
+ "kb": {
+  "cards": 224,
+  "edges": 100,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 7,
+  "refuted": 5,
+  "untested": 0,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

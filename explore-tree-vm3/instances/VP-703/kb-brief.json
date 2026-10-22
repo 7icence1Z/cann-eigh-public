@@ -1,0 +1,168 @@
+{
+ "query": "VP-703 VP-703 A3 · 去 two-float + 关 64..256 向量门控（纯标量纯 f32） 不仅累加精度要退回 f32，乘法/归约路径也必须完全标量顺序（Mul+ReduceSum 的树形归约与 BLAS 顺序不同）；两者同时改才等价于 scipy sgels 的逐列 saxpy 除公共判据外：在 VP-701 基础上把第 308 行 `if (mA >= 64u && mA < 256u)` → `if (false)`；另加 shape m=128 n=64 k=8 PASS；evidence 记录两处 diff。\n1) 变体目录 /home/wzh/go/cannjudge/lstsq/work/W34-VP-703-de-2f-scalar/code 存在，且 `diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /home/wzh/go/cannjudge/lstsq/ 基线 /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code；两处改动：\n  1) tsum_add/tsum_mul 同 VP-701 退回纯 f32；\n  2) 第 308 行门控改 `if (false)`（走 else 的 tsum_mul 标量分支）。\n变体落 /home/wzh/go/cannjudge/lstsq/w",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W27:VP-651",
+   "claim": "QR 点积整段向量化（mA>=64 用 Mul+ReduceSum）：真机 time 555,540→97,078µs（-82.5%，c2 -85.8%、c5 -79.4%、c1 -59.8%），但 c2 pr 0.9902→0.7513（整段树形归约误差 O(256)）；c0/c1/c4/c5 pr 逐位不变。判：点积是 c2 时间主因，但整段向量化只适合 n<256。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 60
+    }
+   ],
+   "score": 0.1321,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W27:VP-652",
+   "claim": "分 case 门控（64<=mA<256 向量化，mA>=256 标量）：time 555,140→403,970µs（-27.3%，c1/c7 -59.8%、c5/c11 -79.3%），pr 0.991901→0.991727，唯一副作用 c11 多 5 个元素失配（1/2400→6/2400）；c11 本非 Pass ⇒ 不影响 Pass 状态。**采纳为 latest**。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 61
+    }
+   ],
+   "score": 0.1218,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:lstsq:w25-l6-bottleneck",
+   "claim": "裁决=采信（info_gain=high）：Axpy 后剩余=3.665 ns/step 标量链；c2 上 QR 点积 L269-271 占 91.63%、DMA<2%；下一步：下一候选：点积改 Mul+ReduceSum（n≥64 门控），先本地验 pr",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W25.json",
+     "line": null
+    }
+   ],
+   "score": 0.0757,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "eigh:device-x86-f32-divergence-hypothesis",
+   "claim": "已排除：真机与x86存在f32基础算子差异的推论；真机侧信道探针实测two-float基础算子bad=4，与x86完全一致。",
+   "campaign": "eigh",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/CHANGELOG.md",
+     "line": 122
+    }
+   ],
+   "score": 0.0907,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-616",
+   "claim": "TransposeGm(submit/code L2521)=4n² 次 GM 标量(n=200:160000)，改行块 DataCopyPad(CB=8：ZB 行 8n B→UB、UB 内转置、ZBT 行 64 B 写回；diff 70 行；对齐/编译 OK；n=200 dump 字节一致)。收益否证：n=200 单 case 75 s 下按 9.4 us/次上界仅 1.50 s=2.0%≪8%，达 8% 需 37.5 us/次，不可能 ⇒ dead_end。基底 safe128 无 TransposeGm(>128 return)，n=256 L2860 return，n=200 才执行。",
+   "campaign": "eigh",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 55
+    }
+   ],
+   "score": 0.0602,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-614",
+   "claim": "eigh n=200 分块变体 W25-V614-n200tile 打包为 gate 候选：底 vN200opt(936c99bc)+R=80 行块搬，diff 5 hunk、数值核心零改动；tridiag DMA 59,697→1,068，batch 总 60,147→1,482(40.6×)，UB 179,328B；编译 rc=0、compliance 0 违规；b=1 seed=5 pr_V=1.0(0/40000)、seed=1 0.995075 同基线⇒块搬不改数值。整批预期 405-420s 超 181-412s 墙，真机 12/12 Fail⇒关闭 tridiag DMA 线。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 53
+    }
+   ],
+   "score": 0.056,
+   "transfer": null
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W33:lstsq:w33-vp607-reducesum-scalar",
+   "claim": "裁决=否证（info_gain=high）：ReduceSum→标量累加：真机 sid 6ad8c5f8 c0=1.0、c2=0.99609、但 c11 从 0.99917 掉到 0、c5 时间 19s→74s（+289%）⇒ 树形归约假说否证且更差。；下一步：停止归约顺序轴",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W33.json",
+     "line": null
+    }
+   ],
+   "score": 0.133,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W33:lstsq:w33-vp602-vecgate-off",
+   "claim": "裁决=未验证（info_gain=mid）：关 mA∈[64,256) 门控：本地两 shape PASS，且仿真 wall_ms 反降 41.6%（tikicpulib 不模拟向量单元，判据「wall 上升」不成立而判 FAIL）；数值 m64n64k8 sol_worst_rel 1.212e-4→9.804e-5。未发真机。；下一步：若再发，用于判别「崩组是否由向量分支产生」",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W33.json",
+     "line": null
+    }
+   ],
+   "score": 0.1008,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:eigh:w24-e4-r-scan",
+   "claim": "裁决=采信（info_gain=high）：无 const R（两处魔数 16）；DMA 收益上限 0.016%≪1% 阈值（VP-609/J4 预期表）；下一步：省 3 发；supersedes 未测卡；转 TransposeGm 的 4n² 标量转置行块化",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W24.json",
+     "line": null
+    }
+   ],
+   "score": 0.0708,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [],
+ "kb": {
+  "cards": 323,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 7,
+  "refuted": 3,
+  "untested": 4,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

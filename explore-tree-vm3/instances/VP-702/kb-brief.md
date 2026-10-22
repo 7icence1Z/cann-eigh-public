@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`wave:W23:g03-lapack-order` 裁决=采信（info_gain=mid）：去 tsum_add 的朴素 LAPACK 顺序使 nk-1 误差 ×2.6~4.6、失配元素 ×2.9~7 ⇒ 当前〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W23.json〕；`wave:W23:VP-509` 把 nk-1 置 0 改为『原值×kLastScale』：4 变体各改 1 行 + 1 constexpr，除 nk-1 外 solution 逐位一致，nk-〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W24:VP-602` 只对 solution[nk-1] 走 two-float（dfDiv+dfMul），其余 f32：8 shape（至 384×192，含 batch=2）实测〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **已排除（24h 内不要再试）**：`wave:W23:VP-507` A 列更新单点 two-float 补偿否证：两 shape 上 nk-1 margin 一降一升（0.0043→0.0014、0.0036→0.0053），每〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W23:VP-503` 去 tsum_add 补偿的 LAPACK 朴素顺序（K1）使 nk-1 误差上升：消融量化 rel ×2.6~4.6、失配元素 ×2.9~7；dlarfg 的〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W25:VP-614` eigh n=200 分块变体 W25-V614-n200tile 打包为 gate 候选：底 vN200opt(936c99bc)+R=80 行块搬，diff〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **未测**：（无命中）
+- 库规模：323 卡 / 106 边

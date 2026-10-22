@@ -1,0 +1,34 @@
+{
+  "vp": "VP-701",
+  "verdict": "PASS",
+  "evidence": [
+    "判据1: diff -ruN baseline(W32-V712-nonzero-clear/code) variant(W34-VP-701-de-2f-all/code) -> 仅 op_kernel/linalg_lstsq.cpp 1 文件、2 hunk(@@ -16,10 +16,8 @@ / @@ -28,17 +26,8 @@)，落 evidence/diff.patch",
+    "判据1: grep -vE '^\\s*//' kernel | grep -nE 'TwoSum|Dekker|TwoProduct|Veltkamp|SPLIT|Knuth' -> 空(无代码级残留)；关键词仅注释行 17/23/25",
+    "判据2: bash tools/build_variant.sh <var> VP-701 --m=64 --n=16 --k=1 --batch=1 --cores=1 -> [summary] PASS, sol_worst_rel=2.468e-06 bad_sol=0, res_worst_rel=5.965e-08 bad_res=0",
+    "判据2: bash tools/build_variant.sh <var> VP-701 --m=64 --n=64 --k=8 --batch=1 --cores=1 -> [summary] PASS, sol_worst_rel=1.851e-04 bad_sol=0, res_worst_rel=0.000e+00 bad_res=0",
+    "判据3: python3 lstsq/tools/compliance_check.py <var> -> COMPLIANCE_RC=0；规则1=0 规则2=0 规则3=0（'提交红线 0 违规，可提交'）",
+    "判据4: bash tools/build_variant.sh <var> VP-701 --build-only -> [3/3] --build-only，跳过运行；REAL_RC=0",
+    "对照(非判据): 基线 W32-V712 同两 shape 均 PASS，64x16x1 sol 6.147e-07/res 2.263e-08，64x64x8 sol 2.978e-04/res 0.000e+00；去 two-float 后 shape1 误差升 4.0x、shape2 降 1.6x（方向相反）",
+    "改动范围: 仅 tsum_add -> 'sum += x; comp = 0.0f;'、tsum_mul -> 'sum += a * b; comp = 0.0f;'，签名/注释/调用点(288/331/355/448 原行号)未动"
+  ],
+  "artifacts": [
+    "instances/VP-701/evidence/diff.patch",
+    "instances/VP-701/evidence/judge1_diff_grep.txt",
+    "instances/VP-701/evidence/judge2_run_m_64n_16k_1batch_1cores_1.log",
+    "instances/VP-701/evidence/judge2_run_m_64n_64k_8batch_1cores_1.log",
+    "instances/VP-701/evidence/judge3_compliance.txt",
+    "instances/VP-701/evidence/judge4_buildonly.txt",
+    "instances/VP-701/evidence/ref_baseline_w32v712_runs.log",
+    "instances/VP-701/evidence/patch_de2f_all.py",
+    "evidence/submit-candidate.md"
+  ],
+  "cost_tokens_est": 30000,
+  "notes": "单变量变体：只改 op_kernel/linalg_lstsq.cpp 的 tsum_add/tsum_mul 两个函数体，其余（含 tsum_mul 上方描述 Dekker 的注释）按判据要求一字未动，故注释已与实现不符，留待后续统一清理。本实例 PASS 仅表示变体正确可提交；崩组 c1/c3..c10 是否恢复须主控提交后读真机。",
+  "submit_variant": "W34-VP-701-de-2f-all",
+  "exploration": {
+    "node_id": "lstsq:vp-701-de-2f-all",
+    "parent": "root",
+    "status": "done",
+    "summary": "VP-701 去 two-float 可提交：W32-V712 仅改 linalg_lstsq.cpp 的 tsum_add/tsum_mul 函数体（纯 f32、comp=0），diff 1 文件 2 hunk，TwoSum/Dekker 残留仅在注释；两 shape PASS（64x16xk1:2.468e-06/5.965e-08，64x64xk8:1.851e-04/0），合规 0 违规、REAL_RC=0。对照 W712：shape1 误差升 4.0x、shape2 降 1.6x，故本地 golden 判不了 nk-1 与真机 sgels 是否逐位相等，崩组恢复须真机。"
+  }
+}

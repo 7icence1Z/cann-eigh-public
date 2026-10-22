@@ -1,0 +1,40 @@
+{
+  "vp": "VP-602",
+  "verdict": "FAIL",
+  "evidence": [
+    "J1 满足 | var_shape1_m64n64k8.log `[result] attempt=1 wall_ms=7520.7 sol_worst_rel=9.804e-05 bad_sol=0 res_worst_rel=0.000e+00 bad_res=0 => PASS`；var_shape2_m256n64k8.log `wall_ms=10254.2 sol_worst_rel=1.041e-04 bad_sol=0 bad_res=0 => PASS` ⇒ 两 shape PASS",
+    "J2 不满足（方向相反）| shape1(m=64,n=64,k=8) 基线 base_shape1_m64n64k8 12940.2 + base_shape1_rep2 13018.1（均值 12979.15）→ 变体 var_shape1_m64n64k8 7520.7 + var_shape1_rep2 7634.9（均值 7577.8）= -41.62%；判据要求 +30%~80%。bad_sol=0 一项成立",
+    "J2 作用域佐证 | m=128: base 14407.9 → var 8598.8 = -40.32%；m=32/m=256 sol_worst_rel 基线-变体逐位相同（1.254e-04 / 1.041e-04），wall_ms 差 <2%（噪声）⇒ 改动只影响 64<=mA<256",
+    "J3 满足 | evidence/diff_close_vecgate.patch 仅 1 行 -/+：`if (mA >= 64u && mA < 256u)` -> `if (false)`，else 标量分支原样保留；重建变体树后 `diff -rq $BASE $VER` 全树仅 op_kernel/linalg_lstsq.cpp 不同；变体源码 md5=89cf7fc2d32404e758215ace0b3ec548 与 evidence/md5.txt 记录一致（/tmp 变体树已被清理，用 evidence/variant_linalg_lstsq.cpp 重建复验）",
+    "口径核实 | `lstsq/local/cpu_sim/cpu_sim_main.cpp:265-270` wall_ms 由 steady_clock 仅包裹 ICPU_RUN_KF（不含编译/数据准备）⇒ 测量口径有效；`code/op_kernel/linalg_lstsq.cpp:65 mA = m` ⇒ m=64 确在门控内，base/var 差异唯一归因该门控",
+    "判据2 失效归因 | KB 已排除卡 wave:W24:VP-603 记「本地 wall_ms 反为基线 2 倍」；本实例向量分支/标量分支 wall_ms = 12979.15/7577.8 = 1.71x，方向一致 ⇒ tikicpulib 下本地 wall_ms 不能作性能判据，J2 的 FAIL 为代理失效",
+    "复现命令 | `BASE=<W32-V712>/code/op_kernel/linalg_lstsq.cpp; VAR=<变体>/op_kernel/linalg_lstsq.cpp; VM3_VP=VP-602 LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-602-build-var LSTSQ_KERNEL_SRC=$VAR bash /home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh --m=64 --n=64 --k=8 --batch=1 --cores=1`"
+  ],
+  "artifacts": [
+    "instances/VP-602/evidence/summary.md",
+    "instances/VP-602/evidence/diff_close_vecgate.patch",
+    "instances/VP-602/evidence/variant_linalg_lstsq.cpp",
+    "instances/VP-602/evidence/md5.txt",
+    "instances/VP-602/evidence/base_shape1_m64n64k8.log",
+    "instances/VP-602/evidence/var_shape1_m64n64k8.log",
+    "instances/VP-602/evidence/base_shape1_rep2.log",
+    "instances/VP-602/evidence/var_shape1_rep2.log",
+    "instances/VP-602/evidence/base_shape2_m256n64k8.log",
+    "instances/VP-602/evidence/var_shape2_m256n64k8.log",
+    "instances/VP-602/evidence/base_m128n64k8.log",
+    "instances/VP-602/evidence/var_m128n64k8.log",
+    "instances/VP-602/evidence/base_m32n32k8.log",
+    "instances/VP-602/evidence/var_m32n32k8.log",
+    "instances/VP-602/notes.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "W33 C1：关闭 64<=mA<256 向量门控（基线 W32-V712，单行改 if(false)，else 标量分支保留可回滚）。J1/J3 满足，J2 方向相反（wall_ms -41.6%，要求 +30~80%）⇒ 按硬规则任一条不满足即 FAIL。J2 的 FAIL 应读作『本地 wall_ms 代理失效』（tikicpulib 下向量分支反慢 1.71x，印证 KB 已排除卡 wave:W24:VP-603），不等于该变体不可行；假设『崩因在 64..256 向量分支』本地无法证否，须真机跑 c1/c3..c10 pr。未提交：本实例不调用任何提交接口；且 verdict=FAIL 不会被 tools/10agent-mode3-hook.sh submit 选中（该筛选要求 verdict∈{PASS,INCONCLUSIVE} 且 artifacts 含 submit 字样，见 hook.sh:243-246），submit_variant 仅登记变体目录名供主控/人工在真机判崩因时使用。",
+  "submit_variant": "W33-V602-closevecgate",
+  "exploration": {
+    "node_id": "lstsq:vp-602-close-vecgate",
+    "parent": "lstsq:w27-l2-casegate",
+    "status": "uncertain",
+    "summary": "关闭 linalg_lstsq.cpp 的 64<=mA<256 向量门控（单行 if(false)）后，tikicpulib 仿真 4 shape 全 PASS/bad_sol=0：m=64 n=64 k=8 wall_ms 12979.2->7577.8（-41.6%，判据要 +30~80%，反向）；m=128 亦 -40.3%；m=32/m=256 数值逐位不变 => 作用域锁定。印证已排除卡 wave:W24:VP-603（向量分支本地反慢 1.71x）：本地 wall_ms 不能作性能判据，判据2 FAIL 属代理失效，非变体不可行；崩因须真机跑 c1/c3..c10 pr。",
+    "card": "explore/lstsq/vp-602-close-vecgate.md"
+  }
+}

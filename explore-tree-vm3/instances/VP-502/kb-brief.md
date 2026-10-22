@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`lstsq:judge-criteria-and-local-qr` lstsq 要求 12 个 testcase 的 solution 与 residuals 均满足 atol≤1e-4 且 rtol≤1e-4 全 Pass 才〔Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/goal-card.md〕；`lstsq:gate-window-probe-6shot` 门禁测绘 6 发定论：ubSol[nk−1]/solution[n*k-1] 取 0/±1/+10/+100/2×原值/4×原值 全部安全（8 case=tot〔Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md〕；`wave:W19:VP-303` QR 投影累加的两浮点补偿既不降 C=QᵀB 的误差（±10% 随机涨落）也不降解误差（n64 1.005x / n128 1.277x 变差），C 端不是累加〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **已排除（24h 内不要再试）**：`eigh:tc4-tc10-n25-refuted` 已排除：平台提交6accad97中tc4/tc10的pr逐位不变，否证n=25假设，排除法确定为(50,3)。〔Desktop/CANNJudge-总库/01-核心资产/eigh工程/explore/acs/ledger.jsonl〕；`lstsq:refuted-micro-variants` 已排除：W17-V77-backsub、V216-lastslot-div（two-float 除法舍入）及 W15-V48-split（4 KB 分块）等变体〔Desktop/lstsq-W17-10agent并行-准备与结果-20261019.md〕；`lstsq:lastslot-nan-and-div-rounding-refuted` 已排除：lstsq末槽NaN/Inf/denormal/超大值及除法舍入原因；V215将solution末行置0使8个pr=0的case跃升至0.977–0.9〔Desktop/CANNJudge-总库/CHANGELOG.md〕
+- **未测**：（无命中）
+- 库规模：184 卡 / 92 边

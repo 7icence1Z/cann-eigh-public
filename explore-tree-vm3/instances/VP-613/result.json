@@ -1,0 +1,36 @@
+{
+  "vp": "VP-613",
+  "verdict": "INCONCLUSIVE",
+  "evidence": [
+    "J1 守卫定位: op_kernel/linalg_eigh.cpp:2904 `if (n > 200) return`；2894-2901 ubFloats 核算 + `ubFloats*4 > EIGH_UB_USABLE(188416)` return；3084 `else if (n <= 200)` GM 分支；op_host/linalg_eigh.cpp:62 `needGmWs = n>50 && n<=200`；InitBuffer 分配点 2936-2946 (evidence/j1-guards.txt)",
+    "J1 核算表 (evidence/j1-ub-budget.txt, 脚本 /tmp/vm3-VP-613-budget.py)：A 旧式 n²+8n+n+8+8=67856 floats=271424B > 188416 (OVER 83008B，任务书数字来源)；B W24 现状 R=32,i=8 → 43456 floats=173824B OK（已过核算）；C 本变体 R=48,i=6(n+8)=1584 → 45032 floats=180128B ≤ 188416（余 8288B）；D n=192 R=48 → 46120 floats=184480B",
+    "J2 变体 4 文件齐全: eigh/work/m4-compute-apply-20261016/cannlab-kit/variants/W25-V613-n256tile/{op_kernel/linalg_eigh.cpp,op_kernel/linalg_eigh_tiling.h,op_kernel/tiling_key_linalg_eigh.h,op_host/linalg_eigh.cpp}+build.sh；diff 见 evidence/j2-kernel.diff、j2-host.diff（6 处改动：aRows 32→48、iFloats≤256、blkRows 封顶 aRows、守卫 n>256、分支 n≤256、wsSlots/perCore 实际布局 13n²+24n+208；n≤128 路径未改）",
+    "J3 语法编译: `bash variants/W25-V613-n256tile/build.sh` → kernel rc=0, host rc=0（与 submit/check_build.sh(VP-611 同款) 相同 INC/DEF/GTYPES；仅 CANN 头自带 warning）。日志 evidence/j3-syntax-build.log",
+    "J3 本地数值（失败，环境限制）: 自建 /tmp/vm3-VP-613-sim harness（cpu_sim 副本，适配 W24 tiling 字段 + GM workspace=13n²+24n+208 槽）n=8 → crit1/2/4 PASS (crit2=1.17e-7, crit4 scaled=2.66e-4), crit3=1.36 FAIL(harness Q 布局口径)；n=64 与 n=192 均 SIGSEGV(rc=139)，未能给出 n=192/256 数值一致性证据。日志 evidence/j3-local-n8-pass.log、j3-local-n64-segv.log，驱动 evidence/j3-local-sim-run.sh",
+    "J4 falsifies: (a) 若真机该变体仍 12/12 Fail（尤其 tc2/tc8 非 pr>0）⇒ 双守卫假设不成立；(b) 若 n=256 能进但 pr(tc2/tc8) 仍为 0 ⇒ 95µs/pr=0 另有主因（如 GM 布局越界或 12/12 墙值 412s 的性能墙）；(c) 若 n≤128 既有 case 数值或耗时变差 ⇒ R=48/wsSlots 改写引入回归（本变体仅改 n>128 的 aRows 与 wsSlots 公式，n≤128 逐字未动，但真机需复核）",
+    "J3 根因修正(explore 只读调查, sa_20261020_074518): GM 路径唯一越界点是 ZBT 的 float/slot 混用 —— qGm 占 [QB, QB+n²) floats(12n²+24n+208 … 13n²+24n+208)，而 ZBT=QB+n² 又被当槽下标用(TransposeGm gm[2*(ZBT+j*n+i)] 2545-2546、M1DBacktransformGm t.gm+2*ZB 2561/gZB[2*((col0+c)*n)] 2569) ⇒ 实际最远 float = QB+2n²+2n²-1，需 14n²+24n+208 槽。旧式 8n²+16n+256 短 62%，13n² 仍差 n² 槽。变体已把 wsSlots/perCore 改为 14n²+24n+208 并重编 rc=0，但 n=192 仍 SIGSEGV(rc=139，日志 r192b.log)，崩溃点仍未定位。",
+    "J3 n=64 另因: 3143-3144 已传真实 SC1/SC2，故非 vSa[26]；n=64 时 qGm=nullptr/ZBT=-1，GM 足迹 2P=50672 floats < 切片 110464，崩因同样未定位。CPU 仿真在 n>50 的 GM 路径整体不可用（n=8 正常）。",
+    "J5 裁决: INCONCLUSIVE —— 缺 n=192/256 的本地或真机数值证据（本地 CPU 仿真 GM 路径 SIGSEGV），不足以判 PASS；亦非 FAIL，因无证据显示 n=256 数值不一致。未产出 submit-candidate。"
+  ],
+  "artifacts": [
+    "instances/VP-613/evidence/j1-guards.txt",
+    "instances/VP-613/evidence/j1-ub-budget.txt",
+    "instances/VP-613/evidence/j2-kernel.diff",
+    "instances/VP-613/evidence/j2-host.diff",
+    "instances/VP-613/evidence/j3-syntax-build.log",
+    "instances/VP-613/evidence/j3-local-n8-pass.log",
+    "instances/VP-613/evidence/j3-local-n64-segv.log",
+    "instances/VP-613/evidence/j3-local-sim-run.sh",
+    "instances/VP-613/evidence/j3-variant-build.sh",
+    "eigh/work/m4-compute-apply-20261016/cannlab-kit/variants/W25-V613-n256tile/ (4 源文件 + build.sh)"
+  ],
+  "cost_tokens_est": 62000,
+  "notes": "J1/J2 闭合；J3 仅编译 rc=0，本地数值因 CPU 仿真 SIGSEGV 未完成（n=8 通过）。关键纠正：任务书的 ubFloats 271424B 是旧式虚报，W24 代码基实际核算 n=256/R=32 已 173824B，真正闸门是 n>200 三处（kernel return / kernel 分支 / host needGmWs）。附带发现：旧 wsSlots 8n²+16n+256 对任意 n>50 短 62%，且 ZBT 的 float/slot 混用还需再加 n² 槽（实际 14n²+24n+208），很可能是真机 12/12 Fail 的候选根因之一（需真机复核）。未提交、未改其它实例。",
+  "exploration": {
+    "node_id": "eigh:w25-e8-n256-guard",
+    "parent": "eigh:vp-608-nlargen-gm",
+    "status": "uncertain",
+    "summary": "n=256 双守卫复核：ubFloats=271424B 属旧式虚报（Q 已在 GM 仍按 n² 计），W24 基实际 InitBuffer 核算 n=256/R=32 仅 173824B≤188416；真正闸门是 kernel n>200 return、n<=200 分支与 host needGmWs n<=200。变体 W25-V613-n256tile 放开 n≤256+R=48，编译 rc=0。GM 布局实需 14n²+24n+208 槽（ZBT 把 float 偏移当槽用），旧 8n²+16n+256 短 62%。本地 n≥64 仿真 SIGSEGV，数值未验，判 INCONCLUSIVE。",
+    "card": "explore/eigh/w25-e8-n256-guard.md"
+  }
+}

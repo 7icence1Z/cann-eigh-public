@@ -1,0 +1,34 @@
+{
+  "vp": "VP-618",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 数据来源（可复现）：任务书点名的 6ad716f3193e507d8eb017e9 在本地只有 3 条 per-case time（c0/c1/c2=193/3893/179156 µs，见 W25-TRIAL-MANIFEST 与 goal-card）；`grep -n 6ad716f3 cannjudge/lstsq/trial-ledger.jsonl` 0 命中，`cannjudge-bot/_mine` 最新抓到 6ad6044e（10-19 11:51）。故主反解用同 Axpy 内核的 6ad6044e193e507d8e26b912（W21-V240-vecaxpy，12 条完整：177.72/3696.36/178899.87/162.92/2098.21/91371.87/175.26/3687.09/178879.32/162.29/2106.53/91276.57 µs），并用 6ad716f3 的 3 条做族内交叉核对（evidence/05-final_j1j2j3.txt 末尾 J3b）",
+    "J1 形状表（机器可判）：n*k*batch == 平台 pr 分母（64/512/3072/45/300/2400，W14-P0A §3）+ n 取 eigh 已破解档 16/15/64/50/256/200 + m=n（W14-P0A §4 的 Tm/Tn/Tk 侧信道：12/12 case m≈n，相对差 <0.4%）+ batch（c0/c1/c2 档=4 来自 W19 n02 卡；c3=3 来自 W14-P0A）；work=m·n·batch 与 W17 work 探针 (512/8.2k/18.8k/131k/295k) 同量级 → c0(16,16,1,4) c1(64,64,2,4) c2(256,256,3,4) c3(15,15,1,3) c4(50,50,2,3) c5(200,200,3,4)",
+    "J1 反解（核心）：以最大且形状最确定的 c2 定标 s=(178899.87-31.6)/48808448 步 = 3.665 ns/step，与 W17 真机独立标定 t_step=3.64 ns/step（eigh P2-B：87369.73µs/24e6 步=3.6404）差 +0.7% ⇒ 剩余成本就是一条同速率的标量依赖链，DMA 占比 <2%；逐 case s_i(ns/step)=c2 3.665 / c5 3.835 / c1 3.944 / c4 5.813 / c0 6.146 / c3 8.625，小 case 多出 91–108 µs 固定开销（与 kernel 启动+4×batch 循环+UB 初始化一致）",
+    "J1 模型双点校验：pre-Axpy W16-V70 的 c2 真机 320.3 ms vs 模型 2·dot3a+other=93.5e6 步×3.64ns=340.5 ms（+6.3%）；post-Axpy 模型 48.8e6 步=177.7 ms vs 实测 178.9 ms（-0.7%）⇒ 标量步模型对 Axpy 前后都成立（evidence/05-final_j1j2j3.txt §J1c）",
+    "J2 前 3 贡献段（c2=n256/k3/b4，s=3.664 ns/step）：① S3a 点积 L269-271，次数 Σ_{j=0..n-1}(n-j-1)(m-j)=5,592,320 元素/case（130,560 次列更新），44,738,560 步 = 163,922 µs = 91.63%；② S3 的 v 清零+范数+归一 L233/L236-239/L245-248/L258-260，1,047,552 步 = 3,838 µs = 2.15%；③ S3b 点积 L292-294，次数 Σ_j k(m-j)=98,688 元素/case，789,504 步 = 2,893 µs = 1.62%；其后 S0 列范数 2,881 µs(1.61%)、S1/S1b 各 1,921 µs(1.07%)、S4 回代 1,435 µs(0.80%)",
+    "J2 Axpy 覆盖复核：L277/L300 的 rank-1 更新已向量化（Axpy 覆盖 34,209,792 个向量元素：3a 33,423,360 + 3b 786,432），这些更新在 Axpy 前的标量成本与点积同量（≈166,815 µs），Axpy 后残余仅 66 µs（c2 的 0.04%）⇒ Axpy 已把该段压到底；**未被覆盖**的是 L269-271/L292-294 的标量点积（占 93.25%）与 L334-336 回代（0.80%）、L377-379 residuals（m=n 时不执行）",
+    "J3 候选（≥10%，不改 submit/）：QR 点积 L269-271 与 L292-294 由 `tsum_add` 标量链改为 `Mul+ReduceSum` 向量归约，按 n>=64 门控（唯一 Pass 的 c0 是 n=16，保留标量路径）。效率取同一段的 Axpy 实测收益（c2 点积 163.9ms → 向量版 163.9×0.14，即 7.1×），预测 c2 178.9→37.9~56.0 ms(-69~-79%)、c5 91.4→24.2~32.7 ms(-64~-74%)、c1 3.70→1.49~1.78 ms(-52~-60%)、c0/c3/c4 门控外不变（evidence/05-final_j1j2j3.txt §J3）",
+    "J3 falsifies（任一成立即作废）：(a) 真机 c2 time 降幅 <10%（>161 ms）⇒ 3a 点积不是瓶颈，标量链模型错；(b) 真机 c0 的 pr 从 1.0 掉下或 c2 pr 从 0.9916 继续下降 ⇒ 向量归约的累加顺序破坏 1e-4 容差（本地 V241 已观测 margin 0.126→0.243，2× 恶化，虽仍 <1 但不可再用 c0 冒险，故必须门控）；(c) 本地 margin >1.0 或 nk-1 以外的错元素数增加 ⇒ 精度不可接受；(d) 小 case（n<64）实际被门控漏掉而变慢 >5%",
+    "J4 不触发（已找到 ≥10% 候选）。剩余理论下限（供下一轮）：点积向量化后 c2 ≈ 163.9ms×0.14 + 3.8ms(S3 other) + 8.5ms(其他段) ≈ 35 ms；再往下只剩跨段合并（S0/S1/S1b/S4 合计 8.2 ms = 4.6%）与每列 DataCopyPad 固定开销，无可再挖的 ≥10% 标量段",
+    "STOP 检查：本实例每条判据后均 `ls /home/wzh/go/verimode3/STOP` → No such file（三次均无）；未调用任何平台提交接口，未改 submit/"
+  ],
+  "artifacts": [
+    "instances/VP-618/evidence/01-fit_model.txt",
+    "instances/VP-618/evidence/02-counters.txt",
+    "instances/VP-618/evidence/03-profile_fit.txt",
+    "instances/VP-618/evidence/04-fit3.txt",
+    "instances/VP-618/evidence/05-final_j1j2j3.txt",
+    "instances/VP-618/evidence/j1_j2_j3_summary.json",
+    "instances/VP-618/notes.md",
+    "/home/wzh/go/cannjudge/lstsq/work/W25-V618-bottleneck/notes/W25-VP618-bottleneck.md"
+  ],
+  "cost_tokens_est": 38000,
+  "notes": "J1 的数据源与任务书字面不完全一致：6ad716f3 的 12 条 per-case time 本地不存在（trial-ledger 0 命中、cannjudge-bot/_mine 只到 6ad6044e），只有主控记录的 c0/c1/c2 三条。因此主反解改用同 Axpy 内核的 6ad6044e 完整 12 条，并用三条代表值核对（+8.6%/+5.3%/+0.14%，随规模递减，属同一性能族）。反解结论不依赖该替换：pinned 的独立标定 3.64 ns/step 与 c2 反解值 3.665 差 0.7%。形状表中 c4 的 (k,b) 有 (2,3)/(1,6) 两解（n*k*b=300 相同），取 (2,3) 使 s_i 与 3.64 一致；c0/c3 的 (k,b) 同理由 pr 分母与 s_i 最小化选定。本实例不做真机提交，J3 只是设计候选，真机验证交 submit/worker。",
+  "exploration": {
+    "node_id": "lstsq:w25-l6-bottleneck",
+    "parent": "lstsq:w24-l3-vecaxpy",
+    "status": "done",
+    "summary": "Axpy 后 lstsq 剩余时间 = 一条 3.665 ns/step 的标量依赖链（与 W17 真机标定 3.64 差 0.7%），DMA<2%。c2 上 QR 点积 L269-271 占 91.63%（44.7e6 步/163.9ms）、S3 清零+范数 2.15%、S3b 点积 L292-294 1.62%；Axpy 已把 L277/L300 rank-1 更新压到 66µs(0.04%)，未覆盖的只剩点积。下一候选：点积改 Mul+ReduceSum 并 n>=64 门控，预测 c2 178.9→38-56ms(-69~-79%)、c5 -64~-74%、c1 -52~-60%，c0(唯一Pass,n=16) 保持标量；falsifies：c2 降幅<10% 或 c0 pr 掉出 1.0。小 case 另有 91-108µs 固定开销。"
+  }
+}

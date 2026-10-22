@@ -1,0 +1,53 @@
+{
+ "round": 3,
+ "ts": "2026-10-15T10:57:34",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "唯一方向：启用 128<n<=256 的 GM 扩展路径。改 kernel/linalg_eigh.cpp::KernelLinalgEigh<DT_A>::Process()：把 `if (n > 128) return;` 改为 `if (n > 256) return;`；将原 UB 大分配守护改为仅对 `n<=128` 生效，即 `if (n <= 128 && (2*n*n*4 + n*4 + m1Floats*4) > EIGH_UB_USABLE) return;`；对 `128 < n && n <= 256` 跳过 UB 守护并走已有 GM 段容器；新增 GM 预算保护 `if (n > 128 && batch * (48*n*n + 96*n + 832) > td_.workspaceSize) return;`。保持 n<=128 分支逐行不变。同步改 host/linalg_eigh_tiling.cpp::CalcTiling()：`128 < n && n <= 256` 时 `blockDim = batch`，`workspaceSize = batch * (48*n*n + 96*n + 832)` 字节。",
+  "file": "kernel/linalg_eigh.cpp::KernelLinalgEigh<DT_A>::Process(); host/linalg_eigh_tiling.cpp::CalcTiling()",
+  "target_tc": "tc2/tc8 (n=256 batch4 return), tc5/tc11 (n=200 batch2 return)",
+  "expected": "4 个全 0 的 return tc 从 0 变为可计算，预期 pr=1.0；直接消除 4 个 0 分项，剩余非 1 项 tc1/7、tc4/10 留给后续轮次。",
+  "acceptance": "本地 CPU 仿真编译后执行：\n1) bash build.sh --soc=ascend910b --kernel=linalg_eigh\n2) python3 tools/run_local_eigh.py --cases tc1,tc2,tc5,tc7,tc8,tc11 --json out.json\n3) python3 tools/check_pr.py out.json --require tc1=1.0,tc2=1.0,tc5=1.0,tc7=1.0,tc8=1.0,tc11=1.0\n4) python3 tools/run_local_eigh.py --n 512 --batch 48 --json out512.json\n5) python3 tools/check_guard.py out512.json --expect skip --no-oom\n判据：tc1/tc7(n=64) 回归 pr=1.0；tc2/tc8(n=256) 与 tc5/tc11(n=200) pr=1.0；n=512 被 `n>256` 上界保护且无 OOM；workspace 实际分配 <= host tiling 公式值。本地通过不等于平台通过，平台必须再跑 cannjudge 12 case。",
+  "risk": "主要风险：host tiling 的 workspaceSize/blockDim 与 kernel 端切片索引不一致导致 GM 越界；n=64 旧路径被上界/UB 守护改动误伤；平台 blockDim 与本地仿真不同，workspace 预算可能更紧；n>128 的 TwoFloat GM 段访问和 48n² 字节对齐需真机验证。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash",
+  "_ms": 143211,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- 缺陷1：仅把 UB 守护限定到 `n<=128`，未证明 `128<n<=256` 分支会完全绕过原 UB 大分配及固定 128 索引逻辑；若后续代码仍按 n<=128 假设分配/索引，n=200/256 可能 UB 越界或编译失败。\n- 缺陷2：`blockDim=batch` 未处理 batch>48 或 batch 过小；n=256 batch4 只用 4 核，平台时限下可能仍 0 分，本地仿真不覆盖。\n- 缺陷3：验收几乎全依赖本地 CPU 仿真，但已知“本地全绿平台 tc4 1.99%”，不能支撑 tc2/8/5/11 平台 pr=1.0 的预期。workspace 公式也无对齐/余量验证。\n- 结论：方向可探索，但当前方案直接执行风险高，应先确认 GM 段容器真实路径与平台预算，而非仅改守护/上界。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **GM 预算保护是同义反复。** `td_.workspaceSize` 由 host 端用同一公式 `batch*(48n²+96n+832)` 设置，所以 `n>128 && batch*(...) > td_.workspaceSize` 永远不会触发。它没有起到保护作用，应与平台实际可用 GM 或单核预算比较。\n2. **`blockDim = batch` 没有上限。** 当前 AIV 只有 48 核。n≤256 时只要 batch>48（如 n=200、batch=60）就会超出核数，方案未处理。\n3. **内存预算未验证。** 方案以 `48n²` 字节作为 GM 段大小，但没有说明各段（TwoFloat、中间矩阵）的布局依据，也没有对 complex 或其他 DT_A 类型做区分。\n4. **验收无法证明平台正确。** 方案声称本地通过后 pr=1.0，但已知本地全绿而平台 tc4 仍为 1.99%，本地 CPU 仿真不能覆盖 GM 访问与真机对齐问题。\n5. **预期收益被高估。** 方案写\"4 个 0 分变为 pr=1.0\"，但 tc2/tc8 用 4 核跑 n=256，tc5/tc11 用 2 核跑 n=200，性能与平台行为未知。\n\n**是否执行：** 方向（放开 128<n≤256）本身合理，值得做，但当前版本的预算保护无效，并存在核数越界风险。需先修正第 1、2 点（用真实上限替换自比较，对 `blockDim` 做 `min(batch,48)` 或分批），并在真机小规模验证后再消耗提交配额。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷**\n\n1. **自证式 GM 守护**：kernel 端 `batch*(48n²+96n+832) > td_.workspaceSize` 与 host 赋的 workspaceSize 公式完全相同，在启用区间恒假——守护只在平台截断 workspace 时才兜底；若 48n²+96n+832 低估真实每核用量（TwoFloat 段、对齐 pad），守护放行后直接越界，而本地 CPU 仿真暴露不了 GM 越界，与 n=512 606MB 的教训同类但无同类防护。\n2. **blockDim=batch 未 clamp 48**：启用区间若出现 batch>48 即宿主非法配置；风险清单只列未缓解，且验收步骤 4/5 测的是被 `n>256` 直接跳过的 n=512，对启用区间的大 batch OOM 验证无效。\n3. **“workspace 实际分配 ≤ host 公式值” 判据恒真**（分配即按公式取值），无独立校验力。\n4. 新守护误触发时，4 个 case 由“n>128 清零”变为“workspace 清零”，不恶化但 pr=1.0 完全押注公式精确。\n\n**可执行性**：改动面小，n≤128 分支逐行不动，回归集与 pr 判据明确，4 个 0 分项收益直接；缺陷补法廉价（clamp blockDim、补一个 128<n≤256 大 batch 本地用例即可）。值得执行。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 2,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "PASS"
+  ],
+  "reason": "critics 1PASS/2REJECT (advisory-only)"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-3-pre",
+ "verdict": "exception",
+ "err": "KeyError: 'model'",
+ "trace": "Traceback (most recent call last):\n  File \"/home/wzh/go/cannjudge/eigh/work/nightly/orchestrator.py\", line 375, in run_round\n    ex = p4_execute(st, plan, ctx, rn, critiques=crit)\n  File \"/home/wzh/go/cannjudge/eigh/work/nightly/orchestrator.py\", line 267, in p4_execute\n    {chr(10).join('- '+c['model']+': '+ (c.get('verdict','')) + (': '+ (c.get('text') or '')[:280]) for c in (critiques or {}).values())}\n     ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/wzh/go/cannjudge/eigh/work/nightly/orchestrator.py\", line 267, in <genexpr>\n    {chr(10).join('- '+c['model']+': '+ (c.get('verdict','')) + (': '+ (c.get('text') or '')[:280]) for c in (critiques or {}).values())}\n                       ~^^^^^^^^^\nKeyError: 'model'\n"
+}

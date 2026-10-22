@@ -1,0 +1,76 @@
+--- /home/wzh/go/cannjudge/lstsq/local/cpu_sim/cpu_sim_main.cpp	2026-10-17 16:47:43.743992843 +0800
++++ lstsq-fixed/local/cpu_sim/cpu_sim_main.cpp	2026-10-18 11:46:07.576152822 +0800
+@@ -38,6 +38,7 @@
+ struct Args {
+     uint32_t m = 32, n = 16, k = 4, batch = 1, cores = 1;
+     double cond = 1e2;
++    int zerocol = -1;   // L-16: >=0 时把 A 的第 zerocol 列整体置 0（构造秩亏/零列用例）
+     uint64_t seed = 20261017ull;
+     int retries = 4;
+     std::string mode = "aiv";
+@@ -93,7 +94,9 @@
+         for (int i = (int)n - 1; i >= 0; --i) {
+             double s = B[(uint32_t)i * k + c];
+             for (uint32_t j = (uint32_t)i + 1; j < n; ++j) s -= A[(uint32_t)i * n + j] * X[(size_t)j * k + c];
+-            X[(size_t)i * k + c] = s / A[(uint32_t)i * n + (uint32_t)i];
++            const double d = A[(uint32_t)i * n + (uint32_t)i];
++            // L-16: 零列 → R 对角为 0，按伪逆/最小范数语义取 x_i=0（禁止 s/0 → inf/nan）
++            X[(size_t)i * k + c] = (d == 0.0) ? 0.0 : s / d;
+         }
+     }
+     // residuals 的直接定义：Σ_{i=n}^{m-1} (B_i - A_i·X)²
+@@ -186,6 +189,7 @@
+         else if (s.rfind("--batch=", 0) == 0) ParseU32(s.c_str() + 8, a.batch);
+         else if (s.rfind("--cores=", 0) == 0) ParseU32(s.c_str() + 8, a.cores);
+         else if (s.rfind("--cond=", 0) == 0) a.cond = std::atof(s.c_str() + 7);
++        else if (s.rfind("--zerocol=", 0) == 0) a.zerocol = std::atoi(s.c_str() + 10);
+         else if (s.rfind("--seed=", 0) == 0) a.seed = std::strtoull(s.c_str() + 7, nullptr, 10);
+         else if (s.rfind("--retries=", 0) == 0) a.retries = std::atoi(s.c_str() + 10);
+         else if (s.rfind("--mode=", 0) == 0) a.mode = s.c_str() + 7;
+@@ -218,6 +222,10 @@
+         std::vector<double> A((size_t)aPer), B((size_t)bPer);
+         MakeMatrix(rng, a.m, a.n, a.cond, A);
+         for (auto& x : B) x = rng.sym();
++        if (a.zerocol >= 0 && (uint32_t)a.zerocol < a.n) {
++            for (uint32_t i = 0; i < a.m; ++i) A[(size_t)i * a.n + (uint32_t)a.zerocol] = 0.0;
++            if (b == 0) std::printf("[zerocol] A 的第 %d 列已整体置 0（m=%u）\n", a.zerocol, a.m);
++        }
+         // ★先量化到 f32（与 kernel 输入完全一致），再用 f64 重算 golden ⇒ 排除输入量化差异
+         for (size_t i = 0; i < aPer; ++i) Ahost[(size_t)b * aPer + i] = (float)A[i];
+         for (size_t i = 0; i < bPer; ++i) Bhost[(size_t)b * bPer + i] = (float)B[i];
+@@ -276,6 +284,15 @@
+         double worst_sol = 0.0, worst_res = 0.0;
+         double margin_sol = 0.0, margin_res = 0.0;
+         uint32_t bad_sol = 0, bad_res = 0;
++        uint32_t nf_sol = 0, nf_res = 0;   // L-16: 非有限值计数（NaN/Inf）
++        for (size_t i = 0; i < Xf.size(); ++i) {
++            if (!std::isfinite((double)Xf[i])) ++nf_sol;
++        }
++        for (uint32_t b = 0; b < a.batch; ++b) {
++            for (uint32_t c = 0; c < a.k; ++c) {
++                if (!std::isfinite((double)Rf[(size_t)b * a.k + c])) ++nf_res;
++            }
++        }
+         for (size_t i = 0; i < Xf.size(); ++i) {
+             const double got = (double)Xf[i], want = Xgold[i];
+             const double err = std::fabs(got - want);
+@@ -345,9 +362,16 @@
+             for (int q = 0; q < 8; ++q) std::printf("%.6g ", (double)wsp[offBT + q]);
+             std::printf("\n");
+         }
+-        const bool ok = (bad_sol == 0) && (bad_res == 0);
+-        std::printf("[result] attempt=%d wall_ms=%.1f  sol_worst_rel=%.3e margin=%.3f bad_sol=%u  res_worst_rel=%.3e margin=%.3f bad_res=%u  => %s\n",
+-                    attempt + 1, ms, worst_sol, margin_sol, bad_sol, worst_res, margin_res, bad_res, ok ? "PASS" : "FAIL");
++        if (nf_sol || nf_res) {
++            std::printf("  [nonfinite] sol_nan_inf=%u/%zu  res_nan_inf=%u/%u\n",
++                        nf_sol, Xf.size(), nf_res, a.batch * a.k);
++            std::printf("  [nonfinite] sol[0..min(8)] = ");
++            for (size_t q = 0; q < 8 && q < Xf.size(); ++q) std::printf("%.9g ", (double)Xf[q]);
++            std::printf("\n");
++        }
++        const bool ok = (bad_sol == 0) && (bad_res == 0) && (nf_sol == 0) && (nf_res == 0);
++        std::printf("[result] attempt=%d wall_ms=%.1f  sol_worst_rel=%.3e margin=%.3f bad_sol=%u  res_worst_rel=%.3e margin=%.3f bad_res=%u  nf_sol=%u nf_res=%u  => %s\n",
++                    attempt + 1, ms, worst_sol, margin_sol, bad_sol, worst_res, margin_res, bad_res, nf_sol, nf_res, ok ? "PASS" : "FAIL");
+         if (ok) { std::printf("[summary] PASS\n"); return 0; }
+     }
+     std::printf("[summary] FAIL（%d 次重试后仍不达标）\n", a.retries);

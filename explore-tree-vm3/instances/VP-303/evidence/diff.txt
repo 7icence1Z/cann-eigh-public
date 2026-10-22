@@ -1,0 +1,146 @@
+diff -ru W16-V70-normV/code/op_kernel/linalg_lstsq.cpp W19-V303-ccomp/code/op_kernel/linalg_lstsq.cpp
+--- W16-V70-normV/code/op_kernel/linalg_lstsq.cpp	2026-10-19 15:33:05.464395187 +0800
++++ W19-V303-ccomp/code/op_kernel/linalg_lstsq.cpp	2026-10-19 17:16:04.395394095 +0800
+@@ -56,7 +56,7 @@
+         //   会重复占用 UB（真机实测 → VECTOR_CORE_EXCEPTION 507035）。
+         const uint32_t R = 8u;
+         AscendC::TPipe pipe;
+-        AscendC::TBuf<AscendC::TPosition::VECCALC> tRow, tT, tCol, tC, tV, tX, tSol;
++        AscendC::TBuf<AscendC::TPosition::VECCALC> tRow, tT, tCol, tC, tV, tX, tSol, tComp;
+         // tRow 有两个用途：A 转置的 8 行块（8*n 元素）与 B 转置的 8 行块（8*k 元素）。
+         // 原按 8*n 分配，k > n+1 时 B 转置块（8*k）会越过该 buffer。
+         const uint32_t rowForA = (R * mN + 7u) & ~7u;
+@@ -73,6 +73,16 @@
+         pipe.InitBuffer(tV, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tX, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tSol, (mN * mK + 7u) / 8u * 32u + 32u);
++        // ★W19-V303: QR 投影（3a/3b 列更新）的 two-float 跨轮补偿缓冲。
++        //   列更新 c_i -= v_i*w 每轮对每个元素只做一次减法。若补偿残差当轮就折回
++        //   fl(sum+comp)，结果会 round 回同一个浮点（Knuth TwoSum 的 sum 已是 a+b 的最近
++        //   浮点），收益恒为 0。要真正吃到补偿，残差必须【跨 j 轮累积】，并在该元素被最后
++        //   一次更新时（第 j==i 轮）折回 —— 因此这里按列持久化：[ A 的 n 列 ][ B 的 k 列 ]。
++        //   UB 守卫（分级）：full = A 段 + B 段 ≤ 160KB；否则只保留 B 段（RHS 是本假设的主体）；
++        //   再不够就整体退化为 V70 原路径（真机 UB=192KB）。形状/阈值判定口径统一在
++        //   CompFloats()/CompOffB()，避免 Process 与 SolveOne 算出不同的布局。
++        const uint32_t compFloats = CompFloats();
++        pipe.InitBuffer(tComp, (compFloats ? compFloats : 8u) * (uint32_t)sizeof(float) + 32u);
+         AscendC::LocalTensor<float> ubRow = tRow.Get<float>();
+         AscendC::LocalTensor<float> ubT = tT.Get<float>();
+         AscendC::LocalTensor<float> ubCol = tCol.Get<float>();
+@@ -80,6 +90,7 @@
+         AscendC::LocalTensor<float> ubV = tV.Get<float>();
+         AscendC::LocalTensor<float> ubX = tX.Get<float>();
+         AscendC::LocalTensor<float> ubSol = tSol.Get<float>();
++        AscendC::LocalTensor<float> ubComp = tComp.Get<float>();
+ 
+         AscendC::PRINTF("P0 m=%d n=%d k=%d batch=%d blk=%d blkNum=%d mp=%d\n",
+                         (int32_t)mA, (int32_t)mN, (int32_t)mK, (int32_t)mBatch,
+@@ -92,12 +103,26 @@
+         }
+         for (uint32_t b = blk; b < mBatch; b += mUsed) {
+             AscendC::PRINTF("P1 solve b=%d\n", (int32_t)b);
+-            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
++            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol, ubComp);
+             AscendC::PRINTF("P9 done b=%d\n", (int32_t)b);
+         }
+     }
+ 
+ private:
++    // 补偿缓冲布局（float 个数）：[0, CompOffB()) = A 的 n 列，[CompOffB(), CompFloats()) = B 的 k 列。
++    // 分级守卫：full ≤160KB 用全量；否则去掉 A 段（CompOffB()==0，3a 走 V70 原路径）。
++    static constexpr uint64_t kCompBudget = 160ull * 1024ull;
++    __aicore__ inline uint32_t CompFloats() const {
++        const uint32_t a = mN * mMp, bb = mK * mMp;
++        if ((uint64_t)(a + bb) * (uint64_t)sizeof(float) <= kCompBudget) return a + bb;
++        if ((uint64_t)bb * (uint64_t)sizeof(float) <= kCompBudget) return bb;
++        return 0u;
++    }
++    __aicore__ inline uint32_t CompOffB() const {
++        const uint32_t a = mN * mMp, bb = mK * mMp;
++        if ((uint64_t)(a + bb) * (uint64_t)sizeof(float) <= kCompBudget) return a;
++        return 0u;
++    }
+     __aicore__ inline void SolveOne(uint32_t b,
+                                     AscendC::LocalTensor<float> ubRow,
+                                     AscendC::LocalTensor<float> ubT,
+@@ -105,7 +130,8 @@
+                                     AscendC::LocalTensor<float> ubC,
+                                     AscendC::LocalTensor<float> ubV,
+                                     AscendC::LocalTensor<float> ubX,
+-                                    AscendC::LocalTensor<float> ubSol) {
++                                    AscendC::LocalTensor<float> ubSol,
++                                    AscendC::LocalTensor<float> ubComp) {
+         const uint32_t R = 8u;   // 转置行块
+         const event_t evR = EVENT_ID0;
+         const event_t evW = EVENT_ID1;
+@@ -171,6 +197,15 @@
+         }
+ 
+         AscendC::PRINTF("P3 TB ok b=%d\n", (int32_t)b);
++        // ★W19-V303: 补偿缓冲按列持久化，必须在 QR 之前整体清零（每列首轮从 0 起累积）。
++        const uint32_t compFloats = CompFloats();
++        const bool useCompB = (compFloats != 0u);
++        const bool useCompA = useCompB && (CompOffB() != 0u);
++        if (compFloats != 0u) {
++            for (uint32_t q = 0; q < compFloats; ++q) {
++                ubComp.SetValue(q, 0.0f);
++            }
++        }
+         // ---------- 3) Householder QR ----------
+         for (uint32_t j = 0; j < mN; ++j) {
+             const uint64_t colJ = atBase + (uint64_t)j * mMp;
+@@ -218,8 +253,25 @@
+                         tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
+                     }
+                     w = 2.0f * (w + wC);
+-                    for (uint32_t i = j; i < mA; ++i) {
+-                        ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w);
++                    // ★W19-V303: 列更新 two-float（残差跨 j 轮累积；i==j 是该元素最后一次被
++                    //   更新，此刻把 comp 折回 sum 并清零，此后本列不再触碰 index j）。
++                    const uint32_t cbase = c * mMp;
++                    if (useCompA) {
++                        for (uint32_t i = j; i < mA; ++i) {
++                            float ci = ubC.GetValue(i);
++                            float cc = ubComp.GetValue(cbase + i);
++                            tsum_add(ci, cc, -(ubV.GetValue(i) * w));
++                            ubC.SetValue(i, ci);
++                            ubComp.SetValue(cbase + i, cc);
++                        }
++                        const float cj = ubC.GetValue(j);
++                        const float cjc = ubComp.GetValue(cbase + j);
++                        ubC.SetValue(j, cj + cjc);
++                        ubComp.SetValue(cbase + j, 0.0f);
++                    } else {
++                        for (uint32_t i = j; i < mA; ++i) {
++                            ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w);
++                        }
+                     }
+                     AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+                     AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+@@ -239,8 +291,24 @@
+                         tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
+                     }
+                     w = 2.0f * (w + wC);
+-                    for (uint32_t i = j; i < mA; ++i) {
+-                        ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w);
++                    // ★W19-V303: 同上（3b 的 RHS 列 = C 的投影，comp 段起点排在 A 段之后）。
++                    const uint32_t cbase = CompOffB() + c * mMp;
++                    if (useCompB) {
++                        for (uint32_t i = j; i < mA; ++i) {
++                            float ci = ubC.GetValue(i);
++                            float cc = ubComp.GetValue(cbase + i);
++                            tsum_add(ci, cc, -(ubV.GetValue(i) * w));
++                            ubC.SetValue(i, ci);
++                            ubComp.SetValue(cbase + i, cc);
++                        }
++                        const float cj = ubC.GetValue(j);
++                        const float cjc = ubComp.GetValue(cbase + j);
++                        ubC.SetValue(j, cj + cjc);
++                        ubComp.SetValue(cbase + j, 0.0f);
++                    } else {
++                        for (uint32_t i = j; i < mA; ++i) {
++                            ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w);
++                        }
+                     }
+                     AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+                     AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);

@@ -1,0 +1,219 @@
+diff -ru /home/wzh/go/cannjudge/lstsq/work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp /home/wzh/go/cannjudge/lstsq/work/W19-V304-mgs2/code/op_kernel/linalg_lstsq.cpp
+--- /home/wzh/go/cannjudge/lstsq/work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp	2026-10-19 15:33:05.464395187 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W19-V304-mgs2/code/op_kernel/linalg_lstsq.cpp	2026-10-19 17:19:31.631366182 +0800
+@@ -171,86 +171,124 @@
+         }
+ 
+         AscendC::PRINTF("P3 TB ok b=%d\n", (int32_t)b);
+-        // ---------- 3) Householder QR ----------
++        // ---------- 3) MGS2（两遍修正 Gram-Schmidt）QR ----------
++        // ★与 Householder 的结构差异：MGS 的剩余向量是稠密的（前 j 个分量一般不为 0），
++        //   不能像 Householder 那样把 R 挤进列的低位分量；因此 AT 列始终保存完整向量，
++        //   R(i,j) 暂存到 AT0 列 j 的 i<n 区域（残差段只用 AT0 的 i>=n，互不冲突），
++        //   QR 结束后整列拷回 AT，回代段（读 AT 列的上三角）一字不改。
++        // ★与 V78 的本质区别：V78 把同一个 Householder 反射 H=I-2*v_hat*v_hat^T 再作用一次，
++        //   H 对合（H^2=I），第二遍 w2=-w1 等于撤销第一遍；MGS2 的第二遍作用在「已被第一遍
++        //   更新过的列」上并重算残差投影 r2≈0，是独立的误差校正步，算子不是对合。
+         for (uint32_t j = 0; j < mN; ++j) {
+             const uint64_t colJ = atBase + (uint64_t)j * mMp;
++            const uint64_t rowJ = at0Base + (uint64_t)j * mMp;
+             AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
+             AscendC::DataCopyPad(ubCol, mWs[colJ], cpCol, pad0);
+             AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+             AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+ 
+-            const float a0 = ubCol.GetValue(j);
++            // 完整向量（0..m-1）求范数并归一化
+             float ss = 0.0f, ssC = 0.0f;
+-            for (uint32_t i = j; i < mA; ++i) {
++            for (uint32_t i = 0; i < mA; ++i) {
+                 const float v = ubCol.GetValue(i);
+                 tsum_add(ss, ssC, v * v);
+             }
+             const float nrm = sqrt(ss + ssC);
+-            const float alpha = (a0 >= 0.0f) ? (-nrm) : nrm;
+-            const float v0 = a0 - alpha;
+-            float vtv = 0.0f, vtvC = 0.0f;
+-            tsum_add(vtv, vtvC, v0 * v0);
+-            for (uint32_t i = j + 1; i < mA; ++i) {
+-                const float v = ubCol.GetValue(i);
+-                tsum_add(vtv, vtvC, v * v);
++            const float invr = (nrm > 0.0f) ? (1.0f / nrm) : 0.0f;
++            for (uint32_t i = 0; i < mA; ++i) {
++                ubV.SetValue(i, ubCol.GetValue(i) * invr);
+             }
+-            vtv += vtvC;
++            // R(j,j) = ||col_j|| -> AT0 列 j 的位置 j
++            AscendC::DataCopyPad(ubX, mWs[rowJ], cpCol, pad0);
++            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++            ubX.SetValue(j, nrm);
++            AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::DataCopyPad(mWs[rowJ], ubX, cpCol);
++            AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+ 
+-            if (vtv > 0.0f) {
+-                // W16-V70: Householder 单位化 v_hat，替代旧式的 2/vtv 系数。
+-                //   vtv 极小时（a0≈0）旧式系数会溢出，使 w 失真、C[n-1] 算错。
+-                //   H = I - 2*v_hat*v_hat^T, v_hat = v/||v||, w = 2*(v_hat^T x)
+-                const float nv = sqrt(vtv);
+-                const float invv = (nv > 0.0f) ? (1.0f / nv) : 0.0f;
+-                ubV.SetValue(j, v0 * invv);
+-                for (uint32_t i = j + 1; i < mA; ++i) {
+-                    ubV.SetValue(i, ubCol.GetValue(i) * invv);
+-                }
+-
+-                // 3a) A 的右侧列
+-                for (uint32_t c = j + 1; c < mN; ++c) {
+-                    const uint64_t colC = atBase + (uint64_t)c * mMp;
+-                    AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
+-                    AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                    AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                    float w = 0.0f, wC = 0.0f;
+-                    for (uint32_t i = j; i < mA; ++i) {
+-                        tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
+-                    }
+-                    w = 2.0f * (w + wC);
+-                    for (uint32_t i = j; i < mA; ++i) {
+-                        ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w);
+-                    }
+-                    AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+-                    AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+-                    AscendC::DataCopyPad(mWs[colC], ubC, cpCol);
+-                    AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+-                    AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+-                }
+-
+-                // 3b) B 的全部列
+-                for (uint32_t c = 0; c < mK; ++c) {
+-                    const uint64_t colC = btBase + (uint64_t)c * mMp;
+-                    AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
+-                    AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                    AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                    float w = 0.0f, wC = 0.0f;
+-                    for (uint32_t i = j; i < mA; ++i) {
+-                        tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
+-                    }
+-                    w = 2.0f * (w + wC);
+-                    for (uint32_t i = j; i < mA; ++i) {
+-                        ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w);
+-                    }
+-                    AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+-                    AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+-                    AscendC::DataCopyPad(mWs[colC], ubC, cpCol);
+-                    AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+-                    AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++            // 3a) A 的右侧列 c=j+1..n-1：两遍 MGS，R(j,c) -> AT0 列 c 的位置 j
++            for (uint32_t c = j + 1; c < mN; ++c) {
++                const uint64_t colC = atBase + (uint64_t)c * mMp;
++                const uint64_t rowC = at0Base + (uint64_t)c * mMp;
++                AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
++                AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++                AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++                float r = 0.0f, rc = 0.0f;
++                for (uint32_t i = 0; i < mA; ++i) {
++                    tsum_add(r, rc, ubV.GetValue(i) * ubC.GetValue(i));
++                }
++                r += rc;
++                for (uint32_t i = 0; i < mA; ++i) {
++                    ubC.SetValue(i, ubC.GetValue(i) - r * ubV.GetValue(i));
++                }
++                float r2 = 0.0f, r2c = 0.0f;
++                for (uint32_t i = 0; i < mA; ++i) {
++                    tsum_add(r2, r2c, ubV.GetValue(i) * ubC.GetValue(i));
+                 }
++                r2 += r2c;
++                for (uint32_t i = 0; i < mA; ++i) {
++                    ubC.SetValue(i, ubC.GetValue(i) - r2 * ubV.GetValue(i));
++                }
++                AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++                AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++                AscendC::DataCopyPad(mWs[colC], ubC, cpCol);
++                AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++                AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++                // R 元素：AT0 列 c 的 i<n 区域
++                AscendC::DataCopyPad(ubX, mWs[rowC], cpCol, pad0);
++                AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++                AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++                ubX.SetValue(j, r + r2);
++                AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++                AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++                AscendC::DataCopyPad(mWs[rowC], ubX, cpCol);
++                AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++                AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++            }
++
++            // 3b) B 的全部列（RHS 投影）：同样两遍，不产生 R
++            for (uint32_t c = 0; c < mK; ++c) {
++                const uint64_t colC = btBase + (uint64_t)c * mMp;
++                AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
++                AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++                AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++                float r = 0.0f, rc = 0.0f;
++                for (uint32_t i = 0; i < mA; ++i) {
++                    tsum_add(r, rc, ubV.GetValue(i) * ubC.GetValue(i));
++                }
++                r += rc;
++                for (uint32_t i = 0; i < mA; ++i) {
++                    ubC.SetValue(i, ubC.GetValue(i) - r * ubV.GetValue(i));
++                }
++                float r2 = 0.0f, r2c = 0.0f;
++                for (uint32_t i = 0; i < mA; ++i) {
++                    tsum_add(r2, r2c, ubV.GetValue(i) * ubC.GetValue(i));
++                }
++                r2 += r2c;
++                for (uint32_t i = 0; i < mA; ++i) {
++                    ubC.SetValue(i, ubC.GetValue(i) - r2 * ubV.GetValue(i));
++                }
++                AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++                AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++                ubSol.SetValue((uint64_t)j * mK + (uint64_t)c, r + r2);   // C(j,c) 暂存，QR 后再回填 BT
++AscendC::DataCopyPad(mWs[colC], ubC, cpCol);
++                AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++                AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+             }
+-            // 3c) 对角写 alpha（列内 i>j 保留 v 分量）
+-            ubCol.SetValue(j, alpha);
++        }
++
++        // R 从 AT0 拷回 AT（AT0 列 j 的 i<n = R(:,j)，i>=n 的原 A 副本残差数据一并拷入 AT，
++        // AT 的 i<n 区域才是回代读取对象；AT0 本身不被破坏）
++        for (uint32_t j = 0; j < mN; ++j) {
++            const uint64_t colJ = atBase + (uint64_t)j * mMp;
++            const uint64_t rowJ = at0Base + (uint64_t)j * mMp;
++            AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
++            AscendC::DataCopyPad(ubCol, mWs[rowJ], cpCol, pad0);
++            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::DataCopyPad(mWs[colJ], ubCol, cpCol);
+@@ -258,7 +296,25 @@
+             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+         }
+ 
+-        AscendC::PRINTF("P4 QR ok b=%d\n", (int32_t)b);
++        // C 回填 BT：MGS 对 RHS 是「减投影」，C=Q^T b 必须由投影系数单独记录；但 QR 过程中
++        //   不能覆盖 BT 的残差分量（后续轮的 dot 需要完整向量），故先存 ubSol，此处再写回 BT
++        //   前 n 行，回代段（读 BT 的 i<n）一字不改。
++        for (uint32_t c = 0; c < mK; ++c) {
++            const uint64_t colC = btBase + (uint64_t)c * mMp;
++            AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
++            AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
++            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++            for (uint32_t i = 0; i < mN; ++i) {
++                ubC.SetValue(i, ubSol.GetValue((uint64_t)i * mK + c));
++            }
++            AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::DataCopyPad(mWs[colC], ubC, cpCol);
++            AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++        }
++
+         // ---------- 4) 回代（按列，右到左）：解 R X = C ----------
+         for (uint32_t c = 0; c < mK; ++c) {
+             const uint64_t bCol = btBase + (uint64_t)c * mMp;

@@ -1,0 +1,31 @@
+===== 2026-10-19T17:11:14+08:00 dispatch VP-310 =====
+## 结论：VP-310 = **PASS**（J1–J5 全满足，零真机额度）
+
+`instances/VP-310/result.json` 已落盘并通过 JSON 校验。
+
+### 五条判据的核心结果
+
+| 判据 | 结果 |
+|---|---|
+| **J1 快照** | 23 节点：**存活 14 / 死路 3 / 未决 1 / 已结算 5**；W18 的 VP-211/212/213 目录不存在 ⇒ `unstarted`；W19 的 VP-301..309 目录存在无 result.json ⇒ `running` |
+| **J2 三发序列** | `n-c-zero-shot`(VP-211, C[n-1][k-1] 置 0) → flat 则 `n-r-one-shot`(VP-212, R_nn=1.0) → 仍 flat 则 `n-writeback-probe`(VP-213, ubSol 哨兵)；每发四分支写死 |
+| **J3 EIG** | E1 **1.1884** > E2=E3 **0.7476** > E6 0.4594 > E7 0.3264 > E5 0.2921 ≫ E4(纯探针) **0.0206** bit；条件链 `1.188+0.35×0.863+0.30×0.971=1.782 ≤ H(prior)=1.871` |
+| **J4 不发** | V78 reorth（H²=I）、V74 iterrefine（n64 恶化 4.41x）、V77 backsub（误差不在末行）、VP-301 纯探针（EIG≈0.02）等 |
+| **J5 停止** | 连续 2 发零信息（12 维 pr 逐位相同 + case 状态全同 + 无新 stdout/sideband）⇒ 停真机，转 VP-302/307 或换路线 |
+
+### 两个关键发现（比序列本身更重要）
+
+1. **W19 缺"干预式 K3 判决"节点**：VP-301 只 PRINTF 读 bits、不改数值 ⇒ pr 必与 V70 逐位相同，真机 stdout 可见性又从未证实（W17 正因此造 time sideband）。第一发必须改用 W18 的 **VP-211**（VP-301 骨架 + 一行 `SetValue`），否则大概率是零信息发。
+2. **VP-301 的 J5 判据不可判定**：`|C|∈[0.2,1.0] ⇒ K3 确认` 在 H2/H3/H4 下同样成立；应改为"置 0 后 12 维 pr 指纹"。判读基准已从 ledger 固化：V61（line 92）`c0=0.984375, c6=0.984375, c8=0.999674…` vs V70（line 101）`c6=c8=0`。
+
+### 产物
+
+- `instances/VP-310/result.json`（含 `exploration`：node_id=n10-budget, parent=root, status=done）
+- `instances/VP-310/evidence/{tree_snapshot,eig_table,ledger_fingerprints}.json` + 三个 `regen_*.py`（可重跑）
+- `reports/W19-trial-budget.md`
+- `instances/VP-310/notes.md`
+- `canjudge/lstsq/explore/lstsq/n10-budget.md`（探索卡，含死路/风险与候选子女方向）
+
+合规：零提交、未启动 worker、未改 `submit/code` 与其它实例目录；`config/verimode3.env`、`registry/verification-points.yaml` 的 git 改动均为本实例开始前的主控修改（mtime 16:33 / 17:10）。
+===== 2026-10-19T17:15:30+08:00 exit rc=0 =====
+[dispatch] 清理陈旧仿真镜像 6 个

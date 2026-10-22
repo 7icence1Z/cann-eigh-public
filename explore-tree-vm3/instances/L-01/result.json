@@ -1,0 +1,30 @@
+{
+  "vp": "L-01",
+  "verdict": "INCONCLUSIVE",
+  "evidence": [
+    "grep -n mResGm submit/code/op_kernel/linalg_lstsq.cpp => 3 处：L41 SetGlobalBuffer、L321 唯一写 DataCopyPad(mResGm[(uint64_t)b*(uint64_t)mK+(uint32_t)c], ubV, cp1)、L335 成员声明",
+    "表达式模型：GlobalTensor<float> 的 [] 是元素偏移 => 字节地址 = residuals_base + 4*(b*k+c)；对齐条件 (b*k+c)%8==0（evidence/resid_offsets.txt）",
+    "k=4/b=0..1 偏移表：b0c0=0B(0%)、b0c1=4B(4%)、b0c2=8B(8%)、b0c3=12B(12%)、b1c0=16B(16%)、b1c1=20B(20%)、b1c2=24B(24%)、b1c3=28B(28%) => 8 项中 7 项 %32!=0（base%32=0 口径）",
+    "跨 k 汇总：k=1 非对齐 1/2、k=2 3/4、k=4 7/8、k=8 14/16、k=16 28/32、k=64 112/128 => 判据 2 存在非对齐项 CONFIRMED",
+    "base 对齐实测：evidence/sim_fixed_k4_b1.log [gm-align] rGM%32=16；batch=4 跑 rGM%32=0 => 两种 base 口径下 b0c1..b0c3 均非对齐，b=1 也至少 3/4 非对齐",
+    "修法（evidence/kernel_fix.diff）：新增 tRes/ubRes（alignUp8(mK)*4+32B，kernel L57/L66/L74），c 循环内只 ubRes.SetValue(c, ss+ssC)（L322），循环后单次 DataCopyPad(mResGm[(uint64_t)b*mK], ubRes, cpRes)（L329，blockLen=mK*4B）",
+    "修法后对齐表：b=0 起点 0B 对齐；k=8/16/64 时 b*k%8==0 全对齐；k=4/batch=4 时偏移 0/16/32/48B 仍有 2 处非对齐（判据 3 已注明 b*k%8==0 前提，残余风险留档）",
+    "判据 4 仿真：VM3_VP=L-01 bash local/cpu_sim/build_and_run_lstsq.sh --m=32 --n=16 --k=4 => res_worst_rel=1.718e-07 bad_res=0 => PASS（evidence/sim_fixed_k4_b1.log）",
+    "判据 4 扩展：--m=32 --n=16 --k=4 --batch=4 --cores=4 => res_worst_rel=2.325e-07 bad_res=0 => PASS（evidence/sim_fixed_k4_b4.log），验证多 batch 下 ubRes 独立 buffer 未串扰",
+    "因果链未证实（故整体 INCONCLUSIVE）：CANN dav_c220/kernel_operator_data_copy_impl.h:544-566 的 DataCopyPadUB2GMImpl 只断言 UB src 32B 对齐，GM dst 无对齐断言，底层 copy_ubuf_to_gm_align_b32；CPU 仿真对未修基线同样 PASS => 非对齐 != 必然 507035",
+    "507035 非专用码：rt_error_codes.h 中 ACL_ERROR_RT_VECTOR_CORE_EXCEPTION=507035 为泛化向量核异常；kernel L53-54 已记录另一条真机 507035 路径（batch>1 时重复 InitBuffer）"
+  ],
+  "artifacts": [
+    "instances/L-01/evidence/resid_offsets.txt",
+    "instances/L-01/evidence/resid_offsets.json",
+    "instances/L-01/evidence/kernel_fix.diff",
+    "instances/L-01/evidence/sim_fixed_k4_b1.log",
+    "instances/L-01/evidence/sim_fixed_k4_b4.log",
+    "instances/L-01/evidence/gm_align_audit.txt",
+    "instances/L-01/evidence/cann_32b_refs.txt",
+    "instances/L-01/evidence/offtab_L01.py",
+    "instances/L-01/notes.md"
+  ],
+  "cost_tokens_est": 22000,
+  "notes": "判据 1-4 全部执行并满足（静态非对齐事实 CONFIRMED、修法落地、仿真 PASS）；但『非对齐触发 507035』这一步无本地可证证据且被 SDK 实现反证（GM dst 无对齐断言），按『不许猜』口径判 INCONCLUSIVE。残余风险：k%8!=0 且 batch>1 时 mResGm[b*k] 仍非对齐（如 k=4/b=1 起点 16B），完备修法需 32B 块集中写（staging+SyncAll 或 atomic-add），本轮未验证。"
+}

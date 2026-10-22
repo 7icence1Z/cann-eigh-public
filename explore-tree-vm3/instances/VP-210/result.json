@@ -1,0 +1,35 @@
+{
+  "vp": "VP-210",
+  "verdict": "PASS",
+  "evidence": [
+    "J1-audit: python3 evidence/audit.py -> trial-ledger.jsonl 103 行全部含 12 个 pr；按 result_fp.fp_of(6 位定点) 去重仅 21 个唯一指纹，82 行与旧指纹同源（79.6%）。",
+    "J1-34口径: '34 个基线' 实测对应 W13 及以前 34 行提交（其唯一指纹 8 个）；全台账唯一指纹 21 个，口径差异已写入 fp_audit.json.ledger.note_34_baseline。",
+    "J1-zero-info: VP-207/W17-V79-probe-sideband 的 J3 要求 sol 与 V70 逐位相同 => 预测 pr = W16-V70 pr，fp=7a042418c8154fbf 命中历史 [W16-V70-normV,W16-V71-clamp128]；risk=1.0，假设成立。",
+    "J1-secondary: VP-204/W17-V77-backsub 仅改最后 1~2 元素低位，c11=0.999583 距 1.0 仅 4.17e-4 => 同源风险 0.55；V73/V74/V76/V78 风险 0.35~0.40。",
+    "J1-dryrun: bash evidence/dryrun_gate.sh -> T1 命中 pr rc=3；T2 mechanism-family=sync(prune=true) rc=4；T3 未命中对照 rc=2（需要 payload，未入队）；queue 前后 count/max_id=154/154，无新增。",
+    "J1-side-effect: result_fp.py check 自动 import_ledger 写 state/fp.db.json；跑前备份、跑后恢复，md5 1c68a01c97355f298b04775e77f15da6 与实验前一致。",
+    "J2-order: reports/W17-submit-order.md 给出 EIG/发数排序 206(EIG5/0)->209(4/0,dep 206)->207(5/1)->208(3/0,dep 207)->204(4/1)->201(4/1)->202(3/1)->203(2.5/1)->205(2/1)->预留4发；依赖 VP-206->VP-209、VP-207->VP-208 均满足。",
+    "J3-budget: 真机首发 6 发 + 预留复测/组合 4 发 = 10 <= 10；零额度 VP-206/208/209/210 共 0 发；每发失败后的决策树（C/S/G/N/W/T/P 分支）见 evidence/budget.md。",
+    "J3-queue-fact: 审计时 state/queue.db 已有 id=154 VP-207 PENDING（2026-10-19T08:22:29Z，payload 为 INCONCLUSIVE 占位），由并行实例入队，VP-210 未修改。",
+    "J4-rollback: md5 submit/code/op_kernel/linalg_lstsq.cpp = ef23678c78bb0d7e0d8643c78b452812，与任务书期望 MATCH；submit/code 只读快照 sha256=a0967739b6523ce8ccbaa964bf61bb1642526a71758149775c277ef22858f5d9。",
+    "J4-variants: 6 个已存在变体目录 cpp md5（V73=110732631dcb519a0720f9a0cf2c7525, V74=0f46941309126f8ba7be5ea85a0e357c, V76=18f5487c17f7801f7ffb08ac479de523, V77=304838129153a92cb67f058cb4a1839c, V78=61c7cd2148badd69e560932b6ad16de8, V79=cdd629f6428053675515e9e4f987fdc0）与抓取时刻见 evidence/rollback.md；V206/V208/V209 为本地分析类无 code 目录。",
+    "J5-compliance: 对 V73/V74/V76/V77/V78/V79 的 op_kernel/linalg_lstsq.cpp 执行 grep '\\bdouble\\b' 均为空；float 计数 57~65；solution 写回路径 mSolGm.SetGlobalBuffer + ubSol.SetValue + DataCopyPad(mSolGm) 结构未改（V73 改 perm 索引、V74 改累加写、V76 改 *invS、V77 改 +ubV 低位；V78/V79 值表达式未动）。",
+    "J5-scope: VP-206/208/209 为零额度本地分析任务，registry 未分配 code 变体目录，无 f32/double 可审计对象；本判定覆盖全部 6 个已创建变体。",
+    "zero-quota: 本实例未启动 worker、未调用平台提交接口、未改动 submit/code 或 work/ 下任何文件。"
+  ],
+  "artifacts": [
+    "instances/VP-210/result.json",
+    "instances/VP-210/notes.md",
+    "instances/VP-210/evidence/fp_audit.json",
+    "instances/VP-210/evidence/budget.md",
+    "instances/VP-210/evidence/rollback.md",
+    "instances/VP-210/evidence/compliance_grep.txt",
+    "instances/VP-210/evidence/dryrun_gate.txt",
+    "instances/VP-210/evidence/audit.py",
+    "instances/VP-210/evidence/dryrun_gate.sh",
+    "instances/VP-210/evidence/compliance.sh",
+    "reports/W17-submit-order.md"
+  ],
+  "cost_tokens_est": 35000,
+  "notes": "元任务零真机额度。J1 假设成立：VP-207 的预测 pr 必中历史指纹（数值路径零改动，侧信道信息在 time），需显式 sideband 豁免；VP-204 为次高风险。W17 变体目录由其它实例并行写入，md5 为抓取时刻快照。"
+}

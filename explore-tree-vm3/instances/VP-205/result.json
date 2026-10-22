@@ -1,0 +1,37 @@
+{
+  "vp": "VP-205",
+  "verdict": "FAIL",
+  "evidence": [
+    "J1 PASS: `diff -ru work/W16-V70-normV/code work/W17-V78-reorth/code > evidence/diff.txt` -> 唯一命中文件 op_kernel/linalg_lstsq.cpp（其余 6 文件逐字节相同）；新增 30 行、删除 0 行，恰为 3a（@@ -226 +226 @@ 之后）与 3b（@@ -244 +260 @@ 之后）各插入一段「同 v_hat 的 w2 重算 + 再更新 + 回写」，未触碰 3c/回代/UB 分配（evidence/diff.txt）",
+    "J2 PASS: `bash tools/build_variant.sh .../W17-V78-reorth/code VP-205 --build-only` -> build_rc=0，build.log 末行 `[3/3] --build-only，跳过运行`（evidence/build.log）",
+    "J3 FAIL: `bash tools/build_variant.sh .../W17-V78-reorth/code VP-205 --m=32 --n=16 --k=4 --batch=4 --cores=4` -> attempt=1 wall_ms=508.7 sol_worst_rel=6.066e+02 bad_sol=256/256 res_worst_rel=1.024e+01 bad_res=16 => FAIL（4 次重试均同值，evidence/sim_b4.log）",
+    "J3 对照 PASS: 同一命令换基线 `.../W16-V70-normV/code` -> wall_ms=404.3 sol_worst_rel=3.408e-05 bad_sol=0 res_worst_rel=2.402e-07 bad_res=0 => PASS（evidence/sim_b4_v70.log）；⇒ 失败由变体引入，非环境",
+    "J4 FAIL: 128x64x4_b1 -> V78 sol_worst_rel=6.051e+03 bad_sol=256 vs V70 3.199e-04 bad_sol=0；256x128x4_b1 -> V78 5.219e+03 bad_sol=512 vs V70 2.021e-04 bad_sol=0（evidence/sim_b1_n64*.log, sim_b1_n128*.log, timing.txt）",
+    "J4 时间倍数（attempt=1, V78/V70）: 32x16x4_b4c4 508.7/404.3=1.26x；128x64x4_b1 5543.8/4313.9=1.29x；256x128x4_b1 22673.6/14664.4=1.55x；200x200x4_b3 202237.9/119847.0=1.69x（evidence/timing.txt）",
+    "J5 FAIL/RISK: c11 代理形状 --m=200 --n=200 --k=4 --batch=3（n*k=800、batch=3、m≈n，对齐 c11 的 2400 元素分母）-> V78 bad_sol=2400/2400（代理 pr=0.0，非 1.0）vs V70 bad_sol=0；且 V78 wall_ms=202237.9 > 150000 ⇒ 标 RISK，建议不提交（evidence/sim_c11.log, sim_c11_v70.log）",
+    "根因（数学，f32 复算）: H = I - 2*v_hat*v_hat^T 满足 H^2 = I；第二遍按指令用更新后的 ubC 重算 w2 = 2*(v_hat^T x') = -w1，故 x'' = x（原列原样返回），第二遍是撤销而非重正交。evidence/theory_h2_identity.py 输出 w1=-1.5901083946228027 / w2=+1.590107798576355 / ||x2-x0||/||x0||=8.128e-08 / |cos(col0,col1)| 原列=8.532e-02 一遍=6.776e-02 两遍=8.532e-02",
+    "J5 判读: c11 代理 pr 未达 1.0 ⇒ 「f32 正交性损失是 c11 根因」在当前实现下不成立；且该实现数学上恒等于不投影（H^2=I），无法作为正交性假设的判决实验——要判决必须改用「异算符」二次校正（如对已积累 Q 做补偿 Gram-Schmidt），不属于本 VP 的指定改动集",
+    "复现: 变体 kernel sha256=0b2a9fda1794fa4c824c2fcb35b41b9db6f0797f61b89e7f2541c632e7356f72，基线 sha256=4e303bf57444e93bbb6c654542a1de05e8e9131b3e31eda9bb315b558ade9c73"
+  ],
+  "artifacts": [
+    "instances/VP-205/evidence/diff.txt",
+    "instances/VP-205/evidence/build.log",
+    "instances/VP-205/evidence/sim_b4.log",
+    "instances/VP-205/evidence/sim_b4_v70.log",
+    "instances/VP-205/evidence/sim_b1_n64.log",
+    "instances/VP-205/evidence/sim_b1_n64_v70.log",
+    "instances/VP-205/evidence/sim_b1_n128.log",
+    "instances/VP-205/evidence/sim_b1_n128_v70.log",
+    "instances/VP-205/evidence/sim_c11.log",
+    "instances/VP-205/evidence/sim_c11_v70.log",
+    "instances/VP-205/evidence/timing.txt",
+    "instances/VP-205/evidence/theory_h2_identity.py",
+    "instances/VP-205/evidence/theory_h2_identity.out",
+    "instances/VP-205/evidence/run_build.sh",
+    "instances/VP-205/evidence/run_one.sh",
+    "instances/VP-205/evidence/run_matrix.sh",
+    "instances/VP-205/evidence/timing_summary.sh"
+  ],
+  "cost_tokens_est": 60000,
+  "notes": "J1/J2 满足，J3/J4/J5 全不满足 ⇒ FAIL。关键判读：任务书指定的「同一 v_hat 再做一遍投影」在数学上是恒等变换（Householder 对合 H^2=I，第二遍 w2=-w1），所以它既不能验证也不能反驳「正交性损失」假设；实测 256/256、512/512、2400/2400 全错，与恒等预测一致。时间倍数只有 1.26~1.69x（未到预期 1.8x，因第二轮只加倍投影段）。c11 代理 202s > 150s，按 J5 标 RISK、建议不提交。"
+}

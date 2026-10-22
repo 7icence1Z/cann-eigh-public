@@ -1,0 +1,32 @@
+{
+  "vp": "VP-804",
+  "verdict": "PASS",
+  "evidence": [
+    "变体：/home/wzh/go/cannjudge/lstsq/work/W35-VP-804-ulpm2/code（基线 W32-V712-nonzero-clear 副本）；任务书 snippet 逐字插在 op_kernel/linalg_lstsq.cpp 第 406 行之后（反缩放 for-c 结束 → [W29-V708] 注释/DataCopyPad 之前）；diff -u → 1 hunk @@ -404,6 +404,21 @@，+15 行 / -0 行（evidence/variant.diff）",
+    "bash ~/go/verimode3/tools/build_variant.sh .../W35-VP-804-ulpm2/code VP-804 --m=64 --n=16 --k=1 --batch=1 → [cfg] m=64 n=16 k=1 batch=1；[summary] PASS bad_sol=0 bad_res=0 sol_worst_rel=6.147e-07；rc=0（evidence/run-64x16x1.log）",
+    "bash ~/go/verimode3/tools/build_variant.sh .../W35-VP-804-ulpm2/code VP-804 --m=64 --n=64 --k=8 --batch=1 → [cfg] m=64 n=64 k=8 batch=1；[summary] PASS bad_sol=0 bad_res=0 sol_worst_rel=2.978e-04 margin=0.207；rc=0（evidence/run-64x64x8.log）",
+    "bits 实测（debug 副本 /tmp/vm3-VP-804-dbg/code，仅此处加 [VP804dbg] PRINTF；干净变体 grep VP804dbg = 0）：64x16x1 index=15 orig=1105522260=0x41E4EE54 → new=1105522258=0x41E4EE52，bits 差=2；decimal 28.616371154785156 → 28.61636734008789，差 -3.814697265625e-06；e=4 ⇒ 1ULP=2^(4-23)=1.9073486328125e-06，差/1ULP=-2.0（evidence/ulp-run.log, ulp-report.txt）",
+    "bits 实测：64x64x8 index=511 orig=1115352155=0x427AEC5B → new=1115352153=0x427AEC59，bits 差=2；decimal 62.73081588745117 → 62.73080825805664，差 -7.62939453125e-06；e=5 ⇒ 1ULP=2^(5-23)=3.814697265625e-06，差/1ULP=-2.0（-2 ULP 向 -inf，符号一致）",
+    "1ULP 理论值换算脚本：python3 struct.unpack('<f', struct.pack('<I', bits)) + e=floor(log2|v|)、1ULP=2.0**(e-23)；两 shape 均得 (fn-fo)/ulp == -2.0 精确、bits 差 == 2",
+    "c0 对照（唯一已对齐 case）：pr(c0)=1.0 —— 取自 W35 任务书/KB 基线；本地 CPU sim harness 无 c0/case 数据集（按 --m/--n/--k/--seed 随机生成），无法本地重算 pr(c0)，故「c0 掉 + 9 崩组恢复」属真机 gate 判据，本实例未直接测量（提交由 submit/worker.py 串行完成）",
+    "合规 0 违规：未调用任何平台提交脚本/接口；只写 instances/VP-804 与 /tmp/vm3-VP-804-*；基线 W32-V712-nonzero-clear 未改（op_host/linalg_lstsq.cpp 与基线逐字相同）",
+    "已知判据张力（非假设证据）：判据写「diff ≤8 行」，但任务书 snippet 自身为 15 行（含 1 空行）；按任务书「照这个跑（逐字插入）」执行、未压缩改写，实际 +15 行，已在 evidence/ulp-report.txt 末段显式记录"
+  ],
+  "artifacts": [
+    "instances/VP-804/evidence/variant.diff",
+    "instances/VP-804/evidence/run-64x16x1.log",
+    "instances/VP-804/evidence/run-64x64x8.log",
+    "instances/VP-804/evidence/ulp-run.log",
+    "instances/VP-804/evidence/ulp-report.txt",
+    "instances/VP-804/notes.md"
+  ],
+  "cost_tokens_est": 22000,
+  "notes": "本地可判定部分全部闭合：nk-1 位模式 -2 ULP 精确生效（两 shape bits 差=2、差/1ULP=-2.0），两 shape 均 rc=0 且 PASS。关键坑：本地 harness 阈值吸收 ±几 ULP，干净跑 PASS 无法证明探针生效，bits 必须由 debug 副本 PRINTF 取得。真机方向判定（9 崩组恢复 + c0 由 1.0 掉落）需提交 W35-VP-804-ulpm2，由 submit/worker.py 串行执行。diff 行数 15 > 判据 8 行系任务书 snippet 自带行数，非改写。",
+  "submit_variant": "W35-VP-804-ulpm2",
+  "exploration": {
+    "node_id": "lstsq:vp-804-nk1-minus2ulp",
+    "parent": "lstsq:ubsol-touch-hypothesis",
+    "status": "uncertain",
+    "summary": "nk-1 位模式 -2ULP 探针已落地并本地验证生效：64x16x1(i=15) bits 0x41E4EE54→0x41E4EE52、64x64x8(i=511) 0x427AEC5B→0x427AEC59，bits 差均=2、差/1ULP=-2.0 精确；两 shape rc=0 bad_sol=0 bad_res=0(sol_worst_rel 6.147e-07/2.978e-04)。陷阱：本地阈值吸收几 ULP，干净跑 PASS 不证明生效，须 debug PRINTF 读 bits。c0 pr=1.0 为对照；真机 9 崩组恢复与 c0 掉未测(待提交)。"
+  }
+}

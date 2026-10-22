@@ -1,0 +1,28 @@
+{
+  "vp": "W10-C5",
+  "verdict": "PASS",
+  "evidence": [
+    "diff -u submit/code/op_kernel/linalg_lstsq.cpp work/W10-C5-no-resid/code/op_kernel/linalg_lstsq.cpp => 仅 1 处 hunk @@ -290,7 +290,8 @@：`if (mA > mN)` -> `if (false) { // C5: 屏蔽 residuals 写回...` + `const uint32_t mAUnused = mA; (void)mAUnused;`，无其它改动",
+    "python3 tools/compliance_check.py work/W10-C5-no-resid/code => rc=0；规则1/2/3 违规均为 0（op_host + 2 个 kernel 头 + 主 kernel 全 ✓）",
+    "bash /tmp/vm3-lane/build_and_check.sh work/W10-C5-no-resid w10c5 => w10c5-b4.log 与 w10c5-b3.log 各含 1 行 `[3/3] 运行（cwd=/tmp/vm3-lane/w10c5/build-bN）`；两日志 `error:` 计数=0、`undefined reference` 计数=0",
+    "本地对拍记录（C5）：w10c5-b4 `sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0`；w10c5-b3 `sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0`（脚本 rc=1 来自 res 对拍 FAIL，非编译失败）",
+    "本地对拍记录（baseline=submit）：w10c5base-b4 `sol_worst_rel=2.119e-06 bad_sol=0 res_worst_rel=2.408e-07 bad_res=0 PASS`；b3 `sol_worst_rel=2.086e-05 bad_sol=0 bad_res=0 PASS`",
+    "假设判定：屏蔽 residuals 后 solution 与 baseline 逐位相同（2.119e-06 / 2.086e-05 完全一致），且 residuals 全错（b4 bad_res=16、b3 bad_res=12，got=0）证明屏蔽生效 => residuals 不污染 solution，假设 FALSIFIED（本地 CPU 仿真范围）",
+    "grep -c SyncAll work/W10-C5-no-resid/code/op_kernel/linalg_lstsq.cpp => 0（退出码 1 仅为无匹配）",
+    "ls /home/wzh/go/verimode3/STOP => No such file or directory（判据检查点无 STOP）"
+  ],
+  "artifacts": [
+    "instances/W10-C5/result.json",
+    "instances/W10-C5/notes.md",
+    "instances/W10-C5/evidence/diff.txt",
+    "instances/W10-C5/evidence/compliance.log",
+    "instances/W10-C5/evidence/build_summary.log",
+    "instances/W10-C5/evidence/w10c5-b4.log",
+    "instances/W10-C5/evidence/w10c5-b3.log",
+    "instances/W10-C5/evidence/baseline_summary.log",
+    "instances/W10-C5/evidence/w10c5base-b4.log",
+    "instances/W10-C5/evidence/w10c5base-b3.log"
+  ],
+  "cost_tokens_est": 18000,
+  "notes": "5 条判据全部满足 => PASS。验证点结论：本地 CPU 仿真下屏蔽 residuals 写回对 solution 无任何影响（与 baseline 同值），residuals 越界污染 solution 的假设被证伪；真机 GM 越界副作用不在 sim 覆盖范围，需另行真机验证。实际 variant 路径为 work/W10-C5-no-resid（任务书入口写的 work/C5-no-resid 不存在）。未调用任何平台提交接口。"
+}

@@ -1,0 +1,284 @@
+===== 2026-10-20T08:09:33+08:00 dispatch VP-501 =====
+[deepseek · planning]
+[2m  ▎ thinking[0m
+  · 6457 tok · in 6150 (0 cached / 6150 new) · out 307 (169 reasoning) · ¥0.0203
+  -> ls {"path": "/home/wzh/go/verimode3"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-501"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances"}
+[2m  ▎ thinking[0m
+  · 7315 tok · in 7073 (6400 cached / 673 new) · out 242 (33 reasoning) · ¥0.0036
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-501/task-brief.md"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-501/goal-card.md"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-501/evidence"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-501/logs"}
+[2m  ▎ thinking[0m
+  · 10032 tok · in 9554 (7296 cached / 2258 new) · out 478 (264 reasoning) · ¥0.0098
+  -> ls {"path": "/home/wzh/go/verimode3/tools"}
+  -> ls {"path": "/home/wzh/go/verimode3/gate"}
+  -> ls {"path": "/home/wzh/go/verimode3/submit"}
+  -> ls {"path": "/home/wzh/go/verimode3/registry"}
+  -> ls {"path": "/home/wzh/go/verimode3/reports"}
+[2m  ▎ thinking[0m
+  · 11376 tok · in 11013 (9984 cached / 1029 new) · out 363 (175 reasoning) · ¥0.0055
+  -> ls {"path": "/home/wzh/go/verimode3/tools/vp"}
+  -> grep {"pattern": "tsum_add|tsum|sgeqrf|gelss|gelsy|golden", "path": "/home/wzh/go/verimode3", "timeout_seconds": 60}
+  -> ls {"path": "/home/wzh/go/verimode3/state"}
+  · tool output truncated: 526 of 33294 bytes elided
+[2m  ▎ thinking[0m
+  · 25158 tok · in 24540 (11264 cached / 13276 new) · out 618 (443 reasoning) · ¥0.0438
+  -> grep {"path": "/home/wzh/go/verimode3", "pattern": "3042|2399|total-1|VP-501|g01-golden|nk-1", "timeout_seconds": 60}
+  -> grep {"path": "/home/wzh/go/verimode3/registry/verification-points.yaml", "pattern": "VP-501"}
+  · tool output truncated: 30628 of 63398 bytes elided
+[2m  ▎ thinking[0m
+  · 39266 tok · in 38808 (25088 cached / 13720 new) · out 458 (342 reasoning) · ¥0.0445
+  -> read_file {"path": "/home/wzh/go/verimode3/reports/W20-RESULTS-20261019.md"}
+  -> read_file {"path": "/home/wzh/go/verimode3/reports/W21-RESULTS-20261019.md"}
+  · Tool round limit reached; asking the assistant to summarize progress.
+[2m  ▎ thinking[0m
+# VP-501 执行计划（g01-golden-family · 零额度本地 numpy 验证）
+
+## 目标 / 非目标
+- **目标**：用纯本地 numpy 实验判断平台 golden 更接近哪一族：G1=f64 SVD（`gelss`）、G2=f64 QR（`gelsy`）、还是 G3=numpy f32 顺序 QR（朴素），并给出可证伪预测（H-A 转 SVD/Jacobi vs H-B 转朴素 LAPACK 顺序）。
+- **非目标**：不提交、不调模型通道/`gate/lease.py`、不编译/不改 CANN 真机 kernel、不改 `work/` 与 `submit/`、不处理其它 VP。
+
+## 已调研到的关键背景（executor 可直接依赖，但仍需核对源码）
+1. **签名来源**（`reports/W20-RESULTS-20261019.md`）：平台 12 case 的 pr 分母（= `n*k*batch`）只有 6 个值：`64 / 512 / 3072 / 45 / 300 / 2400`。置 nk-1=0 后「除 nk-1 外全对」= 8 个 case 落 `total-1`；c2（3072）列均衡后 `3042/3072`；c11（2400）`2399/2400`。逐 case：c0/c6=64、c1/c7=512、c2=3072、c3/c9=45、c4/c10=300、c5=2400、c8=3072、c11=2400。
+2. **我们 kernel 源码**：`/home/wzh/go/cannjudge/lstsq/work/v13-mixguard/code/op_kernel/linalg_lstsq.cpp`（f32 Householder QR，`tsum_add`=TwoSum/Knuth 补偿，`alpha=(a0>=0?-nrm:nrm)`、`beta=2/vtv` 不单位化 v，回代 `xj=X_j/R_jj`，residuals 逐列累加）。副本可参考 `instances/L-01/evidence/20-kernel-fixed.cpp`。
+3. **W21 已给线索**（不可直接抄结论，只能作为预期校验）：golden 更接近「纯 f32 顺序」，加精度反而偏离——预期结果偏向 H-B，但 VP-501 必须用本地数据独立证明。
+4. **shape 反推依据**：`total = n*k*batch`，约束 `m<=1024, n<=512, k<=64, batch<=32, m>=n`。c2 已有本地复现 `512×256×4×3`（W21）。
+
+## 有序步骤（executor 执行）
+
+1. **建工作区 + 读源码**：`mkdir -p /tmp/w23/vp501`；`read_file` 读 `linalg_lstsq.cpp`（及 `L-01/evidence/20-kernel-fixed.cpp`）确认 QR 循环/`tsum_add`/回代/residuals 的确切顺序与公式。把「我们的算法」写成纯 Python/numpy 伪码注释。
+2. **写 `matrices.py`（J1 数据生成）**：用 numpy float64 + SVD 构造 cond≤1e3 数据（`np.random.default_rng(seed)`，seed∈{1,20261017,42,7}），6 组 shape × 3 组 seed = 18 组。默认 shape 假设（**标注为假设**，若与背景冲突可调整并在 evidence 里注明）：
+   - 64 → m=32,n=16,k=4,batch=1
+   - 512 → m=64,n=32,k=8,batch=2
+   - 3072 → m=512,n=256,k=4,batch=3（W21 复现，优先信）
+   - 45 → m=30,n=15,k=3,batch=1
+   - 300 → m=100,n=50,k=3,batch=2
+   - 2400 → m=300,n=200,k=4,batch=3
+   每组生成 `A(m×n)`、`B(m×k)`，校验 `cond(A)<=1e3`（超则重采样），保存 `matrices.npz` + 每组的 cond 值写日志。
+3. **写 `candidates.py`（J2 三个候选 golden）**：
+   - G1：`np.linalg.lstsq(A,B,rcond=None)`（f64 gelss）→ `astype(np.float32)`
+   - G2：f64 QR/gelsy 路径（`np.linalg.lstsq(A,B,rcond=None)` 显式或 `np.linalg.qr` + `solve`），关键是与 G1 算法区分（SVD vs QR）→ f32
+   - G3：自己用 `np.float32` 实现朴素 Householder QR（**无补偿** sdot/saxpy 顺序累加）→ f32
+   每个候选都产出 `(18, n, k)` 的解张量，存 `candidates.npz`。
+4. **写 `ours.py`（J3「我们」）**：在 numpy 里用 `np.float32` 复刻 kernel 算法（Householder + `tsum_add` 补偿 + 同 alpha/beta/回代/residuals 顺序）作为参照解，存 `ours.npz`。
+5. **写 `match_table.py`（J3/J4 统计）**：对每组 shape/seed，计算「我们」vs 每个候选的逐元素匹配（容差 `|x-y| <= 1e-4 + 1e-4*|y|`，参照取候选 golden），匹配数/`total` 记入 `match_table.json`；同时单独记录 nk-1 元素的差异值与匹配情况。按 total 聚合 18 组。
+6. **写 `report.md` + 判定（J4/J5）**：对照签名（8 组 total-1；c2 组 ≈3042；c11 组 ≈2399）判断哪个候选匹配模式最接近；给出匹配数表 + 置信度；结论 H-A 或 H-B + 可证伪预测（例如「若 golden 为 H-B，则去掉 tsum_add 后 nk-1 相对误差应显著下降」）。
+7. **落产物**（每完成一条判据先落一次 result.json，防上下文/超时丢失）：
+   - 复制 `matrices.py / match_table.json / report.md / candidates.py / ours.py` 到 `instances/VP-501/evidence/`（连同 cond 日志、stdout 片段）
+   - 写 `instances/VP-501/notes.md`（3~10 行：测法/坑/复现命令）
+   - 写 `instances/VP-501/result.json`（严格按 schema：`vp/verdict/evidence/artifacts/cost_tokens_est/notes`）
+8. **每步后检查** `/home/wzh/go/verimode3/STOP`：存在则立即把已覆盖判据写 INCONCLUSIVE、落 result.json 并结束。
+
+## 风险 / 阻塞点
+- **最大风险 = 「我们」复刻失真**：kernel 的精确累加顺序/补偿若复刻错，会直接误导 J4。必须逐行对照 `linalg_lstsq.cpp`，并保留对照注释。
+- **3042/2399 是平台真机数据分布下的数字**，本地 numpy 未必能精确复现（判据用「≈」留了余地）。若只能定性复现（c2 组匹配数显著 < total、c11 组 ≈ total-1），如实写 INCONCLUSIVE 或按定性判 PASS，**不得硬凑精确数字**。
+- **G3 的「朴素顺序」有实现自由度**（累加顺序影响结果），需在 evidence 里写清实现方式并标注。
+- shape 反推不唯一，是假设，不是结论；若实验对 shape 不敏感可做一次敏感度对照（改 shape 重跑 1 组）。
+
+## 验收标准（硬门槛 + 判据）
+- **硬门槛**：`/home/wzh/go/verimode3/instances/VP-501/result.json` 存在且为合法 JSON（`python -m json.tool` 校验），否则整轮作废。
+- J1–J5 全满足才 PASS；任一不满足 FAIL；证据不足写 INCONCLUSIVE（不许猜）。
+- verdict 判定依赖 J4 的实际匹配表：优先看「非病态方向是否一致 + nk-1 是否分歧」这一模式属于哪个候选，而非纠结 3042/2399 的个位精度。
+
+## 命令级验证
+- `python3 -m json.tool instances/VP-501/result.json`（合法性）
+- `python3 /tmp/w23/vp501/match_table.py` 输出 18 组匹配数 + 按 total 聚合表（evidence 截图保留 stdout）
+- `ls -la instances/VP-501/evidence/` 确认 `matrices.py / match_table.json / report.md` 存在；`test -f instances/VP-501/notes.md`
+- 全程零额度：不运行 `gate/lease.py`、不 import 平台 API、不碰 `submit/`。
+
+## 关键决策（标注为假设，不必等用户）
+- 6 组 shape 采用上述默认反推表（其中 3072 用 W21 已验证的 `512×256×4×3`）；若与其它 W23 实例的 shape 结论冲突，以「n*k*batch=total 且 m>=n」最小化自由度并备注。
+- 「我们」以 `v13-mixguard` 源码为准复刻，不以历史 evidence 副本替代源码。
+
+无必须由用户拍板的阻塞项，executor 可直接按本计划执行。
+  · 53094 tok · in 45261 (39168 cached / 6093 new) · out 7833 (5570 reasoning) · ¥0.0663
+
+[deepseek · executing]
+[2m  ▎ thinking[0m
+  · 46247 tok · in 45988 (128 cached / 45860 new) · out 259 (30 reasoning) · ¥0.0464
+  -> bash {"command": "echo \"--- STOP check ---\"; ls -la /home/wzh/go/verimode3/STOP 2>&1 | head -3; echo \"--- instance dir ---...
+  ⊘ bash exit 1 · execution · may be partial · command exited: exit status 1
+[2m  ▎ thinking[0m
+  · 46862 tok · in 46642 (46208 cached / 434 new) · out 220 (30 reasoning) · ¥0.0018
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501; echo \"--- goal-card ---\"; cat goal-card.md; echo \"--- task-b...
+  ⊘ bash exit 1 · execution · may be partial · command exited: exit status 1
+[2m  ▎ thinking[0m
+  · 48718 tok · in 48537 (46848 cached / 1689 new) · out 181 (11 reasoning) · ¥0.0030
+  -> bash {"command": "for v in /home/wzh/auto_course/venv /home/wzh/go/qwen-pool/venv /home/wzh/go/sm-recon/venv /home/wzh/reason...
+[2m  ▎ thinking[0m
+  · 49123 tok · in 48851 (48640 cached / 211 new) · out 272 (50 reasoning) · ¥0.0017
+  -> bash {"command": "P=/home/wzh/go/qwen-pool/venv/bin/python; $P -c \"\nimport numpy as np, scipy\nprint('numpy', np.__version_...
+[2m  ▎ thinking[0m
+  · 49571 tok · in 49184 (49024 cached / 160 new) · out 387 (269 reasoning) · ¥0.0019
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work/v13-mixguard/code/op_kernel; wc -l linalg_lstsq.cpp; grep -n \"tsum_ad...
+[2m  ▎ thinking[0m
+  · 51527 tok · in 51430 (49536 cached / 1894 new) · out 97 (14 reasoning) · ¥0.0031
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work/v13-mixguard/code/op_kernel; sed -n '14,28p;174,285p' linalg_lstsq.cpp...
+[2m  ▎ thinking[0m
+  · 58397 tok · in 53552 (51456 cached / 2096 new) · out 4845 (4484 reasoning) · ¥0.0128
+  -> todo_write {"todos": [{"content": "核对环境（numpy venv/scipy LAPACK）与 kernel 源码算法要点", "status": "in_progress", "activeForm": "核对环境与 ker...
+  · 58539 tok · in 58428 (58240 cached / 188 new) · out 111 · ¥0.0016
+  -> bash {"command": "mkdir -p /tmp/vm3-VP-501-work /home/wzh/go/verimode3/instances/VP-501/evidence\ncd /home/wzh/go/cannjudge/l...
+[2m  ▎ thinking[0m
+  · 63655 tok · in 59493 (58496 cached / 997 new) · out 4162 (3724 reasoning) · ¥0.0105
+  -> bash {"command": "set -e\nW=/tmp/vm3-VP-501-work; E=/home/wzh/go/verimode3/instances/VP-501/evidence\nsrc=/home/wzh/go/cannju...
+[2m  ▎ thinking[0m
+  · 64433 tok · in 63754 (59776 cached / 3978 new) · out 679 (51 reasoning) · ¥0.0065
+  -> complete_step {"step": "核对环境（numpy venv/scipy LAPACK）与 kernel 源码算法要点", "result": "确认可用 numpy 2.5.3 + scipy 1.18.1 的 venv（系统 python 无 n...
+  ⊘ complete_step evidence 1: verification command "python3 -c \"import numpy\" / for v in .../venv; do $v/bin/python -c 'import numpy'; done; scipy driver probe" has no matching successful receipt — cite the command exactly as it ran in the session; commands that ran: ["set -e\nW=/tmp/vm3-VP-501-work; E=/home/wzh/go/verimode3/instances/VP-501/evidenc…" "mkdir -p /tmp/vm3-VP-501-work /home/wzh/go/verimode3/instances/VP-501/evidence\nc…" "cd /home/wzh/go/cannjudge/lstsq/work/v13-mixguard/code/op_kernel; sed -n '14,28p…" "cd /home/wzh/go/cannjudge/lstsq/work/v13-mixguard/code/op_kernel; wc -l linalg_l…" "P=/home/wzh/go/qwen-pool/venv/bin/python; $P -c \"\nimport numpy as np, scipy\nprin…" "for v in /home/wzh/auto_course/venv /home/wzh/go/qwen-pool/venv /home/wzh/go/sm-…"] — pick the matching one and retry complete_step; todo 1 "核对环境（numpy venv/scipy LAPACK）与 kernel 源码算法要点" remains in_progress — repair the evidence and retry this step before moving on
+  · 66106 tok · in 64787 (64384 cached / 403 new) · out 1319 · ¥0.0043
+  -> complete_step {"evidence": [{"command": "for v in /home/wzh/auto_course/venv /home/wzh/go/qwen-pool/venv /home/wzh/go/sm-recon/venv /h...
+  ⊘ complete_step evidence 4: file paths have no matching successful read/write receipt in this turn; todo 1 "核对环境（numpy venv/scipy LAPACK）与 kernel 源码算法要点" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 66344 tok · in 66179 (65920 cached / 259 new) · out 165 (67 reasoning) · ¥0.0019
+  -> bash {"command": "ls -la /home/wzh/go/verimode3/instances/VP-501/evidence/ /tmp/vm3-VP-501-work/; head -20 /home/wzh/go/verim...
+  · 68223 tok · in 66889 (66304 cached / 585 new) · out 1334 · ¥0.0046
+  -> complete_step {"evidence": [{"command": "for v in /home/wzh/auto_course/venv /home/wzh/go/qwen-pool/venv /home/wzh/go/sm-recon/venv /h...
+  -> todo_write {"todos":[{"content":"核对环境（numpy venv/scipy LAPACK）与 kernel 源码算法要点","status":"completed","activeForm":"核对环境与 kernel 源码"}...
+[2m  ▎ thinking[0m
+  · 70272 tok · in 68331 (68096 cached / 235 new) · out 1941 (654 reasoning) · ¥0.0055
+  -> write_file {"path": "/tmp/vm3-VP-501-work/matrices.py", "content": "#!/usr/bin/env python3\n\"\"\"VP-501 J1: 生成 cond<=1e3 的 lstsq 数...
+  ⊘ write_file path "/tmp/vm3-VP-501-work/matrices.py" is outside the writable roots (writes are confined to /home/wzh/go/verimode3/instances/VP-501); write inside the workspace or a configured allow_write root, or widen [sandbox] workspace_root / allow_write in reasonix.toml
+[2m  ▎ thinking[0m
+  · 71819 tok · in 70361 (70144 cached / 217 new) · out 1458 (178 reasoning) · ¥0.0045
+  -> write_file {"content": "#!/usr/bin/env python3\n\"\"\"VP-501 J1: 生成 cond<=1e3 的 lstsq 数据（f64 生成，按平台 total=n*k*batch 反推 6 组 shape）。\...
+  · 143910 tok · in 143720 (143360 cached / 360 new) · out 190 · ¥0.0036
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && time /home/wzh/go/qwen-pool/venv/bin/python matrices.py ...
+[2m  ▎ thinking[0m
+  · 78726 tok · in 72987 (71936 cached / 1051 new) · out 5739 (1918 reasoning) · ¥0.0140
+  -> write_file {"content": "#!/usr/bin/env python3\n\"\"\"VP-501 J2/J3 实现：候选 golden 与「我们」(kernel v13-mixguard 复刻)。\n\n所有输入 A,B 为 float6...
+[2m  ▎ thinking[0m
+  · 79750 tok · in 78769 (78592 cached / 177 new) · out 981 (131 reasoning) · ¥0.0037
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && cat > selftest.py <<'PY'\nimport numpy as np, time\nfrom...
+[2m  ▎ thinking[0m
+  · 90408 tok · in 88823 (79744 cached / 9079 new) · out 1585 (960 reasoning) · ¥0.0138
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && /home/wzh/go/qwen-pool/venv/bin/python - <<'PY'\nimport ...
+[2m  ▎ thinking[0m
+  · 90758 tok · in 90561 (90368 cached / 193 new) · out 197 (59 reasoning) · ¥0.0024
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && sed -i 's/o=ours_lstsq(A,B); r=ours_lstsq_ref(A,B)/o=our...
+[2m  ▎ thinking[0m
+  · 91440 tok · in 91116 (90752 cached / 364 new) · out 324 (124 reasoning) · ¥0.0028
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && /home/wzh/go/qwen-pool/venv/bin/python - <<'PY'\nfrom sc...
+[2m  ▎ thinking[0m
+  · 92229 tok · in 91723 (91392 cached / 331 new) · out 506 (215 reasoning) · ¥0.0032
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && /home/wzh/go/qwen-pool/venv/bin/python - <<'PY'\np='lsts...
+  · 92806 tok · in 92588 (92160 cached / 428 new) · out 218 · ¥0.0027
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && /home/wzh/go/qwen-pool/venv/bin/python - <<'PY'\np='lsts...
+[2m  ▎ thinking[0m
+  · 93607 tok · in 93150 (92800 cached / 350 new) · out 457 (231 reasoning) · ¥0.0031
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && /home/wzh/go/qwen-pool/venv/bin/python - <<'PY'\np='lsts...
+[2m  ▎ thinking[0m
+  · 97446 tok · in 94413 (93568 cached / 845 new) · out 3033 (1415 reasoning) · ¥0.0088
+  -> write_file {"content": "#!/usr/bin/env python3\n\"\"\"VP-501 J3/J4: 计算「我们」(OURS=kernel 复刻) 与各候选 golden 的逐元素匹配数。\n\n容差（判据给定）: |x-y| ...
+[2m  ▎ thinking[0m
+  · 97980 tok · in 97486 (97280 cached / 206 new) · out 494 (82 reasoning) · ¥0.0031
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && /home/wzh/go/qwen-pool/venv/bin/python - <<'PY'\np='matc...
+[2m  ▎ thinking[0m
+  · 102967 tok · in 100319 (97920 cached / 2399 new) · out 2648 (2515 reasoning) · ¥0.0097
+  -> bash {"command": "cd /home/wzh/go/verimode3 && ls reports/ 2>/dev/null | head -20; echo \"--- grep golden ---\"; grep -rn \"g...
+[2m  ▎ thinking[0m
+  · 207152 tok · in 206928 (206208 cached / 720 new) · out 224 (88 reasoning) · ¥0.0053
+  -> bash {"command": "cd /home/wzh/go/verimode3 && sed -n '1,80p' reports/W20-RESULTS-20261019.md"}
+[2m  ▎ thinking[0m
+  · 108759 tok · in 105826 (103552 cached / 2274 new) · out 2933 (1904 reasoning) · ¥0.0102
+  -> write_file {"content": "#!/usr/bin/env python3\n\"\"\"VP-501 J4 分析：不匹配元素的位置分布 + cond 扫描 + 签名匹配度。\n\n输入: match_table.json（主集，cond=1e...
+  · 108883 tok · in 108800 (108544 cached / 256 new) · out 83 · ¥0.0026
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && /home/wzh/go/qwen-pool/venv/bin/python analyze.py 2>&1 |...
+[2m  ▎ thinking[0m
+  · 111364 tok · in 109860 (108672 cached / 1188 new) · out 1504 (1436 reasoning) · ¥0.0064
+  -> bash {"command": "cd /home/wzh/go/verimode3 && sed -n '1,120p' reports/W21-RESULTS-20261019.md"}
+[2m  ▎ thinking[0m
+  · 117991 tok · in 113837 (111360 cached / 2477 new) · out 4154 (3368 reasoning) · ¥0.0130
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && /home/wzh/go/qwen-pool/venv/bin/python - <<'PY'\np='lsts...
+[2m  ▎ thinking[0m
+  · 120100 tok · in 118042 (117888 cached / 154 new) · out 2058 (401 reasoning) · ¥0.0066
+  -> write_file {"content": "#!/usr/bin/env python3\n\"\"\"VP-501 J4 核心实验：golden 族判定（\"加精度是否变差\" + total-1 签名复现）。\n\n对每个候选 golden G，比较两个...
+[2m  ▎ thinking[0m
+  · 120629 tok · in 120143 (119936 cached / 207 new) · out 486 (336 reasoning) · ¥0.0036
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && sed -i 's/row = dict(key=key, sid=sid, total=n \\* k \\*...
+[2m  ▎ thinking[0m
+  · 125482 tok · in 122425 (120576 cached / 1849 new) · out 3057 (2972 reasoning) · ¥0.0104
+  -> bash {"command": "date; test -f /home/wzh/go/verimode3/STOP && echo STOP || echo no-stop; cd /home/wzh/go/verimode3/instances...
+[2m  ▎ thinking[0m
+  · 129292 tok · in 126049 (125184 cached / 865 new) · out 3243 (1838 reasoning) · ¥0.0099
+  -> write_file {"content": "#!/usr/bin/env python3\n\"\"\"VP-501 J4 实验 F：复现平台 c2 的「列均衡前 2306/3072 → 列均衡后 3042/3072」签名。\n\n平台事实（reports/...
+  · 129422 tok · in 129334 (129152 cached / 182 new) · out 88 · ¥0.0029
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && time /home/wzh/go/qwen-pool/venv/bin/python c2_signature...
+[2m  ▎ thinking[0m
+  · 134982 tok · in 129970 (129408 cached / 562 new) · out 5012 (4390 reasoning) · ¥0.0132
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && /home/wzh/go/qwen-pool/venv/bin/python - <<'PY' 2>&1 | t...
+[2m  ▎ thinking[0m
+  · 141201 tok · in 135534 (132352 cached / 3182 new) · out 5667 (2297 reasoning) · ¥0.0172
+  -> write_file {"content": "# VP-501 · g01-golden-family · golden 算法族判定（SVD vs f32-QR 顺序）\n\n**verdict: INCONCLUSIVE**（J1–J3 完成、证据充分；J4...
+[2m  ▎ thinking[0m
+  · 141541 tok · in 141242 (141056 cached / 186 new) · out 299 (133 reasoning) · ¥0.0036
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && E=../evidence && cp matrices.py lstsq_impl.py match_tabl...
+[2m  ▎ thinking[0m
+  · 144608 tok · in 142207 (141440 cached / 767 new) · out 2401 (631 reasoning) · ¥0.0084
+  -> write_file {"content": "{\n  \"vp\": \"VP-501\",\n  \"verdict\": \"INCONCLUSIVE\",\n  \"evidence\": [\n    \"J1: cd instances/VP-50...
+  · 289596 tok · in 289294 (289024 cached / 270 new) · out 302 · ¥0.0067
+  -> bash {"command": "cd /home/wzh/go/verimode3 && python3 -m json.tool instances/VP-501/result.json > /dev/null && echo \"JSON O...
+  ⊘ bash preflight · not executed · blocked: non-terminal inline interpreter command
+  · 144985 tok · in 144912 (144768 cached / 144 new) · out 73 · ¥0.0032
+  -> bash {"command": "cd /home/wzh/go/verimode3 && python3 -m json.tool instances/VP-501/result.json > /dev/null && echo \"JSON O...
+  · 145188 tok · in 145000 (144768 cached / 232 new) · out 188 · ¥0.0035
+  -> bash {"command": "cd /home/wzh/go/verimode3 && cat > /tmp/vp501_check.py <<'PY'\nimport json, os\nd=json.load(open('instances...
+[2m  ▎ thinking[0m
+  · 146136 tok · in 145224 (145024 cached / 200 new) · out 912 (60 reasoning) · ¥0.0049
+  -> write_file {"content": "# VP-501 notes · g01-golden-family\n\n- **怎么测**：`instances/VP-501/work/` 下用 numpy/scipy 造 6 组 shape（由 total...
+[2m  ▎ thinking[0m
+  · 147285 tok · in 146175 (145664 cached / 511 new) · out 1110 (615 reasoning) · ¥0.0056
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && time /home/wzh/go/qwen-pool/venv/bin/pytho...
+  ⊘ complete_step invalid args: invalid character '\t' in string literal
+  · 147693 tok · in 147272 (146560 cached / 712 new) · out 421 · ¥0.0045
+  -> complete_step {"step": "J1：matrices.py 生成 6 shape × 3 seed 的 cond≤1e3 数据并校验 cond", "step_index": 2, "result": "生成 25 组数据（18 主集：seed 1/...
+  -> todo_write {"todos":[{"content":"核对环境（numpy venv/scipy LAPACK）与 kernel 源码算法要点","status":"completed","activeForm":"核对环境与 kernel 源码"}...
+  · 148570 tok · in 147787 (147584 cached / 203 new) · out 783 · ¥0.0047
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && /home/wzh/go/qwen-pool/venv/bin/python - <...
+  -> todo_write {"todos":[{"content":"核对环境（numpy venv/scipy LAPACK）与 kernel 源码算法要点","status":"completed","activeForm":"核对环境与 kernel 源码"}...
+  · 149585 tok · in 148669 (148480 cached / 189 new) · out 916 · ¥0.0050
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && sed -i 's/o=ours_lstsq(A,B); r=ours_lstsq_...
+  -> todo_write {"todos":[{"content":"核对环境（numpy venv/scipy LAPACK）与 kernel 源码算法要点","status":"completed","activeForm":"核对环境与 kernel 源码"}...
+  · 150550 tok · in 149678 (149504 cached / 174 new) · out 872 · ¥0.0049
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-501/work && /home/wzh/go/qwen-pool/venv/bin/python ana...
+  -> todo_write {"todos":[{"content":"核对环境（numpy venv/scipy LAPACK）与 kernel 源码算法要点","status":"completed","activeForm":"核对环境与 kernel 源码"}...
+  · 151107 tok · in 150648 (150400 cached / 248 new) · out 459 · ¥0.0042
+  -> complete_step {"evidence": [{"kind": "diff", "paths": ["/home/wzh/go/verimode3/instances/VP-501/evidence/report.md"], "summary": "repo...
+  -> todo_write {"todos":[{"content":"核对环境（numpy venv/scipy LAPACK）与 kernel 源码算法要点","status":"completed","activeForm":"核对环境与 kernel 源码"}...
+  · 151753 tok · in 151192 (151040 cached / 152 new) · out 561 · ¥0.0043
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3 && python3 -m json.tool instances/VP-501/result.json > /dev/null &&...
+  -> todo_write {"todos":[{"content":"核对环境（numpy venv/scipy LAPACK）与 kernel 源码算法要点","status":"completed","activeForm":"核对环境与 kernel 源码"}...
+[2m  ▎ thinking[0m
+  · 152443 tok · in 151833 (151680 cached / 153 new) · out 610 (443 reasoning) · ¥0.0044
+  -> bash {"command": "cd /home/wzh/go/verimode3 && rm -rf instances/VP-501/work/__pycache__ /tmp/vp501_check.py && echo \"--- ins...
+[2m  ▎ thinking[0m
+  · 154232 tok · in 154066 (152320 cached / 1746 new) · out 166 (84 reasoning) · ¥0.0051
+  -> bash {"command": "cd /home/wzh/go/verimode3 && git status --porcelain 2>/dev/null | head -20; echo \"---\"; git status --porc...
+[2m  ▎ thinking[0m
+  · 154626 tok · in 154393 (154112 cached / 281 new) · out 233 (136 reasoning) · ¥0.0038
+  -> bash {"command": "cd /home/wzh/go/verimode3 && git status --porcelain | grep -E \"VP-501|^ M (work|submit)\" ; echo \"--- exi...
+VP-501 执行完毕，硬门槛已满足（`instances/VP-501/result.json` 存在且为合法 JSON，`python3 -m json.tool` 通过，14 个 artifacts 全部存在）。
+
+## 判定：INCONCLUSIVE
+
+J1–J3 全部完成且可复现；J4 的签名复现在本地有三处硬失败，按判据写 INCONCLUSIVE（不猜）：
+
+**J1 数据**：按 `total=n*k*batch` 反推 6 组 shape（3072 用 W21 已验证的 `512×256×4×3`），seed 1/20261017/42 各 3 组 = 18 组，另加 seed=7 与 shape 敏感性对照共 25 组，全部 `cond(A)≤1e3`（实测 169–989）。
+
+**J2 候选**：G1=gelss、G2=gelsy（f64→f32）、G3=numpy f32 朴素 QR，另加 G3L（LAPACK `sgeqrf/sormqr/strtrs`）、G1f/G2f（f32 输入）。**硬事实：G1≡G1d≡G2 在 f32 输出上逐位相同**（f64 层面差 1.66e-16）——「SVD vs f64-QR」在 f32+1e-4 框架下本就不可区分，H-A/H-B 实际是「f64 族 vs f32 无补偿族」之争。
+
+**J3 复刻与匹配**：`ours_lstsq`（kernel `v13-mixguard` 逐行复刻：非单位化 v、`beta=2/vtv`、`tsum_add`、逐列右到左回代）与逐元素参考**逐位一致**；tsum 补偿实现 200/200 逐位一致。25 组 28644 元素总失配：G1 3555、G3 4260、G3L 5803。
+
+**J4 三处失败（这是 INCONCLUSIVE 的直接原因）**：
+1. nk-1 在本地**无特殊性**（失配占比 0.2–0.5% ≈ 均匀期望；失配按行号近似均匀）→ 平台「恰好 nk-1」更符合 W20 的末元素门禁机制，不是 golden 族分歧，原假设前提被削弱；
+2. c2 的「无均衡 2306 → 列均衡 3042」签名**在 CPU f32 复刻上完全不出现**（本地列均衡无改善甚至略差）→ 真机误差模式 ≠ CPU，不能用 CPU 匹配数反推族；
+3. 失配率仅在额外放大假设下对齐：cond=1e3 时 G3L 24.2% ≈ 平台 c2 24.9%，G1 仅 14.2%（需 1.7× 放大）。
+
+**J5**：无法二选一。倾向 H-B（低-中置信度，依据 24.2% vs 24.9% 量级吻合 + G1≡G2 + W21 真机加精度变差），并给出三条可证伪预测——最有价值的是 P3：**拿到平台 c2/c8 的原始 A/B（或种子）后，用同套 `match_table.py` 可零额度直接定论**，这是当前唯一缺口。
+
+产物：`result.json`、`notes.md`、`evidence/` 24 个文件（report.md、match_table.json、全部脚本与 stdout）、`work/` 保留可重生成的 `matrices.npz`。全程零额度，未调用 `gate/lease.py`、未碰 `work/`、`submit/` 或其它实例目录。
+  · 155570 tok · in 154713 (154496 cached / 217 new) · out 857 · ¥0.0050
+===== 2026-10-20T08:19:54+08:00 exit rc=0 =====

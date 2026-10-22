@@ -1,0 +1,29 @@
+===== 2026-10-18T13:36:49+08:00 dispatch C-06 =====
+C-06 完成，**verdict = PASS**。
+
+## 结论
+
+7 个 `TBuf` 合并为 1 个 `tAll` + `operator[]` 手工切片的写法**一次编译通过**（无需“只合并三段”的降级版），本地两档全 PASS，四条判据全满足。
+
+## 改动（唯一文件 `op_kernel/linalg_lstsq.cpp`，+29/−15，单 hunk `@@ -56,30 +56,44 @@`）
+
+- 删除 `tRow/tT/tCol/tC/tV/tX/tSol` 与 7 次 `InitBuffer` → `TBuf<VECCALC> tAll` + `InitBuffer(tAll, totalBytes)`（第 64/80 行）
+- `ubAll = tAll.Get<float>()`，`ubAll[offRow/offT/offCol/offC/offV/offX/offSol]` 切 7 视图（第 81–97 行）
+- 每段字节数 = `元素×4 + 32B`（逐段等价于原分配）⇒ 段长天然 32B 对齐 ⇒ **7 个起始 float 偏移全是 8 的倍数**；`totalBytes` 恰等于原 7 段之和（b4: `288+288+4*96+160=1120B`；b3: `544+544+4*160+288=2016B`）
+- 算法零改动：`tsum_add`/`alpha`/`beta`/回代方向/residuals 公式未触及（diff 只覆盖分配段）
+- `grep -c PRINTF` = **7**（P0/P1/P2/P3/P4/P5/P9 全留）
+
+## 证据
+
+| 判据 | 结果 |
+|---|---|
+| 1) 合并 + 对齐切片 | TBuf=1、InitBuffer=1、偏移均 8 的倍数 ✅ |
+| 1b) PRINTF ≥ 7 | 7 ✅（运行期 b4 日志 28 行 = 4×7，b3 = 21 行 = 3×7） |
+| 2) 合规 | RC=0，`✓ 提交红线（规则1+规则2）0 违规` |
+| 3) 两档 | `[c06/b4] ... => PASS`（sol_rel 2.119e-06）；`[c06/b3] ... => PASS`（2.086e-05） |
+| 4) CHANGELOG | 已写（摘要/两档/真机预期/falsifies/复现） |
+
+产物：`instances/C-06/result.json`（9 条 evidence、8 个 artifacts）、`evidence/`（compliance.log、build_and_check.log、c06-b4/b3.log、diff.patch、CHANGELOG.md、改动后源码）、`notes.md`。未提交平台。
+
+**边界**：本 PASS 只覆盖“判据满足 + 本地两档 PASS”；真机 `batch>=2` 是否仍报 507035 需 `submit/worker.py` 串行提交后观测——若仍 507035 或在 `b>=1` 的 `P2 TA ok` 处崩溃，则 falsifies 该假设。
+===== 2026-10-18T13:38:25+08:00 exit rc=0 =====

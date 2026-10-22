@@ -1,0 +1,24 @@
+diff -ru submit/code/op_kernel/linalg_lstsq.cpp work/W13-V43-unroll4/code/op_kernel/linalg_lstsq.cpp
+--- submit/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:47:09.057539512 +0800
++++ work/W13-V43-unroll4/code/op_kernel/linalg_lstsq.cpp	2026-10-18 21:41:25.668960600 +0800
+@@ -87,13 +87,14 @@
+         // MIX 防护：tiling 的 usedCores 是唯一权威逻辑块数。MIX 下 GetBlockNum() 可能返回
+         // AIC 逻辑块数，而物理 AIV 是其两倍，用它做步长会让同一 batch 被多块重复处理。
+         const uint32_t blk = (uint32_t)AscendC::GetBlockIdx();
+-        if (blk >= mUsed) {
+-            return;
+-        }
+-        for (uint32_t b = blk; b < mBatch; b += mUsed) {
+-            AscendC::PRINTF("P1 solve b=%d\n", (int32_t)b);
++        if (blk != 0u) { return; }
++        // W13-V43：把 batch 循环完全展开（每处 b 是字面常量 ⇒ 偏移是编译期常量）
++        if (mBatch > 0u) { SolveOne(0u, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); }
++        if (mBatch > 1u) { SolveOne(1u, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); }
++        if (mBatch > 2u) { SolveOne(2u, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); }
++        if (mBatch > 3u) { SolveOne(3u, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); }
++        for (uint32_t b = 4u; b < mBatch; ++b) {
+             SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
+-            AscendC::PRINTF("P9 done b=%d\n", (int32_t)b);
+         }
+     }
+ 

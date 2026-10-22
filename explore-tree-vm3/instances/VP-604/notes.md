@@ -1,0 +1,10 @@
+# VP-604 · B1 回代双字（ubX hi/lo + TwoProduct）
+
+1. **怎么测**：基线 `work/W32-V712-nonzero-clear/code` 拷到 `/tmp/vm3-VP-604-base`；变体 `/tmp/vm3-VP-604-variant` 只改回代段（Process 加 `tXlo/ubXlo` 两个缓冲、回代 `ubX[i] -= R[i][jj]*xj` 改走 `tsum_mul`、列末 `hi+lo` 写回）。用 `local/cpu_sim/build_and_run_lstsq.sh` + `LSTSQ_KERNEL_SRC`/`LSTSQ_CPU_SIM_OUT` 隔离跑，不碰 `submit/code`。
+2. **口径坑（最关键）**：档案 V712 `margin=0.201` 是 `--cond=1000` 的结果；harness 默认 `cond=100` 给 **0.042**。不比 cond 就会误判"基线漂移"。四档 cond 全扫（100/1e3/1e4/1e5）见 `evidence/B1-base-cond-sweep.log`。
+3. **复现命令**：`LSTSQ_KERNEL_SRC=/tmp/vm3-VP-604-variant/op_kernel/linalg_lstsq.cpp LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-604-variant-n64k8 bash build_and_run_lstsq.sh --m=64 --n=64 --k=8 --batch=1 --cores=1 --seed=7 --cond=1000`（n=16 k=1 只换 shape；单跑 sim 约 11–13 s，换参数可直接用 `<out>/app_cpu` 复跑省编译）。
+4. **结果**：两 shape PASS（0.005 / 0.201，bad_sol=bad_res=0），但判据2 失败：margin **0.201→0.201**（worst_rel 1.024e-4→1.026e-4），四档 cond 逐档与基线一致 ⇒ `verdict=FAIL`。
+5. **上界对照（决定性）**：把回代整段换成 double 全精度（CPU sim 专用诊断，AIV 无 double，不进提交）→ margin 仍 **0.201**。故不是实现不到位：回代精度再高也不改变 margin，误差由 R 的 f32 舍入 × cond(R) 与 QᵀB 主导。
+6. **机理性发现（口径注意）**：kernel 内 diag 探针在注入点观测到 `ubXlo` 位模式全 0（`max_lo_bits=0x0`，`evidence/B1-diag-lo-bits.log`），而单元探针显示 `tsum_mul` 本身可产出非零 lo（`lo/hi=1.04e-7`，`evidence/B1-tsummul_unit_probe.log`）⇒ 变体代码路径确实生效，但双字低字相对量级仅 ~1e-7，远低于 margin 容差尺度，对最终 margin 无贡献。两口径差异源于诊断点选择，**结论不依赖该细节**（判据2 由 margin 数值与 double 上界直接判定）。
+7. **判据3**：`diff -u` 共 7 hunks / +25 −5 行，全部落在 Process 缓冲/传参区与 SolveOne 回代段 L380-406，QR/residuals/转置段零改动（`evidence/B1-diff-scope.txt`）。变体源码存 `evidence/B1-variant-linalg_lstsq.cpp`，未提交。
+8. **本轮（executor）补做**：落 `result.json`（verdict=FAIL），并独立重跑 n64k8 cond=1000 复现判据2（base 0.201 / variant 0.201，日志 `evidence/B1-rerun-executor.log`；base md5 `204015026ef6991345baff243865cf69` 与审计基线一致）。单元探针复跑逐位一致（`evidence/B1-tsummul_unit_probe-rerun.log`）。**库内对照**：`lstsq:p0b-dekker-twoproduct-effective` 显示 V712 基线**已含** TwoProduct（0.837→0.201），故本变体是"已 TwoProduct 化基线上再叠回代双字"的边际试验；`wave:W23:VP-502` 误差预算（C 分子 96%/R 对角 2.15%/除法 0%）与本结论同向 ⇒ 边际收益已饱和，**不推翻 p0b**。复现走 `/tmp/vm3-VP-604-{base,variant}`，已清理前先存档源码于 evidence。

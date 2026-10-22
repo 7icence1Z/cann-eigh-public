@@ -1,0 +1,50 @@
+{
+  "vp": "VP-301",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 single-variable: base work/W16-V70-normV/code -> work/W19-V301-cbits/code (cp -a); diff -ru 只命中 op_kernel/linalg_lstsq.cpp（+14/-0，其余文件 0 差异）；插入点严格在 `P4 QR ok` 之后、`// 4) 回代` 之前；只在 `if (b + 1u == mBatch)` 内 DataCopyPad 读 BT[k-1] 整列 + ubC.GetValue(mN-1) + union 位模式 + PRINTF(\"CBITS b=%d bits=%d val=%f\")；不写 mWs/mSolGm/mResGm（evidence/diff.txt）",
+    "J2 build rc==0: bash tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W19-V301-cbits/code VP-301 --build-only -> BUILD_RC=0（evidence/build.log）",
+    "J2 sim: bash tools/build_variant.sh ... --m=32 --n=16 --k=4 --batch=4 --cores=4 -> SIM_RC=0, 4 核 exit success, PRINTF 行 `CBITS b=3 bits=1061443810 val=0.766981`, [result] sol_worst_rel=3.408e-05 bad_sol=0 res_worst_rel=2.402e-07 bad_res=0 => PASS, wall_ms=423.9（evidence/sim_b4.log）",
+    "J3 bitwise equivalence vs V70: /tmp/vm3-VP-301-cbits/build_dump_variant.sh 分别编译 base(V70) 与 var(V301) 的 dump driver（main_dump.cpp 仅加 --dump=，不改数值路径）；同参数 --dump 跑后 cmp：c0 sol.f32/res.f32/ws.f32 全部 BITIDENTICAL（sol md5 353778c0c6417803098b9ac591dacd0f 两侧相同）；c6 BITIDENTICAL（sol md5 ce4bdfc25d244c34185c2f85e389e7a0），c1 BITIDENTICAL（sol md5 ed5a670a24aa9eb21fc881fe789465ab），c8 BITIDENTICAL（sol md5 27b65bf3b3f62f9507475b2662461c35）；四形状 diff 全为空（evidence/cmp_c0.txt, cmp_c6.txt, cmp_c1.txt, cmp_c8.txt）",
+    "J4 four shapes CBITS (b=3): c0 32x16x4x4 seed=20261017 bits=1061443810=0x3f4458e2 val=0.766981244; c6 32x16x4x4 seed=20261018 bits=1062868961=0x3f5a17e1 val=0.851926863; c1 192x96x4x4 bits=-1089923151=0xbf0917b1 val=-0.535517752; c8 768x384x4x4 bits=-1097782282=0xbe912bf6 val=-0.283538520（evidence/sim_c6.log, sim_c1.log, sim_c8.log, cbits_compare.json）",
+    "J4 vs VP-209 replica: c0/c6/c1 与 VP-209 evidence 的 C_lastlast bits 逐位一致（0x3f4458e2 / 0x3f5a17e1 / 0xbf0917b1，rel_err<=3.2e-10, bits_match_vp209=true）；c8 非逐位（0xbe912bf6 vs 0x3e8b3fd4）但量级一致（|0.2835| vs |0.2720|，rel 4.2%），原因为输入流不同（本次 harness 连续 RNG seed=20261017；VP-209 c8 用 gen_inputs 逐批 seed 20261021..24），属 documented deviation",
+    "J4 exponent class: 四形状全部 normal，exp2=-1/-1/-1/-2，|v|∈[0.2835,0.8519] 均落在 [0.2,1.0]（cbits_compare.json in_0p2_1p0=true, class=normal）",
+    "J5 three-branch reading written to evidence/reading.md: 分支A |v|∈[0.2,1.0] 且指数正常 => K3 确认（C 良性、毒值由回代 |1/R_nn|=100 放大）; 分支B Inf/NaN/denormal 或 |v|>1e3 => K3 确认但修复点前移到 QR 更新; 分支C 量级与 VP-209 复刻不一致或打印有副作用 => K3 存疑/需移位复测；实际落点=分支 A（四形状全部命中）=> K3 CONFIRMED",
+    "exploration node registered: node_id=n01-c-bits, parent=n-k3-c-last, status=done, card=explore/lstsq/n01-c-bits.md",
+    "commands reproducible: bash tools/build_variant.sh <code> VP-301 --build-only ; bash tools/build_variant.sh <code> VP-301 --m=32 --n=16 --k=4 --batch=4 --cores=4 [--seed=20261018] ; bash /tmp/vm3-VP-301-cbits/build_dump_variant.sh <kernel.cpp> <outdir> ; bash /tmp/vm3-VP-301-cbits/run_dump.sh <builddir> <dumpdir> --m=... ; bash /tmp/vm3-VP-301-cbits/cmp_dump.sh <dirA> <dirB> sol.f32 res.f32 ; python3 instances/VP-301/evidence/cbits_compare.py",
+    "scope/compliance: writes only work/W19-V301-cbits (task-brief-mandated variant dir), instances/VP-301/, explore/lstsq/n01-c-bits.md and /tmp/vm3-VP-301-*; base work/W16-V70-normV and submit/code read-only; no platform submission; zero real-machine quota; cost_tokens_est=0"
+  ],
+  "artifacts": [
+    "instances/VP-301/evidence/diff.txt",
+    "instances/VP-301/evidence/build.log",
+    "instances/VP-301/evidence/sim_b4.log",
+    "instances/VP-301/evidence/sim_c6.log",
+    "instances/VP-301/evidence/sim_c1.log",
+    "instances/VP-301/evidence/sim_c8.log",
+    "instances/VP-301/evidence/sim_c8_base_result.txt",
+    "instances/VP-301/evidence/cbits_compare.json",
+    "instances/VP-301/evidence/cbits_compare.txt",
+    "instances/VP-301/evidence/cbits_compare.py",
+    "instances/VP-301/evidence/reading.md",
+    "instances/VP-301/evidence/cmp_c0.txt",
+    "instances/VP-301/evidence/cmp_c6.txt",
+    "instances/VP-301/evidence/cmp_c1.txt",
+    "instances/VP-301/evidence/cmp_c8.txt",
+    "instances/VP-301/evidence/build_dump_variant.sh",
+    "instances/VP-301/evidence/run_dump.sh",
+    "instances/VP-301/evidence/cmp_dump.sh",
+    "instances/VP-301/evidence/main_dump.cpp",
+    "instances/VP-301/notes.md",
+    "instances/VP-301/result.json",
+    "explore/lstsq/n01-c-bits.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "J1-J5 全满足 => PASS。C[n-1][k-1] 位模式在四个形状上都是有限、正常指数、|v|∈[0.2,1.0] 的良性 float；它与 VP-209 的 K3 复刻值在 c0/c6/c1 上逐位一致，说明打印探针零副作用（sol/res/ws 逐位相同）且 K3 的数据通路载体就是该分量：毒值 -76.7 量级由回代 x=C/R 的 |1/R_nn|=100 放大而来。局限：实际执行的验证在 CPU 仿真上（tikicpulib），真机 1 发未消耗（真机路径由主控/提交侧决定）；c8 的 bits 因 harness 连续 RNG 与 VP-209 gen_inputs 逐批种子不同而不逐位相等，量级一致。",
+  "exploration": {
+    "node_id": "n01-c-bits",
+    "parent": "n-k3-c-last",
+    "status": "done",
+    "card": "explore/lstsq/n01-c-bits.md",
+    "summary": "QR 后 C[n-1][k-1] 位模式四形状均为正常指数、|v|∈[0.2,1.0] 且 c0/c6/c1 与 VP-209 复刻逐位一致，打印零副作用 => K3 确认"
+  }
+}

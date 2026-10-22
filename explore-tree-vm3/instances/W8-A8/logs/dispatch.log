@@ -1,0 +1,24 @@
+===== 2026-10-18T15:00:59+08:00 dispatch W8-A8 =====
+## 结论：W8-A8 = PASS（5 条判据全满足）
+
+**路径偏差说明**：任务书写的 `$V=/home/wzh/go/cannjudge/lstsq/work/W8-a8` 不存在；实际变体目录是 `work/W8-A8-one-batch`（与 variant 名一致），全部判据按该路径执行，已写入 result.json 的 notes。
+
+### 逐条证据
+
+| 判据 | 结果 |
+|---|---|
+| 0 规定改动 | `op_kernel/linalg_lstsq.cpp:90` `blk >= mUsed` → `blk >= mBatch`，`for (b=blk; b<mBatch; b+=mUsed)` 替换为 `const uint32_t b = blk;` + 单次 `SolveOne` |
+| 1 差异审查 | **1 个 hunk / 22 行 diff**，无额外改动（`grep -c '^@@' evidence/diff.patch` = 1） |
+| 2 合规 | `pyvenv/bin/python tools/compliance_check.py work/W8-A8-one-batch/code` **rc=0**，规则 1/2/3 违规 0 |
+| 3 编译 | `build_and_check.sh ... w8a8` → b4 rc=0、b3 rc=0；两 log 第 3 行均 `[3/3] 运行`；`grep -E 'error:\|undefined reference'` 无匹配（rc=1） |
+| 4 PRINTF | `grep -c PRINTF` = **7** |
+| 5 落盘 | result.json（JSON 校验 `JSON_OK ... PASS evidence=9`）、notes.md（8 行）、evidence/ 6 个文件 |
+
+本地对拍参考（不作判据）：b4 `sol_worst_rel=2.119e-06` PASS；b3 `sol_worst_rel=2.086e-05` PASS。
+
+### 关键分析（判别力边界）
+
+本地两档配置都是 **batch == cores**（b4: 4/4，b3: 3/3），基线 `for` 循环体本来就只执行一次 ⇒ 本地 PASS **无法区分**"去掉跨 batch 循环"是否改变行为；该假设的真机判别必须在 `batch > cores` 的用例上做。这一点写进了 result.json 的 evidence 与 notes.md，避免下游把本地 PASS 误读为假设成立。
+
+未做任何平台提交，未改动其它实例目录（仅写 `instances/W8-A8/`、`/tmp/vm3-W8-A8-*`，以及任务书明确要求运行的 `/tmp/vm3-lane/` 构建产物）。
+===== 2026-10-18T15:02:55+08:00 exit rc=0 =====

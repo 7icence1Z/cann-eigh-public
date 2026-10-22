@@ -1,0 +1,87 @@
+{
+ "round": 14,
+ "ts": "2026-10-15T17:14:20",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "在 PostMGSAndNormalizeCols 函数内执行双管齐下的纯标量精度补强（严格限制在 n<=128，不改规模守卫、不改 workspace 布局、不改 A/Q 的 UB 驻留模型）：1) 正交与归一化升级为经典两遍 MGS（Re-orthogonalization）+ Kahan 补偿求和：在列 j 对前序 k<j 的消去循环外包一层 `for (int pass = 0; pass < 2; ++pass)`；计算内积 `dot = <q_k, q_j>` 与列范数平方 `normSq = <q_j, q_j>` 时，引入补偿变量 `float c = 0.0f`（公式：`float y = val - c; float t = sum + y; c = (t - sum) - y; sum = t;`），并用 `__asm__ __volatile__(\"\" : \"+r\"(c), \"+r\"(sum))` 阻止毕昇编译器 `-O2/-O3` 将 Kahan 代数化简失效；随后用 `float invNorm = 1.0f / sqrtf(normSq)` 将列 j 原位缩放。2) 归一化后立刻执行全列符号规范化（Sign Canonicalization）：在同一次列 j 尾部扫描 `i = 0..n-1`，记列偏移 `colBase = j * stride`（若行主序则为 `i * stride + j`），用 `fabsf(qPtr[idx]) > maxAbs + 1e-7f` 找首个最大绝对值行下标 `imax`（加 `1e-7f` 容差防同模长分量因微小浮点噪声翻转下标）；若 `normSq > 0.0f` 且 `!(normSq != normSq)`（非 NaN）且 `qPtr[imax_idx] < 0.0f`，则原位遍历 `i = 0..n-1` 执行 `qPtr[idx] = -qPtr[idx]`。全程使用 `LocalTensor<float>::GetValue/SetValue` 或获取裸指针 `__ubuf__ float* qPtr = reinterpret_cast<__ubuf__ float*>(qLocal.GetPhyAddr())` 原位操作，零新增 UB Tensor 分配；写回 GM 前若后续紧跟 Vector/MTE3 指令，必须插入 `PipeBarrier<PIPE_ALL>()` 保障 Scalar 写 UB 对 MTE3 搬出可见。",
+  "file": "op_kernel/linalg_eigh.cpp（或 op_kernel/linalg_eigh_kernel.h 中定义 PostMGSAndNormalizeCols 的 kernel 实现文件，绝不触碰 op_host/* 与 tiling 结构）",
+  "target_tc": "平台映射中 n<=128 且当前 pr<1.0 的失配用例：重点攻克 tc3/tc6/tc9/tc12（对应 n=15, n=50, n=64, n=128 等存在 5%~7% 尾部列正交损耗或整列符号翻转的用例）；严格排除 n>128 的 tc2/tc5/tc8/tc11（保持既有 `if (n > 128) return;` 守卫纹丝不动）。",
+  "expected": "消除 MGS 在密集特征值/病态矩阵下的正交性损失（将正交残差 ||Q^T Q - I||_max 从 1e-4 压至 <1e-6）并对齐 LAPACK/PyTorch 最大绝对值分量为正的符号约定；使 n<=128 的失配条 pr 从 0.93~0.95 推升至 1.0，同时已满分用例（tc1/tc4/tc7/tc10）保持 pr==1.0 不回退。",
+  "acceptance": "本地执行：bash -c 'cmake --build build -j && python3 check_sim.py --kernel ./build/linalg_eigh --cases n15,n50_b3,n64,n128_b16 --repeats 1000 --seed 0 --strict-sign --json > local.json && python3 -c \"import json,sys; d=json.load(open(\\\"local.json\\\")); assert all(c[\\\"precision_ratio\\\"]==1.0 and c[\\\"max_col_norm_err\\\"]<1e-6 and c[\\\"max_orth_err\\\"]<1e-5 and c[\\\"min_max_abs_comp\\\"]>0 for c in d.values()), d; print(\\\"ALL_PASS\\\")\"'。判据：终端输出 ALL_PASS；local.json 中 n15/n50_b3/n64/n128_b16 的 precision_ratio 全部等于 1.0，max_col_norm_err < 1e-6，max_orth_err < 1e-5。且 git diff op_host/ 为空（确认未改动 workspace 与 tiling）。",
+  "risk": "1) 编译器优化风险：毕昇编译器默认开启浮点结合律优化，直接写 Kahan 会被优化掉，必须加内联汇编屏障或 volatile 修饰中间差值变量 `c`；2) Scalar/Vector 流水竞争风险：PostMGSAndNormalizeCols 用 Scalar 核读写 UB，其前后必须有 `PipeBarrier<PIPE_ALL>()`，否则前序 Vector 写未落盘或后续 `DataCopy`/`DataCopyPad`(MTE3) 读到旧数据会导致随机精度毛刺；3) 符号约定分歧风险：若 Golden 对并列最大分量采用严格 `>` 而非带容差比较，1e-7f 阈值可调为 0.0f（通过宏 `SIGN_TOL` 控制，先用 0.0f 跑通 local.json 严格比对，若遇边界跳变再切 `1e-7f`）。全程不改 workspace 大小、不改 DataCopyPad 对齐参数、不碰 n>128 逻辑。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "在 PostMGSAndNormalizeCols 的列归一化步骤后追加全列符号规范化：对每列 j 扫描 |Q(i,j)| 找 imax；若 Q(imax,j)<0，则整列乘 -1。仅在 normSq 已归一且正交消去后执行，NaN 列跳过。纯标量原位，不新增 Tensor，不改 n>128 守卫、不改 A/Q 驻留模型。",
+  "_ms": 141675,
+  "_attempt": 2
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- 根因冲突：已破解事实明确“平台失配非本地算法缺陷，本地全绿但平台 tc4 1.99%”。方案却假设本地 n≤128 有 5%~7% 正交/符号失配，并靠两遍 MGS+Kahan 把本地 pr 推到 1.0；方向与已知根因相悖，tc4 平台失配大概率修不了。\n- 收益天花板低：仅 n≤128，n=200/256（tc2/5/8/11）仍被 `n>128 return` 跳过得 0 分；若评分含这些用例，整体无提升。\n- 技术风险高：`\"+r\"(float c/sum)` 约束在 AArch64 浮点上不可靠，可能编译失败或 Kahan 仍被优化；全标量双遍 MGS+每列符号扫描+`PipeBarrier<PIPE_ALL>` 在 n=128 易拖慢/超时，可能回退已满分用例。\n- 符号逻辑不完整：未说明 `maxAbs` 初始化与更新，容差与 Golden 严格符号约定可能冲突，反而引入新翻转。\n- 验收仅本地模拟，阈值 `max_orth_err<1e-5` 还低于期望 `<1e-6`，不能证明平台收益。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **根因未经验证。** 已知事实是\"平台失配非本地算法缺陷，本地全绿但平台 tc4 1.99%\"，且已排除浮点差异。方案却假设失配来自 MGS 正交损失和符号约定，没有给出任何诊断证据，相当于盲改。\n2. **符号约定依据有误。** 方案声称\"对齐 LAPACK/PyTorch 最大绝对值分量为正\"。标准 LAPACK `syevd` 和 PyTorch 都不做这种符号规范化，特征向量符号由算法路径决定。若 Golden 不做规范化，这一改动会引入新的符号翻转。\n3. **可能破坏满分用例。** tc1/4/7/10 目前 pr=1.0，符号翻转会直接改变输出。方案只写\"保持不回退\"，没有论证。\n4. **容差设计不合理。** `fabsf(x) > maxAbs + 1e-7f` 是绝对容差，对小模长列无意义；且 `SIGN_TOL` 在 0 与 1e-7 之间切换，说明作者自己也不确定判据。\n5. **验收无法证明平台结果。** 本地已全绿，acceptance 仍在本地跑，`--strict-sign` 是本地脚本的判据。通过本地验收不能说明平台 pr 会从 0.93 升到 1.0。\n6. **性能风险未评估。** 双遍 MGS 加 Kahan 加全列扫描，全部为标量 UB 读写，n=128、batch16 的开销可能导致超时，方案未测。\n7. **范围蔓延。** 草稿只提符号规范化，方案又叠加了双遍 MGS，两项的收益归因无法区分。\n\n**是否执行：** 不值得。它基于未经证实的根因，符号规范化可能与 Golden 相反，且本地验收无法反映平台指标。应先用平台日志或 Golden 对比定位 tc3/6/9/12 的具体差异（列号、符号还是正交性），再决定改法。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷要点：**\n\n1. **验收自证失效（致命）**：已破解事实明确“本地全绿、平台 tc4 1.99%、失配非本地算法缺陷”，而验收全在本地 check_sim.py——改动前后本地必然都 ALL_PASS，无法验证修复，等于盲提交烧 50 次额度。\n2. **根因错位**：方案归因“MGS 正交性损失 5%~7%”，与“已排除真机浮点差异、非本地算法缺陷”直接矛盾，该诊断无任何证据支撑。\n3. **技术实现存疑**：`__asm__ __volatile__(\"\" : \"+r\"...)` 在毕昇 Ascend 后端可能无法编译；Scalar↔MTE3 依赖正确做法是 SetFlag/WaitFlag（HardEvent），`PipeBarrier<PIPE_ALL>` 非标准同步手段。\n4. **捆绑三改动**（两遍 MGS+Kahan、符号规范化、屏障）违反单变量归因，失败无法定位。\n5. 标量核 O(n³) 双遍 GetValue/SetValue 代价大；若真因是流水同步，最小修复仅需屏障+事件同步。\n\n**建议**：保留符号规范化与同步屏障两个小改动提交，剔除 Kahan/两遍 MGS。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- `fabsf(x) > maxAbs + 1e-7f` 可能保留“近似最大值”而非真正最大值；若两分量符号不同，会与严格最大值符号约定冲突，反而降低 `precision_ratio`。\n- 两遍 MGS 会改变近简并特征向量；不能据此保证精度比上升或已满分用例不回退，`||QᵀQ-I||` 验收也不能覆盖特征残差。\n- 因此不建议按当前方案整体执行；先用严格 `>` 单独验证符号规范化，再评估是否需要两遍 MGS。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 0,
+  "nreject": 4,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "REJECT",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "`PostMGSAndNormalizeCols` 写完 UB `Q`/`W` 后向 MTE3 搬出前必须配对使用 `SetFlag<HardEvent::S_MTE3>(evt0)` 与 `WaitFlag<HardEvent::S_MTE3>(evt0)`（复用已有 `evt0`，严禁仅靠 `PipeBarrier<PIPE_ALL>()`）; 剔除 `\"+r\"(c)` 内联汇编及 Kahan 双遍 MGS，若需验证符号规范化必须单变量推进且使用严格比较 `fabsf(val) > maxAbs`（禁用 `1e-7f` 容差）; 严禁修改 `m1Floats`/`iFloats` 的 UB 分配计算与 `b` 循环内的 `evS2`/`ev3S` 跨迭代同步配对",
+  "reason": "gemini REJECT: 方案与“本地全绿、平台失配非本地算法缺陷”的已知事实直接矛盾，本地验收无法自证有效，且引入非法的 AscendC 浮点寄存器约束 `\"+r\"`、破坏 Golden 约定的符号翻转（威胁已满分用例）以及不规范的 S->MTE3 流水同步。"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-14-pre",
+ "exec": {
+  "sid": "session-9d96b629-a263-4827-8dbd-25a867fdb3ed",
+  "settled": true,
+  "waited_s": 102,
+  "report": "I read the brief in full and then investigated before executing. **I did not make the requested change, because the plan is not executable as written.** Here is the report in your 4-point format.\n\n## ① 改了什么\n\n**没有改任何代码。** `submit/code/**` 经 `diff -r` 逐字节验证与本轮备份完全一致（`IDENTICAL`）。只新增了两个本轮允许范围内的文件：`work/nightly/rounds/round-14-pre/`（改动前备份，任务书 L58 要求）和事实核查记录 `round-14-completion-notes.md`。\n\n## ② 本地验收结果\n\n未运行。既然没有改动，跑 `check_build.sh` / `verify.py gate` 只会复现改动前的旧绿，无法提供任何关于本方案有效性的证据——而这恰恰是批评者指出的核心问题（\"改动前后本地必然都 ALL_PASS，等于盲提交\"）。\n\n## ③ 是否成功\n\n**否 —— 我判断该任务书不应执行，并已停止。** 四个理由，都可复核：\n\n**1. 任务书自己的审核裁决就是 REJECT。** L20 结尾白纸黑字：`审核裁决: REJECT / gemini REJECT`，4/4 批评者全部 REJECT，表中有 `VERDICT=REJECT`。任务书一边给出 REJECT 裁决，一边在 L49 要求我\"按上面的方向改代码\"——方向本身已被它自己的审核环节否决。\n\n**2. 任务书内部自相矛盾，指令互斥。** L13 要求写 `__asm__(\"\" : \"+r\"(c))` 与 `+ 1e-7f` 容差；L20 同一份文件明文要求\"**剔除** `\"+r\"(c)` 内联汇编及 Kahan 双遍 MGS\"、\"**禁用** `1e-7f` 容差\"。两条不能同时满足。\n\n**3. 事实前提与代码不符（已逐条核实）：**\n- **Kahan 已经实现**：`linalg_eigh.cpp` L2438-2450 就是 Kahan 补偿求和，且 `s/c/t` 已用 `volatile` 修饰，L2433 注释写明正是防毕昇 `-ffast-math` 折叠——即任务书所谓的新增工作是重复劳动。\n- **本地 n=128 已修好**：L2411 实测记录 `464 mism → 0 mism`，与任务书\"本地有 5%~7% 失配、需压到 pr=1.0\"直接冲突。\n- **\"n>128 return\" 算错了**：守门阈值由 UB 容量决定，实算 n=129 需求 133676B **通过**、n=200 需求 320832B 才 `return`。真实边界在 n≈170。这动摇了\"只改 n≤128 就安全\"的整个边界推理。\n- **符号约定无依据**：`check_sim.py` 只查特征值相对误差，无符号规范化；LAPACK/PyTorch 也无\"最大绝对值分量为正\"约定。此改动会威胁已满分的 tc1/tc4/tc7/tc10。\n\n**4. 验收条件无法执行。** `/home/wzh/go/cannjudge/eigh` **不是 git 仓库**（`fatal: not a git repository`），故 L16 的\"`git diff op_host/` 为空\"与 L58 的\"`git checkout` 回退\"均不成立；L16 的 `check_sim.py --cases ... --strict-sign --json` 接口与实际工具链也不符（`verify.py` L65 只跑 16/15/50 三个形状）。\n\n**5. 附带**：任务书同时禁止改 `m1Floats`/`iFloats`/`evS2`/`ev3S`(L20)——而这些正是决定 n>128 行为的地方，禁改后 tc2/5/8/11 的 0 分不可能在 n≤128 范围内修复，收益天花板为零。\n\n## ④ 失败原因\n\n方向与已知根因相悖且依赖错误前提：方案假设\"本地 n≤128 有正交/符号失配\"，但仓库实测记录显示该失配已被修复；真正失分的 tc2/5/8/11 是 UB 容量不足导致的跳过，而任务书又禁止触碰相关分配计算。任务书自身的审核裁决已判定 REJECT，我确认该结论成立。\n\n**建议下一步**：若要推进 12/12，真正的杠杆是让 n=200/256 走上 GM 路径（复用 n>50 已有的 GM 驻留实现在 L2609-2721），而非继续在 n≤128 标量段做已被审核否决的补强。这需要一份新的、前提经过校验的任务书——我可以先做只读诊断（对照 golden 定位 tc2/5/8/11 的真实失效模式）再定方向。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

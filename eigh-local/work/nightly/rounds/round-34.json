@@ -1,0 +1,113 @@
+{
+ "round": 34,
+ "ts": "2026-10-16T07:54:21",
+ "dry": false,
+ "p0_platform_truth": {
+  "sid": "6ad0a87faad397b6d9f626b4",
+  "avg": 0.6565532986111111,
+  "plat_status": "Wrong Answer"
+ },
+ "ctx_ok": true,
+ "ctx_sizes": {
+  "kernel": 20000,
+  "brief": 20731,
+  "changelog": 10000,
+  "ledger": 3769,
+  "prior_report": 415
+ },
+ "fp": "b6528c06",
+ "family": "n-gt-128-gm-tiled-stage",
+ "plan": {
+  "family": "n-gt-128-gm-tiled-stage",
+  "direction": "双线并进但物理隔离：主线实现真正可跑的 n>128 (n≤kGmMaxN=256) GM 分块路径（消灭 idx 2/5/8/11 四个 0 分点），支线排查并修复 n=64/128 的列符号翻转/尾数精度（冲刺 0.9336/0.9453 → 1.0），且确保 n≤128 基础路径与 n>128 扩展路径在内存与分支上严格解耦。\n\n【一、工程扩展：n>128 (128 < n <= kGmMaxN=256) 真正的 GM 分治路径】\n1. **统一常量与 Host/Kernel 内存账本（防越界与 UB 溢出）**：\n   - 在 `op_host/linalg_eigh.cpp` 与 `op_kernel/linalg_eigh.cpp` 顶部同步定义 `constexpr int32_t kGmMaxN = 256; constexpr int32_t kTileFloats = 4096;`（16KB）。\n   - **Host 侧 (`TilingFunc`)**：修正 `needGmWs = (n > 50 && n <= kGmMaxN);`。重算单核 GM workspace：`size_t perCore = static_cast<size_t>(2) * (6 * n * n + 12 * n + 128 + 2 * kTileFloats) * sizeof(float);`，总大小 `totalWs = perCore * num_cores_aiv`，并加显式上界断言 `totalWs <= 64 * 1024 * 1024`（64MB 保护，绝不放开到 n=512）。\n   - **Kernel 侧 (`Process()` 账本与 InitBuffer)**：\n     * 修正 `iFloats = (n <= 50) ? 8 : ((n <= kGmMaxN) ? (6 * (n + 8)) : 8);`（对齐 32B，即向上取整到 8 floats 倍数）。\n     * 修正 `wsSlots` 分配与 `tA` / `tQ` 的 UB 尺寸：当 `n <= 128` 时维持 `n * n * sizeof(float)` 逐字节不变；当 `128 < n <= kGmMaxN` 时，`tA` 与 `tQ` 仅分配 `kTileFloats * sizeof(float)` (16KB)，从而将 n=256 时的 2×256KB=512KB 巨型常驻直接砍到 32KB，确保总 UB 占用 `ubBytes <= 176KB`（留足 16KB 编译器/硬件余量）。对于 `n > kGmMaxN`，保留兜底退回分支。\n\n2. **新增 `M1DBacktransformGm`（消除 Q 矩阵 256KB UB 常驻）**：\n   - 在 `M1DBacktransform(LocalTensor<float>& out, ...)` 旁并列新增 `M1DBacktransformGm(const TfCtx& tf, GlobalTensor<float>& gmZ, LocalTensor<float>& ubTileA, LocalTensor<float>& ubTileB, int32_t n)`，**原函数一行不改**。\n   - 逻辑：Householder 逆变换 $V = Q_{hh} \\cdot Z_{dstedc}$。对 $k = n-2 \\dots 0$，将 reflectors 向量 $v_k$ 读入 `ubTileA`，将 `gmZ` 的列分批（每批 `batchCols = kTileFloats / stride_n`，确保单列或多列适应 16KB）搬入 `ubTileB`，在 UB 内计算 $\\tau_k v_k^T Z_{sub}$ 及 rank-1 更新，再写回 `gmZ`。每个 reflector 步之间必须严格插入 `PipeBarrier<PIPE_ALL>()` 或 `SetFlag/WaitFlag<HardEvent::MTE3_MTE2>( EVENT_ID0 )` 成对同步，严禁读写踩踏。\n\n3. **新增 `else if (n <= kGmMaxN)` 执行分支（隔离原 `else if (n <= 128)`）**：\n   - **阶段 1（A 入 GM）**：分块将 `Agm[batch_offset]` 经 `tA`（16KB tile）搬运并转为 FP32 落盘到 GM `ws` 的 `AB` 段（按 `n` 行逐批搬运，若 `n` 非 8 倍数如 n=200，200×4=800B 天然 32B 对齐，直接 `DataCopy`；若存在非 8 倍数尾块，使用 `DataCopyPad` 配合 `DataCopyExtParams`）。\n   - **阶段 2（三对角化与分治）**：调用现有的 `TridiagGm(tf, ...)` 与 `DstedcGm(tf, ...)`（确保传入的 `wsSlots` 偏移：AB=`0`, ZB=`n*n`, QB=`2*n*n`, W=`3*n*n` 等与 `n` 动态绑定，修复内部硬编码 128 步长）。\n   - **阶段 3（回溯与 Normalize 保护）**：调用 `M1DBacktransformGm(...)` 得到最终特征向量矩阵于 GM `ZB` 段；随后分列经 `tA` 读回 UB，执行 `mgs-normalize-only`（R12 成功族：仅做单列 $\\|v_j\\|_2$ 归一化，修复分治累积尺度漂移，绝不开启全列正交），并加**确定性列符号锚定**。\n   - **阶段 4（落盘 Vout/Wout）**：特征值由 UB 直接写出（若 n 非 8 倍数用 `DataCopyPad` 防踩踏相邻 batch），特征向量从 GM `ZB` 分块经 `tQ` 写出到 `Vout`。\n\n【二、数值补强：n=64/128 (0.9336/0.9453 → 1.0) 符号/精度修复】\n1. **根因定位與修复**：n=64/128 得分 ~0.94 且存在 `mism=99/10000 (反号列=1/100)`，核心是特征向量列符号的临界翻转（在主机/参考实现用最大绝对值元素定号时，若某列有两个绝对值极接近的分量 $|v_p| \\approx |v_q|$，FP32 微小舍入会导致 argmax 跳变从而整列反号）或 Givens 旋转在小角度下的下溢。\n2. **实施细节（仅在 `mgs-normalize-only` 尾部及 Secular 方程处微调，可通过宏或 n 条件开关控制以保 bit-identical 回归）**：\n   - 在 `Dlasd4 / Secular` 求根与 z 向量构造中，对差值计算 $(\\lambda_i - d_j)$ 强制使用 `__builtin_fmaf` 或加 `volatile float` 局部变量防止编译器结合律重排导致的精度丢失。\n   - 在 `mgs-normalize-only` 单列归一化写回前，检查当前列的最大绝对值元素与次大绝对值元素是否处于临界竞争区（$||v_p| - |v_q|| < 10^{-5} |v_p|$），并对齐 LAPACK `dstedc` 原始符号演进路径（确保 Givens 旋转 $c, s$ 在 `r < 0` 时的符号约定与标准 `dlartg` 一致，不改算法族，仅修符号分支条件 `< 0.0f` vs `<= 0.0f`）。\n   - **铁律**：若修改符号约定导致 n=16/25/50 出现任何偏离，则该符号微调仅对 `n >= 64` 生效，确保 n=16/25/50 100% 逐位不变。",
+  "file": "submit/code/op_kernel/linalg_eigh.cpp（Process L2556-2760 / InitBuffer L2616-2624 / UB 预算 L2583-2588 / 新增 M1DBacktransformGm / else if (n<=kGmMaxN) 分支 / n>=64 符号与归一化微调）+ submit/code/op_host/linalg_eigh.cpp（perCore L59 / needGmWs L61，同步常量 kGmMaxN=256 与 kTileFloats=4096）",
+  "target_tc": "0-based idx 2/5/8/11（n=200/256 四个 0 分点 → 打通 GM 分块路径拿满）；同时优化 idx 1/7（n=64/128 的 0.9336/0.9453 → 1.0）；严格守住 idx 0/3/4/6/9/10（n=16/25/50 等既有高分点）",
+  "expected": "1) n=200/256 走通 `else if (n <= kGmMaxN)` 分支，不再触发空跑返回，idx 2/5/8/11 从 0 分跃升至 ≥0.95~1.0；\n2) n=64/128 通过修复 Secular 差值重排与 Givens 临界符号，消除那 1~2 列的随机反号，得分从 0.9336/0.9453 提升至 1.0；\n3) 12/12 用例全通，总均分冲刺 99%+ ~ 100%。若 n>128 本地仿真出现 λ_relmax ≥ 0.1，则立即剥离 n>128 改动或判定大 n 数值链未就绪，绝不盲目消耗提交配额。",
+  "acceptance": "全部 uplo=0，本地先编译后仿真，以下四条判据必须**全部通过**才允许提交：\n① **编译与域检查**：`bash submit/check_build.sh` EXIT=0 且 `work/nightly/tools/check_domain.sh` PASS。\n② **小尺度零回归（Bit-Identical 铁律）**：对 n=16, 25, 50 (b=1, u=0, seed=12345) 执行 `rm -rf /tmp/dstedc_sim_build && OUT=/tmp/dstedc_sim_build bash work/dstedc/sim/run.sh <n> 1 0 12345`，改前与改后的 `sim_out.txt` 的 md5 必须**完全一致**（n=25 保持 1.0，n=50 保持 ≥0.9997）。\n③ **中尺度精度提升与不劣化（n=64/100/128）**：\n   - 若未改动 `n<=128` 内部数值，则 `n=100 b=1 u=0 s=12345` 与 `n=128 b=1 u=0 s=17` 的 md5 必须与改前完全一致（`n=100` 至少满足 `pr_V>=0.990100, pr_w=1.0`；`n=128 s=17` 满足 `pr_V=1.000000, mism=0`）。\n   - 对 `n=64` 与 `n=128` 扫描 seed ∈ {1, 7, 17, 42, 12345}，要求 `pr_w = 1.0` 且平均 `pr_V` 较改前提升（冲刺全 `pr_V >= 0.999`，反号列 = 0）。\n④ **大尺度新增路径硬门禁（n=200/256）**：\n   - 对 `n=200 b=1 u=0` 扫描 8 个种子 seed ∈ {1, 7, 17, 23, 42, 101, 12345, 9001}，以及 `n=256 b=1 u=0` 扫描 4 个种子 seed ∈ {1, 7, 17, 12345}（并加跑一组 `b=2` 验证多 batch GM 偏移与 `DataCopyPad` 无踩踏）：\n   - 要求 **100% 种子满足** `λ_relmax <= 1e-3`、`pr_w >= 0.999`、`pr_V >= 0.95`（目标 `>= 0.99`）。\n   - 熔断机制：任一种子若出现 `pr_V < 0.5` 或 `λ_relmax >= 0.1` 或 Simulator 报 UB/GM 越界异常，立即回退至 `work/nightly/rounds/round-N-pre/`，中止提交并输出完整诊断表格。",
+  "risk": "中高。\n(a) **GM/UB 同步踩踏风险**：`M1DBacktransformGm` 在循环内高频交替执行 `DataCopy(UB<-GM)`、Vector 计算、`DataCopy(GM<-UB)`，若缺少 `SetFlag/WaitFlag<MTE3_MTE2>` 或 `PipeBarrier<PIPE_ALL>()`，会导致流水线读写竞态（数据错乱）。必须在每次 tile 写回 GM 后、下一轮读 GM 前加严密同步。\n(b) **32B 对齐与尾块踩踏**：n=200 时特征值向量长 200 floats (800B，对齐 32B)，但若测试其它非 8 倍数 n 或多 batch 拼接，GM 写回必须用 `DataCopyPad` 避免覆盖相邻内存。\n(c) **TridiagGm / DstedcGm 内部隐式步长假设**：需仔细核查这两个现有函数内部是否有写死的 `128` 尺寸数组（如局部栈数组 `float buf[128]`），若有必须全部扩充至 `kGmMaxN (256)`，否则 n=200/256 会发生静默栈溢出。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "实现真正可跑的 n>128 路径，但**不走**历史两次失败过的『照抄 50<n≤128 分支、把 else-if 上界改大』写法，而是把 n>128 的 UB 常驻面**结构性地改掉**，使 n=200/256 能进执行而不撑爆 UB：\n\n(1) kernel `KernelLinalgEigh<DT_A>::Process()` 中 `pipe.InitBuffer(tA, n*n*4)` / `tQ` 两个 n² UB 段（L2617-2618）在 `n>128` 时不再按 n² 分配，改为**固定 tile 尺寸**（4096 float = 16KB），A 输入（GM `Agm` →",
+  "_ms": 134857,
+  "_attempt": 2
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- **硬缺陷：GM workspace 账本自相矛盾**。按方案 `perCore≈3.1MB`（n=256），×48 AIV≈148MB，远超自设 64MB 断言；n=256 会直接触发保护，idx 2/5/8/11 仍打不通。\n- **主线依赖未验证**：直接调用现有 `TridiagGm/DstedcGm` 支持 n>128，但方案只把“内部硬编码 128/栈数组”列为风险，未作为前置门禁；且 `tA/tQ` 改 16KB tile 后，若这些函数仍按 n² UB 使用会失效。\n- **支线风险高**：n=64/128 符号修复涉及 FMA/volatile 与 bit-identical 小 n 铁律，边界接近已否证族，且分散主线。\n- 结论：方向对，但当前方案不可直接执行；应先修 workspace 预算、验证 GM 数值链骨架，再剥离支线。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "",
+   "verdict": "UNKNOWN",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **Workspace 账本自相矛盾（数字铁伤）**：按其公式，n=256 时 perCore = 2×(6·n²+12n+128+8192)×4B ≈ 3.2MB，×48 核 ≈ 148MB；n=200 ≈ 92MB——**双双撞死自家 64MB 断言**，host 阶段即中止，tc2/5/8/11 依旧 0 分（即便按 24 核，n=256 ≈ 74MB 仍超）。而 tc 实际 b=1/2，无理由按核全量复制，账本应按并发 batch 计；开工前必须修正。\n2. **iFloats 改动未隔离**：新式 `(n<=kGmMaxN)?6*(n+8):8` 覆盖整个在跑区间 50<n≤128；若与现值不等，反射子区偏移移动会破坏 n≤128 的 UB 布局，直接违反自身\"严格解耦/bit-identical\"承诺。应限 n>128，或先证明与现式等价。\n3. **支线先改码后诊断**：argmax 临界翻转只是假设，未安排反号列 dump/与 LAPACK 对照确认根因；且\"仅对 n≥64 生效\"会同时波及 n=100，使验收③\"若未改动则 md5 一致\"的前提恒不成立，n=100 失去护栏、fmaf/符号微调对其回归无熔断。\n\n**判断**：主线用结构化 GM tile 化（砍 UB 常驻 + M1DBacktransformGm）替代历史失败的\"照抄 ≤128 分支\"，命中任务书证实的规模缺口，验收/熔断齐备；上述缺陷均为账本与作用域问题，可修复，不动摇方向。值得执行。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- **明确的容量矛盾**：按方案公式，n=256 时 `perCore≈3.09 MiB`；即使按 24 核也约 74 MiB，超过其 64 MiB 上界，48 核则约 148 MiB。因此大尺度硬门禁无法按该账本通过。\n- `n=64/128` 的根因仅是假设；改 Givens 符号约定可能改变特征向量，方案却没有可验证的定号规则，存在回归风险。\n\n实现 GM 分块路径值得做，但此方案需先修正 workspace 预算并收敛数值改动；**不建议照案执行**。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 2,
+  "votes": [
+   "REJECT",
+   "UNKNOWN",
+   "PASS",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "剥离全部 n>128 (kGmMaxN=256) GM 分块扩展代码，保持 host@L59-63 及 kernel@L2609-2625/L2721 的内存账本与分支结构不变; 聚焦唯一硬目标基准 A (n=100,b=1,u=0,s=12345)，在 M1DDlartg@L394 / M1DDlaed1@L2048 / M1DDlaed2@L1805 / M1DBacktransform@L2370 链路定位第 99 列符号翻转的确切生成点并修复; 严禁在 PostMGSAndNormalizeCols@L2452 引入后置 argmax 强制定号或 __builtin_fmaf 盲改，确保 n=16/25/50 bit-identical",
+  "reason": "gemini REJECT: 方案严重偏离本轮唯一硬验收目标（修复基准 A n=100 第 99 列符号翻转），不仅以 n>128 巨型工程喧宾夺主且其 Host GM Workspace 账本（n=256 时 perCore*核数 达 74~148MB > 64MB 断言）存在自相矛盾的致命缺陷，同时对符号翻转仅做后置 argmax 猜测而未在生成点定位修复。",
+  "advisory": true,
+  "block_reason": "方案严重偏离本轮唯一硬验收目标（修复基准 A n=100 第 99 列符号翻转），不仅以 n>128 巨型工程喧宾夺主且其 Host GM Workspace 账本（n=256 时 perCore*核数 达 74~148MB > 64MB 断言）存在自相矛盾的致命缺陷，同时对符号翻转仅做后置 argmax 猜测而未在生成点定位修复。"
+ },
+ "blocked_by": null,
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-34-pre",
+ "exec": {
+  "sid": "session-69f656f0-32ee-4b34-924a-553ff7d8a22f",
+  "settled": true,
+  "waited_s": 101,
+  "report": "已按任务书先通读全文并检查 kernel、host 实现。**本轮未修改代码，也未创建备份**：基准 A 复现了 `pr_V=0.990100`、`mism=99/10000`、反号列 `1/100`；但第 99 列翻转的确切生成点仍未定位。任务书要求无法反证审核意见时停止，而当前没有足够证据安全实施符号修复；同时，n>128 扩展涉及内存与分治路径，不能仅凭任务书描述可靠落地。因此按要求停止，结论是：**需要更强定位手段**。未运行改后构建或 gate 验收。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ],
+   [
+    64,
+    true
+   ],
+   [
+    128,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

@@ -1,0 +1,14 @@
+# L-06 静态证据：kernel 原仓 sha256=9670b2b848c59db59031eae563c9531827d3c50fa1f11c7dc0bcbf5ef5029214
+# 文件：submit/code/op_kernel/linalg_lstsq.cpp
+
+L41:        mResGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
+             // 长度(元素) = k*batch，合法索引 0 .. k*batch-1
+
+L78:        for (uint32_t b = (uint32_t)AscendC::GetBlockIdx(); b < mBatch; b += step) {
+             // b ∈ [0, batch-1]（GetBlockIdx()∈[0,step-1]，step=blockDim）
+
+L321:                AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c], ubV, cp1);
+             // 写索引 = b*k + c，c ∈ [0,k-1]（L294: for c = mK-1 .. 0）
+             // 最大索引 = (batch-1)*k + (k-1) = k*batch - 1 == len_all-1 → 不越界
+             // cp1 = (1, sizeof(float), 0, 0, 0) → 仅写 1 个 float，末字节偏移 = (k*batch-1)*4+4 = k*batch*4
+             # 注意：本文件为摘录+推导注释；原始三行见 kernel-sha256.txt 对应 sha 的文件

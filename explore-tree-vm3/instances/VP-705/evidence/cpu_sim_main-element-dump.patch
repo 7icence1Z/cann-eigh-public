@@ -1,0 +1,121 @@
+--- /home/wzh/go/cannjudge/lstsq/local/cpu_sim/cpu_sim_main.cpp	2026-10-21 21:15:50.669811820 +0800
++++ /tmp/vm3-VP-705/cpu_sim/cpu_sim_main.cpp	2026-10-22 08:16:09.901290141 +0800
+@@ -164,6 +164,17 @@
+     }
+ }
+ 
++// VP-705: 单元素失配明细（sol 布局 row-major [batch][n][k]）
++struct BadEl {
++    size_t idx;      // sol_idx（batch=1 时即 n*k 线性下标）
++    uint32_t row;    // = midx / k
++    uint32_t col;    // = midx % k  ← RHS 列号
++    double got;
++    double want;
++    double rel;      // |got-want| / |want|
++    double over;     // err / (ATOL + RTOL*|want|) 超容差倍数
++};
++
+ bool ParseU32(const char* s, uint32_t& out) {
+     char* end = nullptr;
+     unsigned long v = std::strtoul(s, &end, 10);
+@@ -277,13 +288,20 @@
+         double margin_sol = 0.0, margin_res = 0.0;
+         uint32_t bad_sol = 0, bad_res = 0;
+         std::vector<size_t> badIdx;   // 2026-10-21 P0a: 记录失配索引（判读 nk-1）
++        std::vector<BadEl> badEls;    // VP-705: 逐元素明细（行/列/rel/超容差倍数）
+         for (size_t i = 0; i < Xf.size(); ++i) {
+             const double got = (double)Xf[i], want = Xgold[i];
+             const double err = std::fabs(got - want);
+             const double lim = ATOL + RTOL * std::fabs(want);
+-            if (err > lim) { ++bad_sol; badIdx.push_back(i); }
+-            if (err / lim > margin_sol) margin_sol = err / lim;
+             const double rel = (std::fabs(want) > 1e-30) ? err / std::fabs(want) : err;
++            if (err > lim) {
++                ++bad_sol;
++                badIdx.push_back(i);
++                const size_t midx = i % sPer;
++                badEls.push_back({i, (uint32_t)(midx / a.k), (uint32_t)(midx % a.k),
++                                  got, want, rel, err / lim});
++            }
++            if (err / lim > margin_sol) margin_sol = err / lim;
+             if (rel > worst_sol) worst_sol = rel;
+         }
+         if (a.m > a.n) {
+@@ -357,6 +375,77 @@
+             }
+             std::printf("\n");
+         }
++        // VP-705: 逐元素定位 + 按列分组（RHS 列 col = midx % k）
++        if (!badEls.empty()) {
++            std::printf("  [bad sol detail] count=%zu  (sol layout row-major [n][k])\n", badEls.size());
++            for (const auto& e : badEls) {
++                std::printf("  [elem] sol_idx=%zu row=%u col=%u got=%.17g want=%.17g rel=%.6e over=%.4f\n",
++                            e.idx, e.row, e.col, e.got, e.want, e.rel, e.over);
++            }
++            std::vector<uint32_t> colCnt(a.k, 0);
++            for (const auto& e : badEls) colCnt[e.col]++;
++            std::printf("  [col hist]");
++            for (uint32_t c = 0; c < a.k; ++c) if (colCnt[c]) std::printf(" col%u=%u", c, colCnt[c]);
++            std::printf("\n");
++            int distinct = 0;
++            for (uint32_t c = 0; c < a.k; ++c) if (colCnt[c]) ++distinct;
++            const char* concl = (distinct == 1) ? "SAME_COLUMN" : "MULTI_COLUMN";
++            std::printf("  [col conclusion] distinct_cols=%d same_column=%s => %s\n",
++                        distinct, (distinct == 1 ? "true" : "false"), concl);
++
++            const char* jp = std::getenv("LSTSQ_ELEM_DUMP");
++            if (jp) {
++                FILE* f = std::fopen(jp, "w");
++                if (f) {
++                    const char* ksrc = std::getenv("LSTSQ_KERNEL_SRC");
++                    std::fprintf(f, "{\n  \"shape\": {\"m\": %u, \"n\": %u, \"k\": %u, \"batch\": %u, \"cores\": %u, \"seed\": %llu, \"cond\": %.0f, \"atol\": %.1e, \"rtol\": %.1e},\n",
++                                 a.m, a.n, a.k, a.batch, cores, (unsigned long long)a.seed, a.cond, ATOL, RTOL);
++                    std::fprintf(f, "  \"kernel_src\": \"%s\",\n", ksrc ? ksrc : "(unset)");
++                    std::fprintf(f, "  \"total_elems\": %zu,\n  \"bad_count\": %zu,\n", Xf.size(), badEls.size());
++                    std::fprintf(f, "  \"elems\": [\n");
++                    for (size_t q = 0; q < badEls.size(); ++q) {
++                        const auto& e = badEls[q];
++                        std::fprintf(f, "    {\"sol_idx\": %zu, \"row\": %u, \"col\": %u, \"got\": %.17g, \"want\": %.17g, \"rel\": %.6e, \"over\": %.6f}%s\n",
++                                     e.idx, e.row, e.col, e.got, e.want, e.rel, e.over,
++                                     (q + 1 == badEls.size()) ? "" : ",");
++                    }
++                    std::fprintf(f, "  ],\n  \"col_hist\": {");
++                    bool first = true;
++                    for (uint32_t c = 0; c < a.k; ++c) {
++                        if (!colCnt[c]) continue;
++                        std::fprintf(f, "%s\"%u\": %u", first ? "" : ", ", c, colCnt[c]);
++                        first = false;
++                    }
++                    std::fprintf(f, "},\n  \"distinct_cols\": %d,\n  \"same_column\": %s,\n  \"conclusion\": \"%s\"\n}\n",
++                                 distinct, (distinct == 1 ? "true" : "false"), concl);
++                    std::fclose(f);
++                    std::printf("  [dump] json -> %s\n", jp);
++                } else {
++                    std::printf("  [dump] 打开失败: %s\n", jp);
++                }
++            }
++            const char* hp = std::getenv("LSTSQ_HIST_DUMP");
++            if (hp) {
++                FILE* f = std::fopen(hp, "w");
++                if (f) {
++                    std::fprintf(f, "# VP-705 c2 失配元素列号直方图  m=%u n=%u k=%u batch=%u seed=%llu atol=rtol=%.1e\n",
++                                 a.m, a.n, a.k, a.batch, (unsigned long long)a.seed, ATOL);
++                    std::fprintf(f, "# bad_count=%zu  distinct_cols=%d  same_column=%s (%s)\n",
++                                 badEls.size(), distinct, (distinct == 1 ? "true" : "false"), concl);
++                    std::fprintf(f, "col\tcount\trows\n");
++                    for (uint32_t c = 0; c < a.k; ++c) {
++                        if (!colCnt[c]) continue;
++                        std::fprintf(f, "%u\t%u\t", c, colCnt[c]);
++                        for (const auto& e : badEls) if (e.col == c) std::fprintf(f, "%u ", e.row);
++                        std::fprintf(f, "\n");
++                    }
++                    std::fclose(f);
++                    std::printf("  [dump] hist -> %s\n", hp);
++                } else {
++                    std::printf("  [dump] 打开失败: %s\n", hp);
++                }
++            }
++        }
+         const bool ok = (bad_sol == 0) && (bad_res == 0);
+         std::printf("[result] attempt=%d wall_ms=%.1f  sol_worst_rel=%.3e margin=%.3f bad_sol=%u  res_worst_rel=%.3e margin=%.3f bad_res=%u  => %s\n",
+                     attempt + 1, ms, worst_sol, margin_sol, bad_sol, worst_res, margin_res, bad_res, ok ? "PASS" : "FAIL");

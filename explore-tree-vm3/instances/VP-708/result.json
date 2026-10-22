@@ -1,0 +1,36 @@
+{
+  "vp": "VP-708",
+  "verdict": "PASS",
+  "evidence": [
+    "diff -ruN W32-V712-nonzero-clear/code W34-VP-708-bt-clear/code -> 仅 op_kernel/linalg_lstsq.cpp，1 个 hunk（@@ -243,6 +243,16 @@），新增 10 行（evidence/diff.patch）",
+    "插入点：SolveOne 内第 2 节『转置 B -> BT』之前（基线 L246，第一次写 mWs[btBase+...] 是 L263）；复用 1b 节已定义的 cpColSc(1, colBytes, 0, 0, 0)",
+    "bash tools/build_variant.sh .../W34-VP-708-bt-clear/code VP-708 --m=64 --n=16 --k=1 --batch=1 --cores=1 -> [result] bad_sol=0 bad_res=0 margin=0.005 => PASS / [summary] PASS (exit 0, evidence/local-m64-n16-k1.log)",
+    "bash tools/build_variant.sh .../W34-VP-708-bt-clear/code VP-708 --m=64 --n=64 --k=8 --batch=1 --cores=1 -> sol_worst_rel=2.978e-04 margin=0.207 bad_sol=0 bad_res=0 => PASS / [summary] PASS (exit 0, evidence/local-m64-n64-k8.log)",
+    "python3 tools/compliance_check.py .../W34-VP-708-bt-clear/code -> 规则1=0 规则2=0 规则3=0，RC=0（evidence/compliance.log）",
+    "bash tools/build_variant.sh .../W34-VP-708-bt-clear/code VP-708 --build-only -> [3/3] --build-only, 跳过运行; REAL_RC=0（evidence/build-only.log）",
+    "zero-diff（m=64 n=16 k=1 batch=1 与 m=64 n=64 k=8 batch=2）：全零 A/B 输入下 baseline 与 variant 的 solution/residuals/整个 workspace 逐位一致 md5 分别 3b5d3c7d…/81684c2e…/85a6681d… 与 620f0b67…/aceb486e…/40b8ba05…，solution 非零元素 0（evidence/zero-diff.log）",
+    "非零输入语义对照（m=64 n=64 k=8 batch=2，复用 zero-harness 二进制不带 --zero）：baseline 与 variant 的 solution/residuals/workspace 亦逐位一致 md5=43261771…/aceb486e…/c9d8c01a…，两者 sol_worst_rel=2.978e-04 bad_sol=0 bad_res=0 ⇒ 本地 memset(wsGM,0) 掩盖了 BT 残留（evidence/semantic-diff.log）"
+  ],
+  "artifacts": [
+    "instances/VP-708/result.json",
+    "instances/VP-708/evidence/diff.patch",
+    "instances/VP-708/evidence/local-m64-n16-k1.log",
+    "instances/VP-708/evidence/local-m64-n64-k8.log",
+    "instances/VP-708/evidence/compliance.log",
+    "instances/VP-708/evidence/build-only.log",
+    "instances/VP-708/evidence/zero-diff.log",
+    "instances/VP-708/notes.md",
+    "instances/VP-708/evidence/semantic-diff.log",
+    "evidence/submit-candidate.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "单变量：仅在 BT 结果区写前加 10 行（Duplicate+逐列 DataCopyPad，复用 1b 节 cpColSc）。任务书里的 mPa 在代码中不存在，按 mMp（列 stride，含尾部 padding）整列覆盖。插入点不是字面的 PRINTF(\"P3 TB ok\") 之前（那会在第 2 节转置写完之后、把 BT 抹掉），而是第 2 节之前、第一次写 mWs[btBase+...] 之前。本地 cpu_sim 每轮 memset workspace=0，清零段在本地与基线逐位等价（零输入与非零输入两组 dump 均相同）——残留差异只能在真机（workspace 复用/多 case）体现，nk-1 收益待真机 c1/c3..c10 判定。",
+  "submit_variant": "W34-VP-708-bt-clear",
+  "exploration": {
+    "node_id": "vp-708-bt-clear",
+    "parent": "root",
+    "status": "done",
+    "summary": "W34-VP-708：在 V712 基线上给 BT(QᵀB) 结果区加写前整段清零（Duplicate(ubCol,0,mMp)+逐列 DataCopyPad，mK 列 × mMp，10 行 diff/单 hunk）。本地 cpu_sim m=64n=16k=1 与 m=64n=64k=8 均 bad_sol=0 bad_res=0 [summary] PASS；compliance r1+r2=0；--build-only REAL_RC=0。零输入下 solution/residuals/整个 workspace 与基线逐位一致（md5 相同、解全 0）⇒ 清零不改变语义。但 cpu_sim 每轮 memset workspace=0，本地无法复现 BT 残留，nk-1 是否改善需真机 c1/c3..c10 验证。",
+    "card": ""
+  }
+}

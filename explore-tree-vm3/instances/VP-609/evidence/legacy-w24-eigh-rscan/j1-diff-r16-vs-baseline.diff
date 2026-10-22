@@ -1,0 +1,36 @@
+--- /home/wzh/go/cannjudge/eigh/submit/code/op_kernel/linalg_eigh.cpp	2026-10-20 09:42:42.592083921 +0800
++++ /home/wzh/go/cannjudge/eigh/work/W24-V609-rscan/r16/op_kernel/linalg_eigh.cpp	2026-10-20 15:02:06.409474302 +0800
+@@ -9,6 +9,15 @@
+ #include "linalg_eigh_tiling.h"
+ #include "tiling_key_linalg_eigh.h"
+ 
++// [W24-VP609-RSCAN] 转置块（列块）宽 R。原基线为魔数 16（两处：M1DBacktransform 调用的
++//   第 7 实参 + bktFloats 的乘数），本变体提升为单一 const，便于扫描。
++//   R 只决定 M1DBacktransformGm 的列分块粒度：
++//     (a) VB 行 DMA 次数 = ceil(n/R)*(n-2)（每列块重扫一遍 k 倒序）；
++//     (b) tBkt UB 占用 = (R*n*2 + n*2) 个 float。
++//   R 不改变数值路径：每列独立处理，k 降序、内层 r 升序的运算序列与 R 无关，
++//   写回目标恒为 qGm[r*n + col0 + c]，outBuffer 为列块局部缓冲。
++const uint32_t R = 16;   // [W24-VP609-RSCAN] 变体取值
++
+ #ifndef GET_TILING_DATA
+ #define GET_TILING_DATA(tilingData, tiling)                       \
+     LinalgEighTilingData tilingData;                              \
+@@ -2484,7 +2493,7 @@
+                                         int64_t TB, int64_t n, LocalTensor<float>& Qout,
+                                         int64_t SC3 = -1, __gm__ float* qGm = nullptr) {
+     if (qGm != nullptr && t.ub2 != nullptr) {
+-        M1DBacktransformGm(t, ZB, VB, TB, n, qGm, 16);
++        M1DBacktransformGm(t, ZB, VB, TB, n, qGm, static_cast<int64_t>(R));  // [W24-VP609-RSCAN]
+         return;
+     }
+     // [E2E-n64-20261013] 栈上 out[] 原为 [26]（硬编码 n≤25）⇒ n>25 越界。SC3 ≥ 0 时改从 UB scratch 段取（需 n 槽）。
+@@ -2849,7 +2858,7 @@
+     const int64_t aRows = (n <= 50) ? n : ((n <= 128) ? 16 : 8);
+     const int64_t iFloats = (n <= 200) ? (6 * (n + 8)) : 8;
+     // [N200OPT-20261020] n>128 的回溯分块缓冲：16 列 × n 个 TwoFloat + 1 行 VB
+-    const int64_t bktFloats = (n > 128) ? (16 * n * 2 + n * 2) : 4;
++    const int64_t bktFloats = (n > 128) ? (static_cast<int64_t>(R) * n * 2 + n * 2) : 4;  // [W24-VP609-RSCAN]
+     const int64_t ubFloats = (n <= 50) ? (2 * n * n + n + m1Floats)
+                                        : (n * n + aRows * n + n + m1Floats);
+     if (ubFloats * 4 + iFloats * 4 > (int64_t)EIGH_UB_USABLE) {

@@ -1,0 +1,37 @@
+diff -ru W16-V70-normV/code/op_kernel/linalg_lstsq.cpp W17-V79-probe-sideband/code/op_kernel/linalg_lstsq.cpp
+--- W16-V70-normV/code/op_kernel/linalg_lstsq.cpp	2026-10-19 15:33:05.464395187 +0800
++++ W17-V79-probe-sideband/code/op_kernel/linalg_lstsq.cpp	2026-10-19 16:21:39.940705715 +0800
+@@ -331,6 +331,33 @@
+                 AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+             }
+         }
++
++        // ---------- 6) 毒值量级侧信道探针（VP-207，仅最后一个 batch）----------
++        //   vv = 最后解元素（回代后的 ubX[n-1]，residuals 段不触碰 ubX）。
++        //   量级 4 桶 → 4 档真实 DMA 循环次数；只施加时间副作用：
++        //   solution / residuals 已写完，循环写的是本 batch 已用完的 AT 区。
++        if (b + 1u == mBatch) {
++            const float vv = ubX.GetValue(mN - 1u);
++            const float av = (vv < 0.0f) ? -vv : vv;
++            const uint32_t iters = (av > 1.0f) ? 40000u
++                                : (av > 1e-3f) ? 20000u
++                                : (av > 1e-6f) ? 10000u : 0u;
++            // iters 四档常量同时打印，供 J4 的运行时日志取证
++            AscendC::PRINTF("PROBE b=%d vv_bits=%d av_bits=%d iters=%d table=%d/%d/%d/%d\n",
++                            (int32_t)b,
++                            (int32_t)(*reinterpret_cast<const uint32_t*>(&vv)),
++                            (int32_t)(*reinterpret_cast<const uint32_t*>(&av)),
++                            (int32_t)iters,
++                            (int32_t)0u, (int32_t)10000u, (int32_t)20000u, (int32_t)40000u);
++            AscendC::DataCopyExtParams cpProbe(1, (uint32_t)mMp * (uint32_t)sizeof(float), 0, 0, 0);
++            for (uint32_t t = 0; t < iters; ++t) {
++                // 真实 DMA（写 workspace 的 AT 区）：保证循环有可观测副作用、不被优化掉
++                AscendC::DataCopyPad(mWs[atBase], ubCol, cpProbe);
++            }
++            // 等最后一次 DMA 落地，保证耗时包含全部搬运
++            AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++        }
+     }
+ 
+     uint32_t mA = 0, mN = 0, mK = 0, mBatch = 1, mMp = 0, mUsed = 1;

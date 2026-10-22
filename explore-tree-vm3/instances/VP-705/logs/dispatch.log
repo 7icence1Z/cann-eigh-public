@@ -1,0 +1,367 @@
+===== 2026-10-22T08:13:44+08:00 dispatch VP-705 =====
+[deepseek · planning]
+[2m  ▎ thinking[0m
+  · 8561 tok · in 7848 (4608 cached / 3240 new) · out 713 (521 reasoning) · ¥0.0141
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-705"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work"}
+  -> ls {"path": "/home/wzh/go/verimode3/tools"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code"}
+[2m  ▎ thinking[0m
+  · 10871 tok · in 10576 (8448 cached / 2128 new) · out 295 (79 reasoning) · ¥0.0084
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-705/task-brief.md"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-705/goal-card.md"}
+  -> read_file {"path": "/home/wzh/go/verimode3/tools/build_variant.sh"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel"}
+[2m  ▎ thinking[0m
+  · 16790 tok · in 15805 (10752 cached / 5053 new) · out 985 (781 reasoning) · ¥0.0213
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/local/cpu_sim"}
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/tools"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear"}
+[2m  ▎ thinking[0m
+  · 19002 tok · in 18867 (16768 cached / 2099 new) · out 135 (69 reasoning) · ¥0.0075
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/local/cpu_sim/cpu_sim_main.cpp"}
+[2m  ▎ thinking[0m
+  · 28724 tok · in 26284 (18944 cached / 7340 new) · out 2440 (2311 reasoning) · ¥0.0371
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-705/kb-brief.json"}
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp"}
+[2m  ▎ thinking[0m
+  · 45102 tok · in 41670 (28672 cached / 12998 new) · out 3432 (3211 reasoning) · ¥0.0603
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W29-V705-c0c2-probe"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W29-V706-c0-cond"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W34-VP-704-pinv-diff"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel"}
+  · Tool round limit reached; asking the assistant to summarize progress.
+[2m  ▎ thinking[0m
+# VP-705 执行计划（planner 输出）
+
+## 目标与非目标
+
+**目标**：验证假设「c2（n=256 k=12 m=320 batch=1 seed=7）剩余 12 个超容差 solution 元素是否全部落在同一列（RHS c），偏差源自该列 QᵀB 施加顺序而非 A 的分解」，并完成判据 0–5，落 `/home/wzh/go/verimode3/instances/VP-705/result.json`。
+
+**非目标**：不提交平台（仅 `submit/worker.py` 提交）、不改其它实例目录、不碰 `tools/vp/` 之外的任何 yaml。
+
+## 已确认的事实（供 executor 直接引用）
+
+- 基线 `W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp`（26867B）就是 V712 源码。
+- 关键差异点已在源码里定位到：
+  - **3a（A 右侧列更新，第 328–334 行）**：`mA>=256` 走 else 分支 `tsum_mul(w, wC, ubV.GetValue(i), ubC.GetValue(i))`（Dekker TwoProduct **精确乘法**）。
+  - **3b（B 全部列 = QᵀB 施加，第 353–357 行）**：`tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i))`（**普通 f32 乘法** + 累加补偿）。← 这就是「QᵀB 施加精度」与 A 分解不一致的根源候选。
+- `cpu_sim_main.cpp` 已支持 `--seed=`、`--m= --n= --k= --batch= --cores=`；已有逐元素对比与 `badIdx` 打印，但**只打印前 12 个、不输出 row/col/rel/超容差倍数、不按列分组、不写 json，且无 `--dump` 参数**。
+- solution 布局为 row-major `[n][k]`（见第 404 行 `ubSol.SetValue(i*mK+c, ...)`）：线性索引 `i` → `row = i / k`，`col = i % k`（batch=1 时 sol_idx=i）。
+- `build_variant.sh` 只 sed 替换 `HERE/PROJ/KERNEL_SRC/KERNEL_DIR` 四行，**main.cpp 固定用 `$HERE/cpu_sim_main.cpp`** ⇒ 自定义逐元素打印不能靠它，需复制 harness 到 /tmp 改 main 路径（见下）。
+
+## 有序步骤
+
+### Phase 0 — 定位探针（判据 0，核心科学结论）
+
+1. 复制 harness 到 /tmp（不越界）：
+   ```bash
+   rm -rf /tmp/vm3-VP-705 && mkdir -p /tmp/vm3-VP-705
+   cp -r /home/wzh/go/cannjudge/lstsq/local/cpu_sim /tmp/vm3-VP-705/cpu_sim
+   ```
+2. 修改 `/tmp/vm3-VP-705/cpu_sim/cpu_sim_main.cpp`（只改 /tmp 副本）：在 `bad_sol` 统计循环里（第 280–288 行附近），对每个超容差元素记录 `(sol_idx, row=i/k, col=i%k, got, want, rel, 超容差倍数=err/lim)`；循环结束后按 `col` 分组计数，写 `/home/wzh/go/verimode3/instances/VP-705/evidence/c2-mismatch.json` 和 `c2-hist.txt`（列号直方）。判定阈值保持 `ATOL=RTOL=1e-4`、`lim=ATOL+RTOL*|want|`。
+3. 编译运行（HERE 自动= /tmp 副本，KERNEL_SRC 指向 baseline）：
+   ```bash
+   cd /tmp/vm3-VP-705/cpu_sim
+   LSTSQ_KERNEL_SRC=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp \
+   LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-705/out \
+   bash build_and_run_lstsq.sh --m=320 --n=256 --k=12 --batch=1 --cores=1 --seed=7
+   ```
+   注意：n=256 的 sim 约 1–2GB，batch=1 安全；超预算/内存不足立即落 INCONCLUSIVE。
+4. 记录「列号分布」结论：失配元素 col 是否全部相同（同列），以及各列计数。预期 ≈12 个（V712 pr=3060/3072），但 seed=7 下可能不同，**以实测为准**（0 失配也算重要发现，但判据要求元素数≥1，需如实报告）。
+
+### Phase 1 — 构造变体（判据 1–5）
+
+5. 创建变体目录并复制基线：
+   ```bash
+   mkdir -p /home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-localize
+   cp -r /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-localize/code
+   ```
+6. **变体改动（此处为计划级假设，需 executor 依 Phase 0 结论落定）**：若 Phase 0 确认失配集中同一列且根因是 QᵀB 施加精度，则把 3b（第 353–357 行）的 `tsum_add(w, wC, v*c)` 改为与 3a 一致的 `tsum_mul(w, wC, ubV.GetValue(i), ubC.GetValue(i))`（精确乘法），单文件单变量改动。若 Phase 0 显示**不同列**，则假设被否证：仍保留一个最小单文件改动（如注释记录诊断结论）以满足判据 1 的「单文件 diff」，并在 result.json 的 `exploration` 写明否证结论。
+7. 生成 diff 到 evidence：
+   ```bash
+   diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code \
+             /home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-localize/code \
+     > /home/wzh/go/verimode3/instances/VP-705/evidence/diff.patch
+   ```
+   确认 diff 只含 `op_kernel/linalg_lstsq.cpp` 一个文件；记录实际 hunk 数。
+8. 本地两 shape（判据 2，输出全文贴 evidence）：
+   ```bash
+   bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-localize/code VP-705 --m=64 --n=16 --k=1 --batch=1 --cores=1
+   bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-localize/code VP-705 --m=64 --n=64 --k=8 --batch=1 --cores=1
+   ```
+   每条须 `[summary] PASS` 且 `bad_sol=0 bad_res=0`。
+9. 合规（判据 3）：
+   ```bash
+   python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py /home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-localize/code
+   ```
+   要求规则1+2 违规数 = 0。
+10. 真机编译门禁（判据 4）：
+    ```bash
+    bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-localize/code VP-705 --build-only
+    ```
+    记录 `REAL_RC=0`。
+
+### Phase 2 — 落产物
+
+11. 写 `/home/wzh/go/verimode3/instances/VP-705/result.json`（严格 schema；`submit_variant="W34-VP-705-c2-localize"`；`exploration` 必填，node_id 建议 `vp-705-c2-col-localize`，parent 建议 V712 相关节点或 `root`，status 依结论 done/dead_end/uncertain，summary ≤300 字含关键数值与「同列/不同列」结论）。
+12. 写 `notes.md`（3–10 行：测法、坑、复现命令）。
+13. 每完成一条判据先落一次 result.json；每条判据后检查 `/home/wzh/go/verimode3/STOP`，存在则立即收尾。
+
+## 关键触达文件
+
+- `/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp`（基线，只读）
+- `/home/wzh/go/cannjudge/lstsq/local/cpu_sim/{build_and_run_lstsq.sh,cpu_sim_main.cpp,shim/,linalg_lstsq_tiling.h}`（复制到 /tmp 改）
+- `/home/wzh/go/verimode3/tools/build_variant.sh`
+- `/home/wzh/go/cannjudge/lstsq/tools/compliance_check.py`
+- 写点：`/home/wzh/go/verimode3/instances/VP-705/`（result.json、evidence/、notes.md）与 `/tmp/vm3-VP-705-*`，以及变体目录 `/home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-localize/`
+
+## 风险 / 不确定点（已标注）
+
+- **变体改动内容存在真实歧义**：任务书标题称「0 额度·元素级定位」，执行入口又称「变体目录只放 report」，但判据 1/5 明确要求 `code` 存在、单文件 diff、`submit_variant` 填值。计划采用「先定位（Phase 0）→ 依结论构造单文件改动（Phase 1）」的主路径，并把「QᵀB 施加改 tsum_mul」标为待定位结果确认的假设。若 executor 在定位后仍无法确定合理改动，应如实判 INCONCLUSIVE 并说明缺什么。
+- **seed 敏感**：V712 的 12 失配来自平台 c2；判据指定 `seed=7`，实测失配数可能≠12，需如实记录，不猜测。
+- **main.cpp 自定义编译**：`build_variant.sh` 无法指定自定义 main，故 Phase 0 用 /tmp 副本 + `LSTSQ_KERNEL_SRC` 覆盖，绕开不改项目树；确认 /tmp 副本含 `shim/` 与头文件，否则 include 失败。
+
+## 验收标准（全部满足才 PASS）
+
+判据 0（c2-mismatch.json 存在、字段完整、元素数≥1、给出列号分布结论）+ 判据 1（单文件 diff）+ 判据 2（两 shape PASS 且 bad_sol=0 bad_res=0）+ 判据 3（规则1+2=0）+ 判据 4（REAL_RC=0）+ 判据 5（submit_variant=W34-VP-705-c2-localize、diff.patch 落 evidence、两条命令全文贴 evidence）。
+
+## 回滚
+
+无 yaml 配置改动，无需回滚。所有修改仅发生在 `/tmp/vm3-VP-705-*` 与新建变体目录，符合「不越界」纪律；基线 `W32-V712-nonzero-clear` 全程只读。
+  · 53854 tok · in 45259 (45056 cached / 203 new) · out 8595 (5830 reasoning) · ¥0.0533
+
+[deepseek · executing]
+[2m  ▎ thinking[0m
+  · 49042 tok · in 48820 (768 cached / 48052 new) · out 222 (35 reasoning) · ¥0.0485
+  -> bash {"command": "bash ~/go/cann-kb/entry.sh \"VP-705 c2 剩余12个失配元素 列定位 n=256 k=12 QᵀB 施加顺序 lstsq\" --campaign lstsq 2>&1 | he...
+  -> bash {"command": "ls /home/wzh/go/verimode3/instances/VP-705/ 2>&1; echo ---; ls /home/wzh/go/cannjudge/lstsq/work/ | head -4...
+  ⊘ bash exit 2 · execution · may be partial · command exited: exit status 2
+[2m  ▎ thinking[0m
+  · 50673 tok · in 50437 (49024 cached / 1413 new) · out 236 (49 reasoning) · ¥0.0029
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-705 && ls -la evidence logs && echo === && cat goal-card.md && echo ...
+  -> bash {"command": "ls -la /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/ && ls /home/wzh/go/cannjudg...
+[2m  ▎ thinking[0m
+  · 52547 tok · in 52394 (50560 cached / 1834 new) · out 153 (21 reasoning) · ¥0.0032
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/local/cpu_sim && wc -l cpu_sim_main.cpp cpu_sim_metrics.h build_and_run_lst...
+  -> bash {"command": "cat /home/wzh/go/verimode3/tools/build_variant.sh"}
+[2m  ▎ thinking[0m
+  · 55135 tok · in 54865 (52480 cached / 2385 new) · out 270 (210 reasoning) · ¥0.0040
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/local/cpu_sim/cpu_sim_main.cpp"}
+[2m  ▎ thinking[0m
+  · 63141 tok · in 62417 (55040 cached / 7377 new) · out 724 (335 reasoning) · ¥0.0099
+  -> todo_write {"todos": [{"content": "Phase 0：/tmp 复制 harness，加逐元素打印，跑 m=320 n=256 k=12 seed=7 定位失配元素并按列分组，产出 evidence/c2-mismatch.jso...
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel && sed -n 300,370p linalg_lstsq....
+[2m  ▎ thinking[0m
+  · 65614 tok · in 64532 (62464 cached / 2068 new) · out 1082 (941 reasoning) · ¥0.0055
+  -> bash {"command": "rm -rf /tmp/vm3-VP-705 && mkdir -p /tmp/vm3-VP-705 && cp -r /home/wzh/go/cannjudge/lstsq/local/cpu_sim /tmp...
+[2m  ▎ thinking[0m
+  · 69283 tok · in 65705 (65536 cached / 169 new) · out 3578 (1104 reasoning) · ¥0.0086
+  -> bash {"command": "cd /tmp/vm3-VP-705/cpu_sim && python3 - <<'EOF'\nimport io\np='cpu_sim_main.cpp'\ns=open(p).read()\n\n# 1) ...
+[2m  ▎ thinking[0m
+  · 69761 tok · in 69302 (69120 cached / 182 new) · out 459 (186 reasoning) · ¥0.0025
+  -> bash {"command": "cd /tmp/vm3-VP-705/cpu_sim && LSTSQ_KERNEL_SRC=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/cod...
+  · background bash started: bash-1 (cd /tmp/vm3-VP-705/cpu_sim && LSTSQ_KERNEL_SRC=/…)
+[2m  ▎ thinking[0m
+  · 69991 tok · in 69822 (69632 cached / 190 new) · out 169 (60 reasoning) · ¥0.0019
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel && grep -n \"tsum_mul\\|tsum_add...
+  · 70900 tok · in 70859 (69888 cached / 971 new) · out 41 · ¥0.0025
+  -> bash_output {"job_id": "bash-1"}
+[2m  ▎ thinking[0m
+  · 71002 tok · in 70922 (70784 cached / 138 new) · out 80 (18 reasoning) · ¥0.0017
+  -> bash {"command": "sed -n 1,80p /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py"}
+[2m  ▎ thinking[0m
+  · 72099 tok · in 71919 (70912 cached / 1007 new) · out 180 (119 reasoning) · ¥0.0028
+  -> wait {"job_ids": ["bash-1"], "timeout_seconds": 600}
+  · background bash finished: bash-1
+[2m  ▎ thinking[0m
+  · 73395 tok · in 72484 (72064 cached / 420 new) · out 911 (791 reasoning) · ¥0.0037
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq && grep -rn \"c2\" --include=*.md --include=*.py --include=*.json -l explor...
+  · 73748 tok · in 73654 (73344 cached / 310 new) · out 94 · ¥0.0020
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq && grep -rn \"cond\" explore/lstsq/g04-c2-residual.md | head -20; echo ===;...
+  · 74053 tok · in 73963 (73728 cached / 235 new) · out 90 · ¥0.0019
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances && ls VP-504/ 2>/dev/null && cat VP-504/result.json 2>/dev/null | head ...
+[2m  ▎ thinking[0m
+  · 77492 tok · in 75965 (73984 cached / 1981 new) · out 1527 (1291 reasoning) · ¥0.0065
+  -> bash {"command": "cd /tmp/vm3-VP-705/cpu_sim && nohup env LSTSQ_KERNEL_SRC=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero...
+  ⊘ bash execution · may be partial · exec: WaitDelay expired before I/O complete
+[2m  ▎ thinking[0m
+  · 77633 tok · in 77522 (77312 cached / 210 new) · out 111 (39 reasoning) · ¥0.0020
+  -> bash {"command": "sleep 5; pgrep -af \"app_cpu|g\\+\\+|build_and_run\" | head; ls -la /tmp/vm3-VP-705/"}
+[2m  ▎ thinking[0m
+  · 87792 tok · in 87006 (77568 cached / 9438 new) · out 786 (633 reasoning) · ¥0.0126
+  -> bash {"command": "set -e\nVD=/home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-localize\nmkdir -p $VD\nrm -rf $VD/code\ncp -r /...
+  · 176650 tok · in 175656 (175360 cached / 296 new) · out 994 · ¥0.0058
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-localize/code/op_kernel && python3 - <<'EOF'\np='linalg_...
+[2m  ▎ thinking[0m
+  · 89042 tok · in 88875 (88320 cached / 555 new) · out 167 (44 reasoning) · ¥0.0027
+  -> bash {"command": "python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py /home/wzh/go/cannjudge/lstsq/work/W34-VP-705...
+[2m  ▎ thinking[0m
+  · 89478 tok · in 89383 (88960 cached / 423 new) · out 95 (26 reasoning) · ¥0.0024
+  -> bash {"command": "tail -20 /tmp/vm3-VP-705/run-c2-cond1e3.log; echo ---; pgrep -c app_cpu"}
+[2m  ▎ thinking[0m
+  · 89910 tok · in 89546 (89344 cached / 202 new) · out 364 (143 reasoning) · ¥0.0027
+  -> bash {"command": "cd /home/wzh/go/verimode3 && { bash tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-...
+  · background bash started: bash-2 (cd /home/wzh/go/verimode3 && { bash tools/build_…)
+  · 180064 tok · in 179942 (179456 cached / 486 new) · out 122 · ¥0.0043
+  -> wait {"job_ids": ["bash-2"], "timeout_seconds": 420}
+  · background bash finished: bash-2
+[2m  ▎ thinking[0m
+  · 90503 tok · in 90194 (89984 cached / 210 new) · out 309 (41 reasoning) · ¥0.0026
+  -> bash {"command": "cd /home/wzh/go/verimode3 && { bash tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-...
+  -> bash {"command": "tail -12 /tmp/vm3-VP-705/run-c2-cond1e3.log"}
+  · background bash started: bash-3 (cd /home/wzh/go/verimode3 && { bash tools/build_…)
+[2m  ▎ thinking[0m
+  · 91022 tok · in 90625 (90368 cached / 257 new) · out 397 (336 reasoning) · ¥0.0029
+  -> wait {"job_ids": ["bash-3"], "timeout_seconds": 420}
+  · background bash finished: bash-3
+[2m  ▎ thinking[0m
+  · 91312 tok · in 91183 (91008 cached / 175 new) · out 129 (28 reasoning) · ¥0.0023
+  -> bash {"command": "tail -14 /tmp/vm3-VP-705/run-c2-cond1e3.log; echo ---; ls -la /tmp/vm3-VP-705/*.json /tmp/vm3-VP-705/*.txt ...
+  ⊘ bash exit 1 · execution · may be partial · command exited: exit status 1
+[2m  ▎ thinking[0m
+  · 92225 tok · in 91670 (91264 cached / 406 new) · out 555 (289 reasoning) · ¥0.0033
+  -> bash {"command": "cd /tmp/vm3-VP-705/cpu_sim && nohup env LSTSQ_KERNEL_SRC=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero...
+  · background bash started: bash-4 (cd /tmp/vm3-VP-705/cpu_sim && nohup env LSTSQ_KE…)
+  · 92462 tok · in 92286 (92032 cached / 254 new) · out 176 · ¥0.0024
+  -> bash {"command": "cd /home/wzh/go/verimode3 && bash tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-lo...
+[2m  ▎ thinking[0m
+  · 92809 tok · in 92529 (92288 cached / 241 new) · out 280 (195 reasoning) · ¥0.0026
+  -> bash {"command": "ls /home/wzh/go/verimode3/tools/ | head -30; grep -rln \"REAL_RC\" /home/wzh/go/verimode3/tools/ 2>/dev/nul...
+  ! background bash failed: needs attention
+  · 93134 tok · in 93038 (92800 cached / 238 new) · out 96 · ¥0.0023
+  -> bash {"command": "grep -rn \"REAL_RC\\|real_build\\|bisheng\" /home/wzh/go/verimode3/tools/*.sh | head -20; echo ===; ls /hom...
+  · 93234 tok · in 93168 (92928 cached / 240 new) · out 66 · ¥0.0022
+  -> bash {"command": "sed -n 1,80p /home/wzh/go/cannjudge/lstsq/tools/submit_gate_lstsq.sh"}
+[2m  ▎ thinking[0m
+  · 94640 tok · in 94456 (93184 cached / 1272 new) · out 184 (107 reasoning) · ¥0.0035
+  -> bash {"command": "ls /home/wzh/go/verimode3/STOP 2>&1; tail -3 /tmp/vm3-VP-705/run-c2-cond1e4.log"}
+  · 95271 tok · in 94730 (94592 cached / 138 new) · out 541 · ¥0.0031
+  -> bash {"command": "cp /tmp/vm3-VP-705/run-c2.log /home/wzh/go/verimode3/instances/VP-705/evidence/log-probe-cond1e2.log; cp /t...
+  · 95350 tok · in 95289 (95104 cached / 185 new) · out 61 · ¥0.0022
+  -> wait {"job_ids": ["bash-4"], "timeout_seconds": 300}
+[2m  ▎ thinking[0m
+  · 95532 tok · in 95402 (95232 cached / 170 new) · out 130 (57 reasoning) · ¥0.0023
+  -> bash {"command": "sleep 60; tail -6 /tmp/vm3-VP-705/run-c2-cond1e4.log; echo ---; pgrep -c app_cpu"}
+  · 95688 tok · in 95600 (95360 cached / 240 new) · out 88 · ¥0.0023
+  -> bash {"command": "sleep 90; tail -8 /tmp/vm3-VP-705/run-c2-cond1e4.log; echo ---; ls /tmp/vm3-VP-705/c2-cond1e4.* 2>&1"}
+[2m  ▎ thinking[0m
+  · 96731 tok · in 95996 (95616 cached / 380 new) · out 735 (461 reasoning) · ¥0.0038
+  -> bash {"command": "cd /tmp/vm3-VP-705/cpu_sim && nohup env LSTSQ_KERNEL_SRC=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero...
+  · 193842 tok · in 193500 (193024 cached / 476 new) · out 342 · ¥0.0050
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-705/evidence && cp /tmp/vm3-VP-705/c2-cond1e4.json c2-mismatch-cond1...
+[2m  ▎ thinking[0m
+  · 97654 tok · in 97345 (96896 cached / 449 new) · out 309 (212 reasoning) · ¥0.0030
+  -> bash {"command": "sleep 150; tail -30 /tmp/vm3-VP-705/run-c2-cond1e6.log | grep -E \"elem|col hist|col conclusion|\\[result\\...
+  ⊘ bash exit -1 · timeout · may be partial · command timed out (> 2m0s)
+  · 97770 tok · in 97678 (97536 cached / 142 new) · out 92 · ¥0.0023
+  -> bash {"command": "tail -30 /tmp/vm3-VP-705/run-c2-cond1e6.log | grep -E \"elem|col hist|col conclusion|\\[result\\]|\\[summar...
+[2m  ▎ thinking[0m
+  · 99638 tok · in 98161 (97664 cached / 497 new) · out 1477 (1258 reasoning) · ¥0.0054
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-705/evidence && cp /tmp/vm3-VP-705/run-c2-cond1e6.log log-probe-cond...
+[2m  ▎ thinking[0m
+  · 103158 tok · in 100434 (99584 cached / 850 new) · out 2724 (437 reasoning) · ¥0.0083
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-705 && cat > result.json <<'EOF'\n{\n  \"vp\": \"VP-705\",\n  \"verd...
+[2m  ▎ thinking[0m
+  · 103858 tok · in 103180 (103040 cached / 140 new) · out 678 (304 reasoning) · ¥0.0036
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-705 && python3 - <<'EOF'\nimport json\nd=json.load(open('result.json...
+[2m  ▎ thinking[0m
+  · 104443 tok · in 103876 (103680 cached / 196 new) · out 567 (232 reasoning) · ¥0.0034
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-705 && python3 - <<'EOF'\nimport json\nd=json.load(open('result.json...
+[2m  ▎ thinking[0m
+  · 209850 tok · in 208914 (208640 cached / 274 new) · out 936 (276 reasoning) · ¥0.0063
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-705 && python3 - <<'EOF'\nimport json\nd=json.load(open('result.json...
+  · 105427 tok · in 105092 (104832 cached / 260 new) · out 335 · ¥0.0030
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-705 && python3 - <<'EOF'\nimport json\nd=json.load(open('result.json...
+[2m  ▎ thinking[0m
+  · 106481 tok · in 105446 (105216 cached / 230 new) · out 1035 (48 reasoning) · ¥0.0044
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-705 && cat > notes.md <<'EOF'\n# VP-705 · c2 剩余 12 个元素级定位（0 额度）\n\n-...
+[2m  ▎ thinking[0m
+  · 107222 tok · in 106995 (106368 cached / 627 new) · out 227 (119 reasoning) · ¥0.0032
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-705/evidence && cat local-m64-n16-k1.log; echo =====; cat local-m64-...
+  ⊘ bash exit 2 · execution · may be partial · command exited: exit status 2
+[2m  ▎ thinking[0m
+  · 109479 tok · in 108278 (107136 cached / 1142 new) · out 1201 (301 reasoning) · ¥0.0057
+  -> complete_step {"step": "Phase 0：/tmp 复制 harness，加逐元素打印，跑 m=320 n=256 k=12 seed=7 定位失配元素并按列分组", "step_index": 1, "result": "在 /tmp 副本 h...
+  ⊘ complete_step evidence 1: verification command "cd /tmp/vm3-VP-705/cpu_sim && LSTSQ_KERNEL_SRC=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-705/out6 LSTSQ_ELEM_DUMP=/home/wzh/go/verimode3/instances/VP-705/evidence/c2-mismatch.json LSTSQ_HIST_DUMP=/home/wzh/go/verimode3/instances/VP-705/evidence/c2-hist.txt bash build_and_run_lstsq.sh --m=320 --n=256 --k=12 --batch=1 --cores=1 --seed=7 --retries=1 --cond=1e6" has no matching successful receipt — cite the command exactly as it ran in the session; commands that ran: ["cd /home/wzh/go/verimode3/instances/VP-705 && cat > notes.md <<'EOF'\n# VP-705 ·…" "cd /home/wzh/go/verimode3/instances/VP-705 && python3 - <<'EOF'\nimport json\nd=js…" "cd /home/wzh/go/verimode3/instances/VP-705 && python3 - <<'EOF'\nimport json\nd=js…" "cd /home/wzh/go/verimode3/instances/VP-705 && python3 - <<'EOF'\nimport json\nd=js…" "cd /home/wzh/go/verimode3/instances/VP-705 && python3 - <<'EOF'\nimport json\nd=js…" "cd /home/wzh/go/verimode3/instances/VP-705 && cat > result.json <<'EOF'\n{\n  \"vp\"…" "cd /home/wzh/go/verimode3/instances/VP-705/evidence && cp /tmp/vm3-VP-705/run-c2…" "tail -30 /tmp/vm3-VP-705/run-c2-cond1e6.log | grep -E \"elem|col hist|col conclus…" "bash ~/go/cann-kb/entry.sh \"VP-705 c2 剩余12个失配元素 列定位 n=256 k=…" "cd /home/wzh/go/verimode3/instances/VP-705 && ls -la evidence logs && echo === &…" "ls -la /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/ …" "cd /home/wzh/go/cannjudge/lstsq/local/cpu_sim && wc -l cpu_sim_main.cpp cpu_sim_…"] — pick the matching one and retry complete_step; todo 1 "Phase 0：/tmp 复制 harness，加逐元素打印，跑 m=320 n=256 k=12 seed=7 定位失配元素并按列分组，产出 evidence/c2-mismatch.json + c2-hist.txt" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 112521 tok · in 110215 (109440 cached / 775 new) · out 2306 (1199 reasoning) · ¥0.0076
+  -> complete_step {"evidence": [{"command": "cd /tmp/vm3-VP-705/cpu_sim && LSTSQ_KERNEL_SRC=/home/wzh/go/cannjudge/lstsq/work/W32-V712-non...
+  ⊘ complete_step evidence 3: file paths have no matching successful read/write receipt in this turn; files touched this turn: ["/home/wzh/go/cannjudge/lstsq/local/cpu_sim/cpu_sim_main.cpp"] — cite one as it actually ran, or run the check now; todo 1 "Phase 0：/tmp 复制 harness，加逐元素打印，跑 m=320 n=256 k=12 seed=7 定位失配元素并按列分组，产出 evidence/c2-mismatch.json + c2-hist.txt" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 112938 tok · in 112669 (112512 cached / 157 new) · out 269 (157 reasoning) · ¥0.0029
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-705/evidence/c2-mismatch.json"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-705/evidence/c2-hist.txt"}
+  · 229179 tok · in 227154 (226304 cached / 850 new) · out 2025 · ¥0.0094
+  -> complete_step {"evidence": [{"command": "cd /tmp/vm3-VP-705/cpu_sim && LSTSQ_KERNEL_SRC=/home/wzh/go/cannjudge/lstsq/work/W32-V712-non...
+  -> todo_write {"todos":[{"content":"Phase 0：/tmp 复制 harness，加逐元素打印，跑 m=320 n=256 k=12 seed=7 定位失配元素并按列分组，产出 evidence/c2-mismatch.json ...
+[2m  ▎ thinking[0m
+  · 115119 tok · in 114719 (114560 cached / 159 new) · out 400 (340 reasoning) · ¥0.0033
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-705/evidence/diff.patch"}
+  · 116340 tok · in 115655 (115072 cached / 583 new) · out 685 · ¥0.0043
+  -> complete_step {"evidence": [{"command": "diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /home/wzh/go/cannjudg...
+  -> todo_write {"todos":[{"content":"Phase 0：/tmp 复制 harness，加逐元素打印，跑 m=320 n=256 k=12 seed=7 定位失配元素并按列分组，产出 evidence/c2-mismatch.json ...
+[2m  ▎ thinking[0m
+  · 116632 tok · in 116444 (116224 cached / 220 new) · out 188 (70 reasoning) · ¥0.0029
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-705/evidence/local-m64-n16-k1.log"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-705/evidence/local-m64-n64-k8.log"}
+  · 118174 tok · in 117423 (116608 cached / 815 new) · out 751 · ¥0.0046
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3 && { bash tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/...
+  -> todo_write {"todos":[{"content":"Phase 0：/tmp 复制 harness，加逐元素打印，跑 m=320 n=256 k=12 seed=7 定位失配元素并按列分组，产出 evidence/c2-mismatch.json ...
+[2m  ▎ thinking[0m
+  · 118526 tok · in 118267 (118016 cached / 251 new) · out 259 (149 reasoning) · ¥0.0031
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-705/evidence/compliance-check.log"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-705/evidence/real-build.log"}
+  · 119578 tok · in 118971 (118400 cached / 571 new) · out 607 · ¥0.0042
+  -> complete_step {"evidence": [{"command": "python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py /home/wzh/go/cannjudge/lstsq/w...
+  -> todo_write {"todos":[{"content":"Phase 0：/tmp 复制 harness，加逐元素打印，跑 m=320 n=256 k=12 seed=7 定位失配元素并按列分组，产出 evidence/c2-mismatch.json ...
+[2m  ▎ thinking[0m
+  · 120048 tok · in 119674 (119424 cached / 250 new) · out 374 (199 reasoning) · ¥0.0034
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-705 && python3 -c \"\nimport json\nd=json.load(open('result.json'))\...
+  ⊘ bash preflight · not executed · blocked: non-terminal inline interpreter command
+  · 120294 tok · in 120122 (119936 cached / 186 new) · out 172 · ¥0.0029
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-705 && python3 -c \"\nimport json\nd=json.load(open('result.json'))\...
+  ⊘ bash preflight · not executed · blocked: non-terminal inline interpreter command
+  · 120521 tok · in 120368 (120192 cached / 176 new) · out 153 · ¥0.0029
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-705 && python3 -c \"\nimport json\nd=json.load(open('result.json'))\...
+  · 120705 tok · in 120585 (120448 cached / 137 new) · out 120 · ¥0.0028
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-705/result.json", "limit": 12}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-705/notes.md"}
+  · 123157 tok · in 122682 (120704 cached / 1978 new) · out 475 · ¥0.0053
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-705 && python3 -c \"\nimport json\nd=json.load(open('r...
+  -> todo_write {"todos":[{"content":"Phase 0：/tmp 复制 harness，加逐元素打印，跑 m=320 n=256 k=12 seed=7 定位失配元素并按列分组，产出 evidence/c2-mismatch.json ...
+[2m  ▎ thinking[0m
+  · 123451 tok · in 123239 (123008 cached / 231 new) · out 212 (117 reasoning) · ¥0.0031
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-705 && ls -la result.json notes.md && ls evidence && echo \"STOP:\" ...
+VP-705 已完成，`result.json` 与全部证据已落盘。
+
+## 结论
+
+**判据 0–5 全部满足（verdict=PASS），但待验证假设被否证。**
+
+### 判据 0：元素级定位（核心科学结论）
+harness 无 `--dump`，故把 `local/cpu_sim/` 复制到 `/tmp/vm3-VP-705/cpu_sim`（只改 /tmp 副本），在 bad_sol 统计里收集 `(sol_idx,row,col,got,want,rel,over=err/lim)` 并按列分组写 json/hist（阈值仍 ATOL=RTOL=1e-4，patch 落 evidence）。
+
+基线 V712，`m=320 n=256 k=12 batch=1 seed=7`：
+
+| cond | bad_sol / 3072 | 列分布 | margin |
+|---|---|---|---|
+| 1e2（默认） | 0 | — | 0.337 |
+| 1e3 | 0 | — | 0.826 |
+| 1e4 | 2 | col2=1, col3=1 → distinct_cols=2 | 3.70 |
+| 1e6 | 4 | col0=1, col2=1, col3=1, col9=1 → distinct_cols=4 | 16.36 |
+
+- 平台 c2 的 12 个失配在本地默认数据下**复现不出**（0 失配）；
+- 抬 cond 复现出的失配元素**分散在 2–4 个不同列**（`same_column=false`），同一元素 `(row=184,col=2)` 在两档都失配（over 3.70→16.36），呈单点敏感而非整列偏移
+⇒ 「12 个失配全落同一列、源于该列 QᵀB 施加顺序」在本地被否证，与已知卡 `wave:W23:VP-504`「按列不聚集」一致。
+
+### 判据 1–5
+- 变体 `W34-VP-705-c2-localize`：`diff -ruN` **仅 `op_kernel/linalg_lstsq.cpp`、1 个 hunk**，3b 的 QᵀB 内积 `tsum_add(w,wC,V*C)` → `tsum_mul(w,wC,V,C)`（与 3a 对齐）；
+- 两 shape 本地 `[summary] PASS`、`bad_sol=0 bad_res=0`（margin 0.004 / 0.111），完整输出在 `evidence/local-m64-*.log`；
+- `compliance_check` 规则1+2=0、RC=0；`--build-only` REAL_RC=0（注意：这是 tikicpulib g++ 编译门禁，未过 bisheng）；
+- `submit_variant=W34-VP-705-c2-localize`，`diff.patch` 落 evidence/，notes.md 10 行。
+
+回灌：`lstsq:vp-705-c2-col-localize`（parent `lstsq:g04-c2-residual`，status `dead_end`，summary 291 字符含 MULTI_COLUMN 数值）。
+  · 124367 tok · in 123632 (123392 cached / 240 new) · out 735 · ¥0.0042
+===== 2026-10-22T08:41:52+08:00 exit rc=0 =====

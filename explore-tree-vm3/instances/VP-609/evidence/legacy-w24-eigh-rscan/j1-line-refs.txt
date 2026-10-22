@@ -1,0 +1,28 @@
+### J1 · 转置块参数 R 的定位（基线 submit/code，md5 936c99bc…，3208 行）
+## 结论：kernel 中不存在 'const uint32_t R'（grep 命中 0）；R 的等价物是两处硬编码魔数 16。
+
+## A. 形参声明 / 定义 / 使用点（形参名 CB）
+ 2481: __aicore__ inline void M1DBacktransformGm(const TfCtx& t, int64_t ZB, int64_t VB, int64_t TB,
+ 2482:                                           int64_t n, __gm__ float* qGm, int64_t CB);
+ 2533: __aicore__ inline void M1DBacktransformGm(const TfCtx& t, int64_t ZB, int64_t VB, int64_t TB,
+ 2534:                                           int64_t n, __gm__ float* qGm, int64_t CB) {
+ 2537:     const int64_t outBase = 0;              // CB*n 个 TwoFloat
+ 2538:     const int64_t vRowBase = CB * n;        // n 个 TwoFloat
+ 2542:     for (int64_t col0 = 0; col0 < n; col0 += CB) {
+ 2543:         const int64_t cb = ((n - col0) < CB) ? (n - col0) : CB;
+ 2546:             DataCopyExtParams cp(1, (uint32_t)(n * 2 * sizeof(float)), 0, 0, 0);
+ 2552:         // 2) k 倒序（VB 行每次 1 次连续 DMA）
+ 2559:                 DataCopyPad(raw[2 * (vRowBase)], gVB[2 * (k * n)], cp, pad);
+ 2535:     LocalTensor<float> raw = *t.ub2;
+ 2374:     LocalTensor<float> raw = *t.ub2;
+
+## B. 两处魔数 16（R 的真实取值来源）
+ 2487:         M1DBacktransformGm(t, ZB, VB, TB, n, qGm, 16);
+ 2852:     const int64_t bktFloats = (n > 128) ? (16 * n * 2 + n * 2) : 4;
+
+## C. 共享 UB 缓冲绑定与守卫
+ 3048:             TfCtx tGm{nullptr, ws, (n > 128) ? &Bkt : nullptr, nullptr, 0, 0};
+ 2855:     if (ubFloats * 4 + iFloats * 4 > (int64_t)EIGH_UB_USABLE) {
+ 2860:     if (n > 200) {
+ 2861:         return;
+ 2862:     }

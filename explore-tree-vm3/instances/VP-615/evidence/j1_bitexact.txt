@@ -1,0 +1,31 @@
+# J1 · 改 K 不改变数值（bit 级 FNV-1a 64 指纹）
+# 环境：eigh CPU 仿真 harness (tikicpulib)，n=16 batch=1 cores=1 case=random
+# harness 入口：scripts/build_and_run_local.sh（= eigh/work/cpu_sim/build_and_run.sh 的本地副本，
+#   仅两处修正：① -I$TILING_DIR 提前（否则 host/kernel 用不同 tiling 头 → n/batch 读反，
+#   证据 evidence/err_tiling_order_naive_harness.txt）；② main 用本实例 scripts/cpu_sim_main_local.cpp
+#   （项目真实 tiling 头字段，+ [fp] 指纹打印）。kernel 侧 0 改动。)
+
+## A. 基底二进制（safe128，**无** WALLPROBE 段）= /tmp/vm3-VP-615-cpub/app_cpu
+
+| 二进制 | WALLPROBE_K_CPU | w_fnv1a64 | V_fnv1a64 | cpu_wall_ms(min of 2) |
+|---|---|---|---|---|
+| base(无该段) | — | 27d5681ab8fa6fdc | 27c8905b7a7e4fd8 | 179.272 (repeat=1) |
+| wallprobe | K=0 | 27d5681ab8fa6fdc | 27c8905b7a7e4fd8 | 88.885 |
+| wallprobe | K=1000 | 27d5681ab8fa6fdc | 27c8905b7a7e4fd8 | 482.045 |
+| wallprobe | K=2000 | 27d5681ab8fa6fdc | 27c8905b7a7e4fd8 | 907.646 |
+| wallprobe | K=4000 | 27d5681ab8fa6fdc | 27c8905b7a7e4fd8 | 1532.563 |
+| wallprobe | K=8000 | 27d5681ab8fa6fdc | 27c8905b7a7e4fd8 | 3124.598 |
+
+⇒ 5 个 K 档（0/1000/2000/4000/8000）+ 基底二进制，w/V 指纹**全部逐位相同**：
+   w=27d5681ab8fa6fdc  V=27c8905b7a7e4fd8（含 NaN 位模式在内的原始字节）
+
+## B. 探针段的静态安全论证
+- 插入点：Process() 的 for(b=batchStart; b<batch; …) 循环**之后**（diff 见 evidence/diff_base_vs_wallprobe.patch，仅 54 行新增）
+- 之前已全部完成：eigenvalues→gW、eigenvectors→gV 的 GM 写回；之后无任何计算/GM 写
+- 循环体只做 GM→UB 读（gWp 指向自己的输入 A），覆盖的 UB A 段在循环外已无读者
+- n>128 守卫原样：1 处，行内容与基底逐字节相同（diff 中无 -/+ 行）
+
+## C. 本地 crit3 FAIL 的说明（与 K 无关）
+base 与变体的 crit2/crit3/crit4 数值完全相同（1.533173e-07 / 1.398058e+00 / 9.234514e-08）。
+crit3 在本地 harness 上恒 FAIL 而真机 tc0/3/6/9 是 Pass（CHANGELOG Round 1）⇒ 本地 Judge 的 V 布局
+约定（行/列主序）与 kernel 输出不同，属 harness 已知差异；本实验只做 A/B 对照，不依赖 crit 绝对值。

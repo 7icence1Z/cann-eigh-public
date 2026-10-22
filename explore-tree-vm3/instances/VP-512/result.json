@@ -1,0 +1,335 @@
+{
+  "node_id": "g12-sync-audit",
+  "vp": "VP-512",
+  "mode": "Standard_Mode_Three",
+  "subject": "/home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp",
+  "subject_lines": 410,
+  "verdict": "NO_RACE",
+  "verdict_confidence": "high",
+  "one_line": "同步边完整无竞态（25 组 SetFlag/WaitFlag 全配对、3 事件槽串行复用、四类高风险点全部排除且实验证伪），nk-1 异常是 f32 相对误差恰好落在 RTOL=1e-4 边界的数值问题，可被真机 ×1.0001 与本地 nouzero（worst_rel=1.026e-04，margin=0.042）双向交叉印证。",
+  "criteria": [
+    {
+      "id": "J1",
+      "title": "静态审计：全部 SetFlag/WaitFlag 对 + DMA/计算流水",
+      "status": "PASS",
+      "result": "列出 25 组配对（任务书估算 L125-160/L540-566/L567-640 → 实际 L137-386）。3 个事件槽 evR=EVENT_ID0(MTE2_S)/evW=EVENT_ID1(S_MTE3)/evD=EVENT_ID2(MTE3_S)，全部 SetFlag 在下一行被 WaitFlag 消费，槽位严格串行复用，无两次在途 SetFlag、无孤立事件。",
+      "evidence": "evidence/sync_matrix.md",
+      "key_facts": {
+        "event_slots": 3,
+        "setflag_count": 25,
+        "waitflag_count": 25,
+        "unpaired": 0,
+        "stage_pairs": {
+          "seg0_colnorm_A": "138/139",
+          "seg1_transposeA": "154/155, 162/163, 169/170",
+          "seg1b_colscale": "183/184, 188/189, 191/192",
+          "seg2_transposeB": "200/201, 208/209, 215/216",
+          "seg3_QR": "225/226, 260/261, 270/271, 273/274, 281/282, 291/292, 294/295, 300/301, 303/304",
+          "seg4_backsub": "313/314, 318/319",
+          "solution_writeback": "341/342, 345/346",
+          "seg5_residuals": "364/365, 373/374, 381/382, 385/386"
+        },
+        "ub_usage_bytes": 8704,
+        "ub_capacity_bytes": 196608,
+        "ub_overflow": false
+      }
+    },
+    {
+      "id": "J2a",
+      "title": "solution 写回 (S_MTE3→DataCopyPad→MTE3_S) 与紧随的 residuals 读 mWs 是否重叠",
+      "status": "PASS",
+      "verdict": "NO_RACE",
+      "reasoning": "写 mSolGm / 读 mWs 是不同 GM 分配（L42 vs L50）；MTE3 vs MTE2 不同通道；源 UB 不同（ubSol vs ubCol）。L345-346 的 MTE3_S evD 显式等写回落盘，不依赖编译器自动插入。ubSol 在 residuals 的 GetValue(L366) 与 L332/L337 的 SetValue 同属 S pipe，程序序保序，无需事件。",
+      "code_refs": [
+        "L42",
+        "L50",
+        "L332",
+        "L337",
+        "L341-342",
+        "L344",
+        "L345-346",
+        "L363",
+        "L366"
+      ],
+      "evidence": "evidence/j2_j3_j4_j5.md#a"
+    },
+    {
+      "id": "J2b",
+      "title": "residuals 里 ubSol.GetValue(S) 与 mResGm 的 MTE3 写是否共享事件导致误放行",
+      "status": "PASS",
+      "verdict": "NO_RACE",
+      "reasoning": "L366 是纯标量 UB 读，不产生也不消费 HardEvent。L384 的 MTE3 搬运源是 ubV（L380 独立 SetValue），与 ubSol 不同 buffer。每列由 L381-382(S_MTE3) + L385-386(MTE3_S) 自成闭环，槽位在 WaitFlag 处归还。",
+      "code_refs": [
+        "L366",
+        "L380",
+        "L381-382",
+        "L384",
+        "L385-386"
+      ],
+      "evidence": "evidence/j2_j3_j4_j5.md#b"
+    },
+    {
+      "id": "J2c",
+      "title": "ubC/ubV 在 QR 3a/3b 与 residuals 之间复用是否有未等待的 MTE2_S",
+      "status": "PASS",
+      "verdict": "NO_RACE",
+      "reasoning": "QR 3a/3b 每列都是 MTE2_S(L260/281) → S 读改写 → S_MTE3(L270/291) → MTE3 写回 → MTE3_S(L273/294) 的完整三段，无一次裸 DataCopyPad。ubC 进 residuals 前在 L355/L359 重新 SetValue 初始化；ubV 在 QR 中只作标量读源（从不是 DMA 目的），residuals 由 L380 整体覆写，前后隔着 L298-305/L309-334/L340-347 三段完整同步。",
+      "code_refs": [
+        "L251-253",
+        "L259-262",
+        "L270-274",
+        "L280-295",
+        "L298-305",
+        "L309-334",
+        "L340-347",
+        "L355",
+        "L359",
+        "L380"
+      ],
+      "evidence": "evidence/j2_j3_j4_j5.md#c"
+    },
+    {
+      "id": "J2d",
+      "title": "cpS 长度 n*k*4 非 32B 对齐 / solBase=b*n*k 非对齐 是否触发 DataCopyPad 对齐退化",
+      "status": "PASS",
+      "verdict": "NO_RACE_NO_DEGRADATION",
+      "reasoning": "blockLen 是字节数，DataCopyPad 本就允许非 32B 整数倍长度（尾部 pad）；真约束是 GM 起始地址对齐。实验直接跑非对齐组合：n*k=252(n%8=4,batch=2, solBase=1008B 非对齐) 与 n*k=189(n%8=5,batch=3) 下 bad_sol 恒为 1，且该 1 个就是被 SetValue(0) 改写的 nk-1（dump 证实 v228 vs nouzero 恰好只差 sol[255]/sol[503]）。无任何尾部元素被吞或错位。",
+      "experiments": [
+        {
+          "args": "m=128 n=64 k=4 b=1",
+          "nk": 256,
+          "nk_mod8": 0,
+          "batch": 1,
+          "bad_sol": 1
+        },
+        {
+          "args": "m=128 n=64 k=4 b=2",
+          "nk": 256,
+          "nk_mod8": 0,
+          "batch": 2,
+          "bad_sol": 1
+        },
+        {
+          "args": "m=128 n=63 k=4 b=2",
+          "nk": 252,
+          "nk_mod8": 4,
+          "batch": 2,
+          "solbase_bytes": 1008,
+          "solbase_aligned32": false,
+          "bad_sol": 1
+        },
+        {
+          "args": "m=128 n=63 k=3 b=3",
+          "nk": 189,
+          "nk_mod8": 5,
+          "batch": 3,
+          "solbase_aligned32": false,
+          "bad_sol": 1
+        }
+      ],
+      "caveat": "tikicpulib 是顺序功能仿真，可能对非对齐起始地址宽容；但真机 8 个 case 均为 total-1（若整段错位，pr 会远低于 total-1），两独立证据同向。",
+      "code_refs": [
+        "L126",
+        "L343",
+        "L344",
+        "L6-7"
+      ],
+      "evidence": "evidence/sim_runs.txt, evidence/j2_j3_j4_j5.md#d"
+    },
+    {
+      "id": "J3",
+      "title": "产出加固变体并 dump 逐位对照",
+      "status": "PASS",
+      "variant": "/home/wzh/go/cannjudge/lstsq/work/W23-V512-sync1/code",
+      "changes": [
+        "solution 写回拆为「32B 对齐主段 + 尾部独立三段边」，nk-1 落在尾部段，使 SetValue(nk-1) 与写回绑在同一条显式 S_MTE3→MTE3_S 边上",
+        "写回后追加一条独立 MTE3_S evD 完成边，作为 residuals 的硬边界",
+        "数值路径零改动"
+      ],
+      "bitwise_equivalence": {
+        "v228_vs_sync1_nk256": {
+          "elements": 256,
+          "bitwise_diff": 0
+        },
+        "v228_vs_sync1_nk252_tail_path": {
+          "elements": 504,
+          "bitwise_diff": 0
+        },
+        "note": "不仅「除 nk-1 外一致」，而是全部 760 个元素逐位完全一致"
+      },
+      "sim_results": {
+        "sync1_m128_n64_k4_b1": "sol_worst_rel=1.000e+00 bad_sol=1 (与 V228 同)",
+        "sync1_m128_n63_k3_b3": "sol_worst_rel=1.000e+00 bad_sol=1 (与 V228 同)"
+      },
+      "evidence": "evidence/diff_sync1.patch, evidence/d_v228_n256.txt, evidence/d_sync1_n256.txt, evidence/d_v228_n252.txt, evidence/d_sync1_n252.txt"
+    },
+    {
+      "id": "J4",
+      "title": "死因判定 + 剩余可解释项",
+      "status": "PASS",
+      "root_cause": "nk-1 的 f32 相对误差恰好落在 RTOL=1e-4 边界（本地 worst_rel=1.026e-04, margin=0.042），属数值问题，非同步竞态",
+      "why_not_sync": [
+        "25 组事件全配对相邻，无孤立/在途 SetFlag",
+        "所有 DMA 的源 UB 与目标 GM 均不相交，无同一存储的并发读写",
+        "ubSol 的 S 写与 S 读同 pipe，程序序保序，本不需事件",
+        "竞态会表现为成段大误差 + 跨运行抖动；实测 V228 连续 4 次 attempt 数值完全一致（margin=9815.568 恒定），nouzero 稳定 PASS"
+      ],
+      "decisive_experiment": {
+        "variant": "W23-V512-nouzero（仅删除 L336-338 置 0，其余不动）",
+        "m128_n64_k4_b1": {
+          "bad_sol": 0,
+          "bad_res": 0,
+          "sol_worst_rel": 0.0001026,
+          "margin": 0.042,
+          "verdict": "PASS"
+        },
+        "m128_n63_k4_b2": {
+          "bad_sol": 0,
+          "bad_res": 0,
+          "sol_worst_rel": 0.000135,
+          "margin": 0.313,
+          "verdict": "PASS"
+        },
+        "m128_n63_k3_b3": {
+          "bad_sol": 0,
+          "sol_worst_rel": 6.477e-05,
+          "margin": 0.056,
+          "verdict": "PASS"
+        },
+        "cross_check_with_real_chip": "真机 V512p（nk-1×1.0001）→ c0=1.0、c2 3043、c11 2399、其余 9 case PASS；×1.0001 恰好补偿 ~1e-4 相对偏差，与本地 margin 数据同向"
+      },
+      "remaining_explanations": [
+        {
+          "rank": 1,
+          "item": "nk-1 的 f32 累加与平台 golden 差 ~1e-4 相对（R 末对角元最小、条件数放大最重）",
+          "status": "PRIMARY",
+          "confidence": "high"
+        },
+        {
+          "rank": 2,
+          "item": "平台「整 case 判 0」的 critical-element 归零机制（基准 pr 分母为 n*k，单元素错应得 total-1，真机却是 0）",
+          "status": "UNEXPLAINED",
+          "note": "非同步侧原因"
+        },
+        {
+          "rank": 3,
+          "item": "nk-1 污染 residuals 最后一列（L366 residuals 直接读 ubSol[nk-1]）",
+          "status": "TRUE_BUT_CONSEQUENCE",
+          "note": "本地 V228 bad_res=1 已复现"
+        },
+        {
+          "rank": 4,
+          "item": "DataCopyPad 对齐退化",
+          "status": "REFUTED"
+        },
+        {
+          "rank": 5,
+          "item": "UB 越界",
+          "status": "REFUTED",
+          "note": "UB 用量 8.5KB / 192KB"
+        },
+        {
+          "rank": 6,
+          "item": "tiling 参数 / batch 串扰",
+          "status": "REFUTED",
+          "note": "batch=2/3 实验无串扰"
+        }
+      ],
+      "local_nk1_non_special": "本地 f32 下 worst-ratio 元素是 sol[226](0.0419)/sol[243](0.3129)，nk-1 未进前四 ⇒ 差异来自真机 f32 指令实现与 CPU 仿真的差异，非算法/同步缺陷",
+      "evidence": "evidence/j2_j3_j4_j5.md#j4, evidence/d_nz_n256.txt, evidence/d_nz_n252.txt, evidence/diff_nouzero.patch"
+    },
+    {
+      "id": "J5",
+      "title": "6 条同步边清单对照 safetybelt",
+      "status": "PASS",
+      "edges": [
+        {
+          "n": 1,
+          "edge": "TransposeA: ubT(S 写) → MTE3",
+          "satisfied": true,
+          "ref": "L162-163 + L169-170",
+          "applicable": true
+        },
+        {
+          "n": 2,
+          "edge": "TransposeB: ubT(S 写) → MTE3",
+          "satisfied": true,
+          "ref": "L208-209 + L215-216",
+          "applicable": true
+        },
+        {
+          "n": 3,
+          "edge": "QR 列写回: ubC(S 写) → MTE3",
+          "satisfied": true,
+          "ref": "L270-271/273-274, L291-292/294-295, L300-301/303-304",
+          "applicable": true
+        },
+        {
+          "n": 4,
+          "edge": "solution 写回: ubSol(S 写) → MTE3 → Scalar",
+          "satisfied": "THIN",
+          "ref": "L341-342 + L345-346",
+          "applicable": true,
+          "note": "程序上正确，但 nk-1 的 SetValue(L337) 到 SetFlag(L341) 是全函数最短的 S→MTE3 距离且唯一被 if 包裹；sync1 已加固"
+        },
+        {
+          "n": 5,
+          "edge": "residuals 读入: MTE2 → Scalar",
+          "satisfied": true,
+          "ref": "L364-365, L373-374",
+          "applicable": true
+        },
+        {
+          "n": 6,
+          "edge": "residuals 写回: ubV(S 写) → MTE3 → Scalar",
+          "satisfied": true,
+          "ref": "L381-382 + L385-386",
+          "applicable": true
+        }
+      ],
+      "not_applicable": "本 kernel 无 Vector pipe 参与（KERNEL_TASK_TYPE_AIV_ONLY，但计算全走 Scalar GetValue/SetValue，无 Mul/Add 等 V 指令）⇒ safetybelt 的「V→MTE3 边」应替换为「S→MTE3 边」，该族边 V228 已 25 组全覆盖。各核按 blk 步长处理不相交 batch（L94-96），无跨核共享内存 ⇒ 无跨核同步边需求。",
+      "net": "6 条中 5 条已满足，第 4 条保护最薄但程序正确，sync1 已加固。无任何缺失足以解释 nk-1 异常。",
+      "evidence": "evidence/j2_j3_j4_j5.md#j5"
+    }
+  ],
+  "artifacts": {
+    "sync_matrix": "evidence/sync_matrix.md",
+    "judgement": "evidence/j2_j3_j4_j5.md",
+    "diffs": [
+      "evidence/diff_sync1.patch",
+      "evidence/diff_nouzero.patch"
+    ],
+    "dump_compare": [
+      "evidence/d_v228_n256.txt",
+      "evidence/d_sync1_n256.txt",
+      "evidence/d_nz_n256.txt",
+      "evidence/d_v228_n252.txt",
+      "evidence/d_sync1_n252.txt",
+      "evidence/d_nz_n252.txt"
+    ],
+    "sim_log": "evidence/sim_runs.txt",
+    "variants": [
+      "/home/wzh/go/cannjudge/lstsq/work/W23-V512-sync1/code",
+      "/home/wzh/go/cannjudge/lstsq/work/W23-V512-nouzero/code"
+    ],
+    "notes": "notes.md"
+  },
+  "discipline": {
+    "platform_submitted": false,
+    "submit_code_modified": false,
+    "other_work_dirs_modified": false,
+    "writes": [
+      "instances/VP-512/",
+      "/tmp/vm3-VP-512-*",
+      "work/W23-V512-sync1/",
+      "work/W23-V512-nouzero/"
+    ]
+  },
+  "exploration": {
+    "node_id": "g12-sync-audit",
+    "summary": "同步边完整无竞态——25 组 SetFlag/WaitFlag 全配对（evR=MTE2_S / evW=S_MTE3 / evD=MTE3_S）、3 事件槽串行复用、UB 仅用 8704/196608 B；四类高风险点（写回 vs residuals、ubSol 读、ubC/ubV 复用、cpS 非对齐）全部排除且实验证伪 ｜死因：nk-1 异常不是 DMA/同步缺陷，而是 f32 相对误差恰落在 RTOL=1e-4 边界（本地 nouzero worst_rel=1.026e-4、margin=0.042）",
+    "parent": "root",
+    "status": "done",
+    "card": "explore/lstsq/g12-sync-audit.md"
+  }
+}

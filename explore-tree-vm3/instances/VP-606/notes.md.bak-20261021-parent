@@ -1,0 +1,11 @@
+# VP-606 notes
+
+1. 基准源：仿真 `work/dstedc/sim/instantiate.cpp` 默认编译 `submit/code/op_kernel/linalg_eigh.cpp`（md5 936c99bc…，166KB）；safe128 的 EPS 常量与之逐值相同（仅行号 -12），故取 submit/code 为审计+实验同源。
+2. J1：唯一偏离 LAPACK 的 deflation 常量 = `M1DDsteqr` L561/L562 `EPS_F=2^-53`、`EPS2F=2^-106`（LAPACK dsteqr.f L213/L214 为 2^-52 / 2^-104，严格 2×/4×）；dlaed2(L1828)/dlaed4(L1057)/dlaed6(L727) 均已为 2^-52 原值；dlaev2 无 eps；**dlasq 链全文件 0 命中**（走 dlaed0→dsteqr）。另缺 dsteqr 的 ISCALE/DLASCL 缩放段。
+3. 坑 1：`run.sh` 参数顺序是 `<n> <batch> <uplo> <seed> <outfile>`，任务书写的 `50 3 <seed>` 会把 seed 当 uplo；且 `SKIP_BUILD=1` + 复用 `OUT=` 可免去每次 40s 编译。
+4. 坑 2：`lapack-src/` 无 `dlamch.f`、无 `dlasq*.f`；DLAMCH 值取 IEEE-754 定义（已在偏差表标注来源）。
+5. 坑 3：`pyvenv/bin/python` 是 3.13，`/home/wzh/go/pylibs` 的 numpy 是 cp314 ⇒ 必须用系统 `python3`。
+6. J2：n=50 b=3 的 lcg/randn/pairs/widespec × seed1-3 **全部 pr=1.000000、整列反号 0/50**；nearmerge(gap=1e-7)/clustered 输出 λ=nan 全崩（非 ~2% 反号，疑与缺缩放段相关）。
+7. J3：变体只改 2 行（EPS_F/EPS2F）→ varA 2^-52/2^-104、varB 2^-48/2^-96、varC 1e-6/1e-12；三者 seed1-3 反号率均 0.000%，**下降 0%**。
+8. 复现：`cd /home/wzh/go/cannjudge/eigh && PYTHONPATH=/home/wzh/go/pylibs SIM_A_DIST=lcg bash work/dstedc/sim/run.sh 50 3 0 1 /tmp/o.txt && python3 work/dstedc/sim/probe_report.py /tmp/o.txt`；变体加 `EXTRA_DEF='-DEIGH_KERNEL_PATH="/tmp/vm3-VP-606-eps/varB-tf48/op_kernel/linalg_eigh.cpp"'`。
+9. 判定 FAIL：J2 不满足（本地复现不出 ≥1% 反号），J4 反号率变化 0% < 50%。变体未提交、未改线上 kernel。

@@ -1,0 +1,27 @@
+===== 2026-10-18T13:31:30+08:00 dispatch C-01 =====
+错误： provider "deepseek-flash/deepseek-v4-flash": missing env DEEPSEEK_API_KEY
+===== 2026-10-18T13:31:30+08:00 exit rc=1 =====
+===== 2026-10-18T13:32:54+08:00 dispatch C-01 =====
+**结论：C-01 判定 PASS**，五条判据全部满足，产物齐全，合法 JSON 已校验（`JSON_OK C-01 PASS evidence=10 artifacts=8`）。
+
+## 逐条判据
+
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| 1 改动 | ✅ | `diff -u` = **+18 / -1**；宏在 `linalg_lstsq.cpp:28-37`，4 行调用点 `:106-109`（`blk / +mUsed / +2u*mUsed / +3u*mUsed`），兜底 `for (b = blk + 4u*mUsed; …)` 在 `:111-114`，循环体仍带 P1/P9 |
+| 1b 硬性 | ✅ | `grep -c PRINTF` = **9**（基线 7，要求 ≥7）；diff 唯一删除行是原 `for` 循环头，`tsum_add`/alpha/beta/回代/residuals 零改动 |
+| 2 合规 | ✅ | `compliance_check.py $V/code` → `rc=0`，输出「✓ 提交红线（规则1+规则2）0 违规，可提交。」 |
+| 3 两档 | ✅ | `[c01/b4] rc=0 … sol_worst_rel=2.119e-06 bad_sol=0 bad_res=0 => PASS`；`[c01/b3] rc=0 … sol_worst_rel=2.086e-05 bad_sol=0 bad_res=0 => PASS` |
+| 4 CHANGELOG | ✅ | `$V/CHANGELOG.md`（2535 B）：改动摘要/diff 行数、两档原文、真机预期信号、falsifies 全含 |
+
+补充覆盖核对：`P1 solve` 在 b4 档 4 行（b=0,1,2,3 各一次）、b3 档 3 行；`P9 done` 计数 4/3 —— 无重复处理、无遗漏。
+
+## 关键限制（已写入 result.json 与 CHANGELOG）
+两档配置都是“每核恰好 1 个 batch”（b4: `mUsed=4=batch`；b3: `mUsed=3=batch`），**第 2~4 个显式调用点与 `blk+4u*mUsed` 起的兜底循环在本地仿真中从未执行**。因此本地 PASS 只证明“单 batch/核 结果与基线一致”，多 batch/核 分支须靠真机 pr + 逐 batch P1/P9 打点确认；若真机 pr 与基线完全不变，可排除“仅拆成 4 个独立调用点”这一结构变换，但不能排除兜底循环路径。
+
+## 产物
+- `instances/C-01/result.json`（verdict=PASS）
+- `instances/C-01/notes.md`（8 行：改法、三个坑、复现命令）
+- `instances/C-01/evidence/`：`diff_u.patch`、`compliance.log`、`build_and_check.out`、`c01-b4.log`、`c01-b3.log`、`CHANGELOG.md`
+- 变体源码留在 `/tmp/vm3-C-01-lane/variant/code`（未提交）；写入范围未越界，`STOP` 不存在。
+===== 2026-10-18T13:34:54+08:00 exit rc=0 =====

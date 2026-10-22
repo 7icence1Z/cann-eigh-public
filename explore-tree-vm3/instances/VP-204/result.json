@@ -1,0 +1,37 @@
+{
+  "vp": "VP-204",
+  "verdict": "FAIL",
+  "evidence": [
+    "J1 PASS: `diff -ru work/W16-V70-normV/code work/W17-V77-backsub/code` 只命中 op_kernel/linalg_lstsq.cpp（evidence/diff.txt 第1-3行），单 hunk `@@ -266,19 +266,37 @@`，全部落在回代段（V70 L266-284 → V77 L266-302）；QR 段 L175-259 零改动。产物: instances/VP-204/evidence/diff.txt",
+    "J2 PASS: `bash tools/build_variant.sh .../W17-V77-backsub/code VP-204 --build-only` rc=0，日志尾部 '[3/3] --build-only，跳过运行'（evidence/build.log）。baseline 对照构建 `.../W16-V70-normV/code VP-204-base --build-only` 同样 rc=0（evidence/build_base.log）",
+    "J3 PASS: `bash tools/build_variant.sh .../W17-V77-backsub/code VP-204 --m=32 --n=16 --k=4 --batch=4 --cores=4` rc=0 → `[result] attempt=1 sol_worst_rel=3.399e-05 margin=0.092 bad_sol=0 res_worst_rel=2.011e-07 margin=0.001 bad_res=0 => PASS`（evidence/sim_b4.log）",
+    "J4 FAIL: 同 harness 同参数跑 V70 基线（KERNEL_SRC=/home/wzh/go/cannjudge/lstsq/work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp，evidence/sim_base_b1_n64.log、sim_base_b1_n128.log）—— m=128 n=64 k=4 batch=1：V70 sol_worst_rel=3.199e-04 vs V77=3.200e-04（比值 1.0004x）；m=256 n=128 k=4 batch=1：V70=2.021e-04 vs V77=2.020e-04（比值 0.9996x）。阈值要求 <= 0.5 × V70（即 <=1.60e-04 / <=1.01e-04），两档均不满足；回代补偿对 sol_worst_rel 无实质影响",
+    "J4 口径自检: 同 harness 跑 V70 `--m=32 --n=16 --k=4 --batch=1` → sol_worst_rel=8.238e-06（evidence/sim_base_b1_n16.log），与 trial-ledger.jsonl 中 W16-V70-normV 历史记录 8.238e-06 逐位一致 ⇒ 基线对照口径可信，J4 的差值非环境漂移",
+    "J5 PASS: 两档各用独立进程跑 3 次（bits harness 打印 solution 全量 float hex，evidence/rep3_n64_{1,2,3}.log 与 rep3_n128_{1,2,3}.log）；[bits] 行 md5：n64 三次均 79b6fb03e92614e4a2e8bc43b9a355d0，n128 三次均 f82d2e23220fcd4d54021818c9a4c5d6（evidence/j5_bits_md5.txt）⇒ 逐位一致，无未初始化补偿项（每列起始对 cX 的 [0,n) 清零）",
+    "J6 本地替身（c11 平台侧不可取，任务书禁止提交）: bits harness 的 [errpos] 显示两档最坏相对误差元素为 n64 row=52/64 col=1（rel=3.200237e-04）、n128 row=101/128 col=3（rel=2.020120e-04），均不在最后 1~2 行 ⇒ 与假设「失配集中在最后回代的 1~2 个元素」相反；且补偿后数值几乎不变（1.0004x / 0.9996x），无「c11 反而变差」的补偿实现错误迹象，误差主导项位于 QR 段（R 对角元）而非回代累加",
+    "回滚判定: J4 硬判据不满足 ⇒ 变体不进入提交（按 J6 与纪律，本实例 FAIL；变体目录 work/W17-V77-backsub 保留作证据，未提交平台）"
+  ],
+  "artifacts": [
+    "instances/VP-204/evidence/diff.txt",
+    "instances/VP-204/evidence/build.log",
+    "instances/VP-204/evidence/build_base.log",
+    "instances/VP-204/evidence/sim_b4.log",
+    "instances/VP-204/evidence/sim_b1_n64.log",
+    "instances/VP-204/evidence/sim_b1_n128.log",
+    "instances/VP-204/evidence/sim_base_b1_n16.log",
+    "instances/VP-204/evidence/sim_base_b1_n64.log",
+    "instances/VP-204/evidence/sim_base_b1_n128.log",
+    "instances/VP-204/evidence/rep3_n64_1.log",
+    "instances/VP-204/evidence/rep3_n64_2.log",
+    "instances/VP-204/evidence/rep3_n64_3.log",
+    "instances/VP-204/evidence/rep3_n128_1.log",
+    "instances/VP-204/evidence/rep3_n128_2.log",
+    "instances/VP-204/evidence/rep3_n128_3.log",
+    "instances/VP-204/evidence/j5_bits_md5.txt",
+    "instances/VP-204/evidence/bits_harness/make_bits.py",
+    "instances/VP-204/evidence/bits_harness/build_bits.sh",
+    "instances/VP-204/evidence/bits_harness/run3.sh"
+  ],
+  "cost_tokens_est": 52000,
+  "notes": "回代 two-float（hi/lo + tsum_add + 除法迭代精化一步）已实现且单变量成立，但 sol_worst_rel 与 V70 基线基本相等（1.0004x/0.9996x），远未达 0.5x 门槛，J4 硬失败。errpos 证据显示最坏误差元素在 n/2 邻域而非最后 1~2 行，根因不在回代累加而在 R 本身（QR 段）。c11 平台反馈因禁止提交无法获取，以本地逐元素误差位置作替身判读。"
+}

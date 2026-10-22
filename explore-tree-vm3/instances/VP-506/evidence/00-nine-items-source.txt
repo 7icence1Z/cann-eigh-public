@@ -1,0 +1,49 @@
+### [1] W21-RESULTS 第六节标题与表行（8 行）
+## 六、244c61 的 Pass 要点（safetybeltviolationgeometry，kernel 403 行）
+
+| 手段 | 证据（kernel 行号） | 实测收益 |
+|---|---|---|
+| **编译期 shape 特化**（S_CODE 1..6 + 通用回退 7，Host 按 total_rows 选） | host L93–105、kernel L76–90 | 首个输入 DMA 前 **0 次 tiling 读** |
+| **静态 Tensor 路线**：移除 TPipe/TBuf/InitBuffer，`LocalMemAllocator<UB>` 一次分配 + 手补 `InitSocStateImpl()` | kernel L105–114 | 省 InitSocState/Init 开销 |
+| **扁平函数**（无 class/成员） | kernel L28–34 | 3454→2190 周期（**-36.6%**） |
+| **单次 InitBuffer**（合并输入暂存与工作区） | kernel L98–100 | 省 75–87 指令 |
+| **tile=2048**（大 B 关键修复） | kernel L51–55 | -21.4% / -32.2% |
+| **GatherMask 内建掩码**（pattern 4/6/2）压紧 y1/y2/cy | kernel L314–319 | 消除 8x/16x 通道浪费 |
+| **显式 V→MTE3 完成边**（不依赖“编译器自动插入”） | kernel L380–381、L393–394 | v115 修复点，注释称潜在竞态可解释偶发 WA |
+| **关键路径隐藏**：tiling 标量 GM 读搬到输入 DMA 之后 | kernel L120–128 | 串行延迟被 DMA 遮住 |
+
+**对 lstsq 的可借鉴（仅性能，与 Pass 无关）**：
+1. **扁平函数 + 静态 Tensor**：预计 -30~40%（我们目前是 class + Process/SolveOne）。
+2. **按 6 组 shape 做 S_CODE 特化**：lstsq 的 pr 分母只有 64/512/3072/45/300/2400 六种（成对 case 同 shape），
+   Host 可用 `n*k*batch` 选模板参数，把 m/n/k/batch 变成编译期常量。
+3. **显式同步边**：我们 V240 已在 Axpy 后补 `V_MTE3`，与此经验一致。
+4. **tile 策略**：我们逐列 `DataCopyPad`（每列 2 次 DMA × n），固定开销 ~1075 周期/次；可按 8 行块批量搬运降低。
+5. **不可借鉴**：该题是逐元素几何判定（GatherMask/Select/Cast），**不涉及 QR 数值精度**；
+
+### [2] 外部账号-复用经验第三节 8 条表
+## 三、v115 的技术要点（kernel 403 行，带行号）
+
+| # | 手段 | 证据 | 实测收益 |
+|---|---|---|---|
+| 1 | 编译期 shape 特化（S_CODE 1..6 + 回退 7；Host 按 total_rows 选） | host L93–105、kernel L76–90 | 首个输入 DMA 前 **0 次 tiling 读** |
+| 2 | 静态 Tensor：去 TPipe/TBuf/InitBuffer，`LocalMemAllocator<UB>` 一次 arena + 手补 `InitSocStateImpl()` | kernel L105–114 | 省 InitSocState/Init |
+| 3 | 扁平函数（无 class/成员） | kernel L28–34 | 3454→2190 周期（**-36.6%**） |
+| 4 | 单次 InitBuffer（输入暂存与工作区合并） | kernel L98–100 | 省 75–87 指令 |
+| 5 | tile=2048（大 B 关键修复） | kernel L51–55 | -21.4% / -32.2% |
+| 6 | GatherMask 内建掩码（4/6/2）把 y1/y2/cy 压成紧凑向量 | kernel L314–319 | 去掉 8x/16x 通道浪费 |
+| 7 | 显式 V→MTE3 完成边（不信“编译器自动插入”） | kernel L380–381、L393–394 | 修潜在竞态 |
+| 8 | 关键路径隐藏：tiling 标量 GM 读搬到输入 DMA 之后 | kernel L120–128 | 串行延迟被 DMA 遮住 |
+
+---
+
+### [3] 10题目标与评分反推 L82 的『8 条工程经验』（含版本注释账本，不含单次 InitBuffer）
+   - eigh：n 小的 case 350–380ms、中档 1.0–1.2s、**n=256/200 档 3.5–5.2s**。
+   - lstsq：小 case 8.4–9.0ms、中档 31–46ms、大档 285–353ms。
+2. **Pass 是必要条件**：eigh 的 n>64 return 必须修（否则 4 个 case 恒 0）；lstsq 的 `solution[n*k-1]` 必须算对。
+3. **性能差距 300–670×**：`Axpy` 级向量化只值 1.8×；要到 rank1 量级必须**矩阵化 QR（Cube）+ 扁平函数/静态 Tensor**。
+4. **v115 的 8 条工程经验**（扁平函数 -36.6%、静态 Tensor、S_CODE 特化、tile、GatherMask、显式 V→MTE3、tiling 读搬出关键路径、版本注释账本）——见 `CANNJudge-外部账号-复用经验-20261019.md`。
+
+---
+
+### [4] 全库检索『9 条/safetybelt 九条』结论
+(空 = 无权威 9 条清单；下方为合并推断)

@@ -1,0 +1,38 @@
+{
+  "vp": "VP-709",
+  "verdict": "PASS",
+  "evidence": [
+    "判据1: diff -ruN W32-V712-nonzero-clear/code W34-VP-709-sormqr-two-phase/code => 仅 op_kernel/linalg_lstsq.cpp 一个文件、3 个 hunk（头部注释/删除 j 内 3b + 3c 存 v,AT 下三角与 tau@ubT/pass2 插入），evidence/diff.patch 104 行",
+    "判据2a: build_variant.sh <W34 code> VP-709 --m=64 --n=16 --k=1 --batch=1 --cores=1 => [summary] PASS, sol_worst_rel=6.147e-07 margin=0.005 bad_sol=0, res_worst_rel=2.263e-08 bad_res=0",
+    "判据2b: ... --m=64 --n=64 --k=8 --batch=1 --cores=1 => [summary] PASS, sol_worst_rel=2.978e-04 margin=0.207 bad_sol=0, res_worst_rel=0.000e+00 bad_res=0",
+    "判据2c(增量 shape): ... --m=128 --n=64 --k=8 --batch=1 --cores=1 => [summary] PASS, sol_worst_rel=5.094e-05 margin=0.079 bad_sol=0, res 1.244e-07 bad_res=0",
+    "判据3: compliance_check.py <W34 code> => 规则1+2 = 0（规则1 0、规则2 0、规则3 0），可提交",
+    "判据4: build_variant.sh <W34 code> VP-709 --build-only => REAL_RC=0",
+    "对照: 基线 W32-V712 同 shape 数值 = 6.147e-07/0.005、2.978e-04/0.207、128x64x8=5.094e-05/0.079，与变体逐位相同 => 两段式结构改动对解零影响",
+    "探针(纯 f32 sdot 复刻 SLARF, /tmp/vm3-VP-709-probe): 64x16x1 6.147e-07->1.706e-06(margin 0.005->0.008)、64x64x8 2.978e-04->3.432e-04(margin 0.207->0.157)，一升一降非逐位命中"
+  ],
+  "artifacts": [
+    "instances/VP-709/evidence/diff.patch",
+    "instances/VP-709/evidence/c2-shape1-64x16x1.log",
+    "instances/VP-709/evidence/c2-shape2-64x64x8.log",
+    "instances/VP-709/evidence/c3-shape3-128x64x8.log",
+    "instances/VP-709/evidence/c3-compliance-check.log",
+    "instances/VP-709/evidence/c4-build-only.log",
+    "instances/VP-709/evidence/ctl-baseline-128x64x8.log",
+    "instances/VP-709/evidence/probe-f32sdot-64x16x1.log",
+    "instances/VP-709/evidence/probe-f32sdot-64x64x8.log",
+    "instances/VP-709/evidence/probe-f32sdot.patch.py",
+    "instances/VP-709/notes.md",
+    "/home/wzh/go/cannjudge/lstsq/work/W34-VP-709-sormqr-two-phase/code"
+  ],
+  "cost_tokens_est": 38000,
+  "notes": "硬门槛 5 条全部满足 => PASS，变体可提交。但待验证假设被否证：把 B 全列更新移出 j 循环后，三个 shape 的 sol_worst_rel/margin 与 W32-V712 逐位完全相同（6.147e-07/0.005、2.978e-04/0.207、5.094e-05/0.079，基线 128x64x8 亦为 5.094e-05/0.079），说明 B 列更新的 j/c 次序在两种结构下本就一致，nk-1 末位差不是「边分解边更新」造成的。实现上未按任务书原文新增 mN*mA workspace（那要改 op_host，违反判据1单文件约束），改为复用 AT 列 j 的 i>j 下三角存 v（dgeqrf 习惯）+ ubT 存 tau，workspace 布局与 host 逐字节不变。附加探针：pass2 改纯 f32 sdot（复刻 SLARF 的 w=tau*sdot）一升一降，shape1 worst_rel 6.147e-07->1.706e-06(margin 0.005->0.008 变差)、shape2 2.978e-04->3.432e-04(margin 0.207->0.157 改善)，与 W23 g07 单点补偿同型，非逐位命中。",
+  "submit_variant": "W34-VP-709-sormqr-two-phase",
+  "exploration": {
+    "node_id": "lstsq:vp-709-sormqr-two-phase",
+    "parent": "root",
+    "status": "dead_end",
+    "summary": "两段式（sgeqrf 分解完再统一 sormqr 应用 Q^T 到 B）对精度零收益：B 全列更新移出 j 循环、v 存 AT 下三角/tau 存 UB 后，64x16x1、64x64x8、128x64x8 的 sol_worst_rel/margin 与 V712 逐位相同（6.147e-07/0.005、2.978e-04/0.207、5.094e-05/0.079），全 PASS ⇒ nk-1 末位差与「边分解边更新」结构无关。pass2 改纯 f32 sdot 复刻 SLARF 亦非逐位命中且一升一降（margin 0.005→0.008、0.207→0.157）。结构线关闭。",
+    "card": "explore/lstsq/lstsq-vp-709-sormqr-two-phase.md"
+  }
+}

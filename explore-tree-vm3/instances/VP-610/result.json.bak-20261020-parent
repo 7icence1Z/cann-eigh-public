@@ -1,0 +1,38 @@
+{
+  "vp": "VP-610",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 审计: work/m4-compute-apply-20261016/cannlab-kit/variants/safe128/op_kernel/linalg_eigh.cpp 的 n>50 GM 路径共 6 个搬运点：L2873-2876 A_eff 组装(n²×4 标量)、L2406-2407 ZB 列采集(2n²)、L2413-2418 内层 6 次 GM 标量/元素(≈3n³，本轮替换)、L2420 列散布写(n²)、L2535 PostMGSAndNormalizeColsGm(≈3n²)、L2886-2896 V 写回已是行连续 DataCopyPad；32B 约束: blockCount=1/blockLen=8nB ⇒ UB 连续打包读 [2r]/[2r+1]；srcStride 以 32B 计 ⇒ 行跨度 8nB 需 n%4==0；float 行 n=256→1024B、n=200→800B 均 32B 整除，n=52→208B 不整除（故本例只用整行连续搬移）",
+    "J2 变体: work/W24-V610-rowdma/code/op_kernel/linalg_eigh.cpp = safe128 + 行块 DMA，changed_lines=54 (<=60)；diff: evidence/j2_diff.patch；op_host 与 tiling 头与基底 cmp 完全一致",
+    "J2 编译: `cd /home/wzh/go/cannjudge/eigh/work/W24-V610-rowdma && bash check_build.sh /tmp/vm3-VP-610-build` → 'kernel 语法 OK' + 'host 语法 OK'，rc=0（evidence/j2_build.log）",
+    "J2 bit 级: CPU 域 tikicpulib dump 对比 base vs var，n=52b1/n=64b1/n=64b2(uplo=U)/n100b1 四 shape 全部 sha256 相同、diff_floats=0（evidence/j2_dump_compare.log）；变异对照（行块缓冲读→tf_mk(0)）dump 不同 ⇒ 对比有鉴别力（evidence/j2_sensitivity.log）",
+    "J3 约束: 变体保留 n>128→return 守护（代码 L2734）⇒ tc2/8(n=256,b=4) 与 tc5/11(n=200,b=2) 在 safe128 上恒为 95µs、无可比 time；唯一真算 shape 为 n=64（tc1/tc7）",
+    "J3 预期: backtransform 占 n=64 总时间≈5%（CHANGELOG Round 5）⇒ tc1 131736µs→≈126100µs（−4.3%）、tc7 118395µs→≈113400µs，整批 181s→≈175s；理论上限 4.3% < 10%",
+    "J3 falsifies: tc1>=118562µs 或 tc7>=106556µs（各 −10% 未达）或整批>=241s 或 pr 偏离 [1.0,.9336,0,1.0,.9801,0,1.0,.9453,0,1.0,.9804,0] 或放宽守护后 12/12 Fail ⇒ 假设证伪、路线关闭",
+    "J4 可提交目录: work/W24-V610-rowdma/{code/,check_build.sh,JUDGE-TABLE.md,MANIFEST.md,SHA256SUMS}；判读表 evidence/j4_judge_table.md；本实例未调用任何提交接口"
+  ],
+  "artifacts": [
+    "instances/VP-610/result.json",
+    "instances/VP-610/notes.md",
+    "instances/VP-610/evidence/j1_j3_design.md",
+    "instances/VP-610/evidence/j2_diff.patch",
+    "instances/VP-610/evidence/j2_build.log",
+    "instances/VP-610/evidence/j2_dump_compare.log",
+    "instances/VP-610/evidence/j2_sensitivity.log",
+    "instances/VP-610/evidence/j2_harness_README.md",
+    "instances/VP-610/evidence/j2_sha256sums.txt",
+    "instances/VP-610/evidence/j4_judge_table.md",
+    "instances/VP-610/evidence/j4_manifest.md",
+    "cannjudge/eigh/work/W24-V610-rowdma/code/op_kernel/linalg_eigh.cpp",
+    "cannjudge/eigh/docs/W24-VP610-rowdma.md"
+  ],
+  "cost_tokens_est": 52000,
+  "notes": "判据 J1-J4 全部满足（故 verdict=PASS 指判据闭合），但**被验证的假设本身被证伪**：行块 DMA 在无 gm-ub-cache 的 safe128 基底上仍拿不到 ≥10% time 收益，理论上限仅≈4.3%（n=64 backtransform 占比≈5%），而 n=200/256 两类 case 在 safe128 上被 n>128 守护直接 return（95µs），本变体不改守护 ⇒ 无 time 可比；放宽守护即重走已否证的 safe200（真机 12/12 Fail、整批 331s）。变体与基底 sum 4 shape bit 级等价、编译 rc=0，可安全提交但也几乎必然 falsifies，建议 worker 排最低优先级。与库内卡片关系：延续 `eigh:safe128-vbrow-and-colcache-no-gain` 的「须在无 gm-ub-cache 基底上验证」建议，结论为「换基底后依然无收益」；不复用被否证的全局 ubLo/ubHi 机制（本例 out 向量用专用张量+专用 TfCtx，零边界比较）。未做「向量化 rank-1」：TwoFloat 逐元素串行误差补偿无法向量化而保持 bit 等价。",
+  "exploration": {
+    "node_id": "eigh:vp-610-rowdma",
+    "parent": "eigh:safe128-vbrow-and-colcache-no-gain",
+    "status": "dead_end",
+    "summary": "safe128（无 gm-ub-cache）基底重建行块 DMA 变体（VB 行整行 DataCopyPad + out 常驻 UB，54 行 diff）：编译 rc=0，CPU 域 4 shape（n=52/64/100、64b2 uplo=U）dump 与基底 bit 级一致（diff=0）。但上限不足：safe128 守护 n>128→return，tc2/5/8/11 恒 95µs；唯一真算的 n=64 backtransform 仅占≈5%，即使内层 6 次 GM 标量访问全清零也只≈−4.3%（131.7→126.1ms），达不到 ≥10% ⇒ 该路线在无缓存基底上同样无利，关闭。",
+    "card": "explore/eigh/vp-610-rowdma.md"
+  }
+}

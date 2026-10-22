@@ -1,0 +1,164 @@
+{
+ "query": "VP-502 VP-502 g02-lastslot-decomp · nk-1 误差分解（R 对角 / C / 除法，零额度） nk-1 的误差主要由最后 pivot R[n-1][n-1] 的 f32 表示误差放大，而非 C 或除法；若把 R 对角单独用 f64 算，nk-1 误差应下降 1~2 个数量级。 J1 用 float32 逐步复刻 kernel 的 Householder QR（含 tsum_add 的 TwoSum 补偿）+ 回代，在 6 组 shape × 3 seed 上跑。\nJ2 做 4 个对照：a) 基线；b) 仅 R 对角用 f64 计算再存 f32；c) 仅 C 用 f64；d) 仅回代除法用 f64。\nJ3 记录 nk-1 的相对误差与「与 f64 参照的匹配数」四个变体的差异。\nJ4 判定主贡献项（>50% 误差来源）并给出对应最小改动方向（不要直接实现 kernel）。\nJ1-J4 → PASS。node_id=g02-lastslot-decomp。\n 只写 /tmp/w23/vp502 与 notes/W23-VP502-lastslot-decomp.md。\n参考 kernel：/home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp（md5 ef23678c…，只读）。\n证据：sim_qr.py / decomp_table.json / report.md\n",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "lstsq:judge-criteria-and-local-qr",
+   "claim": "lstsq 要求 12 个 testcase 的 solution 与 residuals 均满足 atol≤1e-4 且 rtol≤1e-4 全 Pass 才有分（禁调完整库、CPU 回退、残差开方）；本地 Householder QR 对拍 f64 误差 1e-14、f32 1.7e-5（余量 6×）。",
+   "campaign": "lstsq",
+   "kind": "platform_rule",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/goal-card.md",
+     "line": 18
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/goal-card.md",
+     "line": 46
+    }
+   ],
+   "score": 0.1224,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:gate-window-probe-6shot",
+   "claim": "门禁测绘 6 发定论：ubSol[nk−1]/solution[n*k-1] 取 0/±1/+10/+100/2×原值/4×原值 全部安全（8 case=total−1、c2 3042、c11 2399），只有原值与 ±1e-4 邻域触发整 case 0；residuals 全置 0 或 clamp 负值均无变化 ⇒ 门禁不是量级阈值、不是符号、不是残差，而是「原值附近极窄邻域」，无法用常数或残差干预规避。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md",
+     "line": 110
+    },
+    {
+     "file": "Desktop/CANNJudge-证据索引-20261020.md",
+     "line": 1
+    }
+   ],
+   "score": 0.0739,
+   "transfer": {
+    "to": "eigh",
+    "scope": "platform_judge",
+    "verdict": "not-portable"
+   }
+  },
+  {
+   "node_id": "wave:W19:VP-303",
+   "claim": "QR 投影累加的两浮点补偿既不降 C=QᵀB 的误差（±10% 随机涨落）也不降解误差（n64 1.005x / n128 1.277x 变差），C 端不是累加舍入可修 → 死路，转 n07（R/条件数侧）。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 16
+    }
+   ],
+   "score": 0.0699,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "eigh:tc4-tc10-n25-refuted",
+   "claim": "已排除：平台提交6accad97中tc4/tc10的pr逐位不变，否证n=25假设，排除法确定为(50,3)。",
+   "campaign": "eigh",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/explore/acs/ledger.jsonl",
+     "line": 3
+    }
+   ],
+   "score": 0.0843,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:refuted-micro-variants",
+   "claim": "已排除：W17-V77-backsub、V216-lastslot-div（two-float 除法舍入）及 W15-V48-split（4 KB 分块）等变体，pr 均与基线逐位相同。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/lstsq-W17-10agent并行-准备与结果-20261019.md",
+     "line": 121
+    },
+    {
+     "file": "Desktop/lstsq-交接-20261019-夜.md",
+     "line": 57
+    },
+    {
+     "file": "Desktop/lstsq-关机快照-20261019.md",
+     "line": 24
+    }
+   ],
+   "score": 0.0819,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:lastslot-nan-and-div-rounding-refuted",
+   "claim": "已排除：lstsq末槽NaN/Inf/denormal/超大值及除法舍入原因；V215将solution末行置0使8个pr=0的case跃升至0.977–0.999。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/CHANGELOG.md",
+     "line": 562
+    }
+   ],
+   "score": 0.0811,
+   "transfer": null
+  }
+ ],
+ "untested": [],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "lstsq:gate-window-probe-6shot",
+   "to": "lstsq:lastslot-f32-golden-and-gate",
+   "kind": "supports",
+   "reason": "六发测绘把「门禁安全区随 case 不同」细化为「原值附近极窄邻域之外全部安全」，并排除量级/符号/残差三类解释；与 golden=纯 f32 的结论互为两面"
+  },
+  {
+   "from": "lstsq:gate-window-probe-6shot",
+   "to": "lstsq:evidence-index-20261020",
+   "kind": "prerequisite",
+   "reason": "索引是冷启动检索入口，先读它才能在 30 秒内拿到「已知/已排除/未测」三行"
+  },
+  {
+   "from": "lstsq:gate-window-probe-6shot",
+   "to": "lstsq:no-viable-pass-route",
+   "kind": "supports",
+   "reason": "六发测绘证明门禁无法用常数或残差规避，是「无可行 Pass 路线」判定的最后一环"
+  },
+  {
+   "from": "lstsq:judge-criteria-and-local-qr",
+   "to": "lstsq:mgs2-replaces-householder-fail",
+   "kind": "alternative",
+   "reason": "MGS2正交化与Householder QR是求解lstsq的两种互斥算法路径（MGS2因128x64变差被否决）"
+  }
+ ],
+ "kb": {
+  "cards": 184,
+  "edges": 92,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 6,
+  "refuted": 5,
+  "untested": 0,
+  "superseded": 1
+ },
+ "kb_unavailable": false
+}

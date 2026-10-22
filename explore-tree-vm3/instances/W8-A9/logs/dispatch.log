@@ -1,0 +1,29 @@
+===== 2026-10-18T15:00:53+08:00 dispatch W8-A9 =====
+## 结论：W8-A9 PASS（假设成立）
+
+`instances/W8-A9/result.json` 已落盘且 `json.tool` 校验通过，判据逐条满足：
+
+| 判据 | 结果 |
+|---|---|
+| 0 规定改动 | 仅两处：`if (b == 1u)`（L281）、`if (mA > mN && b == 1u)`（L293） |
+| 1 差异审查 | `diff` rc=1，**20 行 / 2 个 hunk**，无额外改动 |
+| 2 合规 | `compliance_check.py` **rc=0**，规则1/2/3 违规 0 |
+| 3 编译 | b4、b3 日志均有 `[3/3] 运行`，`error:`/`undefined reference` 0 命中 |
+| 4 PRINTF | `grep -c PRINTF` = **7**（≥1） |
+| 5 落盘 | result.json（variant=`W8-A9-mirror-b1`，evidence 12 条）、notes.md 9 行、evidence/ 7 文件 |
+
+**假设判读（b=1 写路径与其它 batch 同构）——成立**：
+- b4：`bad_sol=96`，而总 solution = 4×8×4 = 128，`128−32 = 96`，恰好「一个 batch 的 32 元素正确」；b3：`128 = 3×16×4 − 64`。
+- 残差同样精确：b4 `bad_res=12 = 4×4 − 4`，b3 `bad_res=8 = 3×4 − 4`。
+- `[sol dbg] got[0..3] = 0 0 0 0`（want 非零）⇒ batch0 切片未被写；唯一写入 `b==1` 经 `solBase = b*mN*mK`（L121）落到 offset=n*k（L285），故正确的正是 b=1 自身切片，无索引/切片错位。
+- 14:54 与 15:01 两次独立构建数值完全一致（可复现）。
+
+**关键偏差（已在 evidence 记录）**：任务书写的 `work/W8-a9` 字面目录不存在，实际变体为 `work/W8-A9-mirror-b1`（与 variant 名一致、code/ 完整），故以该目录作为 `$V`。
+
+**说明**：本地对拍 FAIL 是探针设计使然（只写 1/4、1/3 输出），按任务书只作 evidence、不作判据。全程未调用任何平台提交脚本。
+
+产物：
+- `instances/W8-A9/result.json`
+- `instances/W8-A9/notes.md`
+- `instances/W8-A9/evidence/{diff-vs-submit.txt,compliance.txt,build-b4.log,build-b3.log,driver.log,rerun-1454-b4.log,rerun-1454-b3.log}`
+===== 2026-10-18T15:03:02+08:00 exit rc=0 =====

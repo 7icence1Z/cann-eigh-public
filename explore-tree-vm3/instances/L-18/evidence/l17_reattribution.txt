@@ -1,0 +1,20 @@
+L-17 计数口径复核（本实例无法读到 L-17 result.json）
+====================================================
+$ ls /home/wzh/go/verimode3/instances/L-17/result.json
+ls: cannot access '.../L-17/result.json': No such file or directory   -> NONE（2026-10-18 本实例启动时）
+
+$ cat /home/wzh/go/verimode3/instances/L-17/task-brief.md | sed -n '11,30p'
+- 假设：当前逐列 GM 搬运 O(n^2+m*n) 次，G3a 必然远超 316µs（目标 2.8ms 不可达）
+1) 计数公式：转置 m*ceil(m/8)+... 与 QR 每列 3 次 DataCopyPad
+2) 代入 G3a(768,384) 得总次数
+
+因 L-17 无产物，本实例直接从提交源静态复算同一量（脚本 evidence/dma_count_model.py）：
+- 精简口径（L-17 假设的 O(n^2+m*n) 主项）：ceil(m/8)*(1+2n) + n(n+1) + 2nk
+  = 96*769 + 147840 + 3072 = 224,736（与精确值差 3,949，误差 1.73%；
+   差值 = B 转置 864 + 回代 1,541 + residuals 1,544）
+- 精确口径（逐站点 18 处 DataCopyPad 的循环次数）：228,685 次/batch
+  = 73,824(A转置) + 864(B转置) + 150,912(QR) + 1,541(回代) + 1,544(residuals)
+- L-17 notes 里的 ~295k 是 work 标度 m*n*batch = 768*384*1 = 294,912，不是 DMA 调用数
+  （DMA 调用数 / work = 228685/294912 = 0.775）
+
+两种口径都写进判据 1/2 的估计，避免把 work 标度误当调用数。

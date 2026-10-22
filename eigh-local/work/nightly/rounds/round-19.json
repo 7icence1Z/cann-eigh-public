@@ -1,0 +1,95 @@
+{
+ "round": 19,
+ "ts": "2026-10-15T17:59:03",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "严格锁定 n≤128 精度修复，绝对禁止触碰 n>128 规模守卫、Host tiling、workspace 切片公式及 UB 驻留模型。具体修改細节到函数与变量级：\n1. 调用点纠偏与栅栏配对：在 kernel 的 `M1DBacktransform` 执行完毕后、`DataCopyPad` 将 `Qout` 搬出至 GM 之前（约 L2741 附近），必须先插入 `PipeBarrier<PIPE_ALL>()`（或 `SetFlag<HardEvent::V_S>` + `WaitFlag<HardEvent::V_S>`），确保 Vector 单元对 UB 中 `Qout` 的写入完全落盘，再调用 `PostMGSAndNormalizeCols(Qout, n, stride)`。完成后必须插入 `SetFlag<HardEvent::S_MTE3>(eventId)` 与 `WaitFlag<HardEvent::S_MTE3>(eventId)`（或 `PipeBarrier<PIPE_ALL>()`），再执行 `DataCopyPad(gmQ, Qout, copyParams)`。\n2. 存储步长（Stride）对齐陷阱纠正（核心修复点）：n=15 和 n=50 为非 8 倍数（FP32 下 32B 对齐要求 stride = ` aligned_n = ((n + 7) & ~7)`，即 n=15 时 stride=16，n=50 时 stride=56）。在 `PostMGSAndNormalizeCols` 及 `M1DBacktransform` 内部标量寻址时，**严禁使用 `r * n + c` 或 `c * n + r`**！必须传入实际对齐步长 `ldq`（若按行存，第 `r` 行第 `c` 列偏移为 `r * ldq + c`；若按列存，第 `j` 列首地址为 `j * ldq`）。修复非对齐规模下跨行/列读写错位导致的末列损坏（直接对应 14/15 和 49/50 的 1 列坏点）。\n3. `PostMGSAndNormalizeCols` 标量重正交化强化：在 UB 原位基于 `LocalTensor<float> Qout` 获取 `__ubuf__ float* q_ptr = (__ubuf__ float*)Qout.GetPhyAddr()`，不额外申請任何 UB Tensor（保证 UB 余量 100% 不变）：\n   - 对列 `j = 0 ... n-1`：先计算自身范数平方 `norm_sq = sum_{i=0}^{n-1} q[i,j]^2` 及与前序各列 `k < j` 的内积 `dot = sum_{i=0}^{n-1} q[i,k] * q[i,j]`。\n   - 触发条件：若 `fabsf(norm_sq - 1.0f) > 1e-6f` 或存在 `k < j` 使得 `fabsf(dot) > 1e-6f`，对该列执行**两遍（Two-pass）经典/修正 Gram-Schmidt 投影**（防止单遍 MGS 在病态特征向量下正交性残差超标）：对 `pass = 0, 1`，遍历 `k = 0 ... j-1`，计算 `s = sum_{i=0}^{n-1} q[i,k] * q[i,j]`，更新 `q[i,j] -= s * q[i,k]`（建议内积累加使用编译器内置高精度或 Kahan 求和防 `-ffast-math` 结合律优化破坏）。\n   - 退化零列保护与重归一化：重算 `norm_sq = sum_{i=0}^{n-1} q[i,j]^2`。若 `norm_sq < 1e-20f`（M1DBacktransform 遇到重根或下溢导致的近零列），构造标准基向量 `e_m` 并对前 `j` 列做 MGS 投影以恢复正交基；否则计算 `inv_norm = 1.0f / sqrtf(norm_sq)`，更新 `q[i,j] *= inv_norm`。\n4. `DataCopyPad` 尾部脏数据屏蔽：确保 `DataCopyParams` 中 `blockLen = n * sizeof(float)`（字节数精确为 `4*n` 而非 `4*ldq`），防止 UB 中 padding 区域的未初始化 NaN/Inf 污染 GM。",
+  "file": "op_kernel/linalg_eigh.cpp（或实际包含 M1DBacktransform、PostMGSAndNormalizeCols 及 L2741 DataCopyPad(Qout) 的 kernel 实现文件；严禁修改 host 侧 tiling 文件）",
+  "target_tc": "tc1/tc7（n=15，当前 pr 0.9336/0.9453 -> 目标 1.0）和 tc4/tc10（n=50 batch3，当前 pr 0.9801/0.9804 -> 目标 1.0）；回归 tc0/6（n=16）与 tc3/9（n=64）保持 pr=1.0；tc2/5/8/11（n=256/n=200）完全维持现状（由原守卫拦截跳过）。",
+  "expected": "1) n=15（tc1/tc7）坏点列修复，通过率从 14/15 升至 15/15（pr=1.0）；\n2) n=50（tc4/tc10）坏点列修复，通过率从 49/50 升至 50/50（pr=1.0）；\n3) 本地 n=128 batch=16 末列范数异常（1.066/1.399）消除，回归至 1.0±1e-6；\n4) n=16/n=64 保持 pr=1.0 不退化；\n5) 平台 12 个测试点中 n≤128 的 8 个测试点全部达到 pr=1.0，n>128 的 4 个测试点行为零变化。",
+  "acceptance": "本地机器验收命令与判据：\n1) 静态代码审计（确保未破红线且已加同步）：\n   `git diff op_host/` 必须为空；检查 `linalg_eigh.cpp` 中 `n > 128` 守卫条件未被修改；确认 `PostMGSAndNormalizeCols` 前后存在 `PipeBarrier<PIPE_ALL>()` 或 `V_S`/`S_MTE3` 同步指令。\n2) 编译算子：\n   `bash build.sh --op linalg_eigh`\n3) 精度与正交性逐项复跑验证：\n   - `python3 check_sim.py --op eigh --n 15 --batch 1 --cases 2 --seed 0`（判据：输出的 `precision_ratio` 必须 == 1.0000）\n   - `python3 check_sim.py --op eigh --n 50 --batch 3 --cases 2 --seed 0`（判据：输出的 `precision_ratio` 必须 == 1.0000）\n   - `python3 check_sim.py --op eigh --n 16 --batch 1 --cases 2 --seed 0`（判据：`precision_ratio` == 1.0000）\n   - `python3 check_sim.py --op eigh --n 64 --batch 1 --cases 2 --seed 0`（判据：`precision_ratio` == 1.0000）\n   - `python3 check_sim.py --op eigh --n 128 --batch 16 --cases 1 --seed 0`（判据：`precision_ratio` == 1.0000，且打印正交残差 $\\max |Q^T Q - I|_\\infty < 10^{-5}$，末列范数 $\\in [1-10^{-6}, 1+10^{-6}]$，无 1.066/1.399）\n   - `python3 check_sim.py --op eigh --n 200 --batch 1 --cases 1 --seed 0`（判据：确认触发规模守卫安全退出，无 Core Dump 或挂死）。",
+  "risk": "1) 异步流水踩踏风险：AscendC 中标量单元（Scalar）直接通过指针读写 `LocalTensor` 时，硬件不会自动追踪流水依赖。若漏加 `V_S` 和 `S_MTE3` 同步（或 `PipeBarrier<PIPE_ALL>()`），会导致 `PostMGSAndNormalizeCols` 读到 `M1DBacktransform` 未写完的旧数据，或 `DataCopyPad` 搬出标量未写完的半成品，引发偶发精度抖动。通过强制插入 `PipeBarrier<PIPE_ALL>()` 可彻底规避。\n2) 步长（Stride）不匹配风险：若 `Qout` 在 `M1DBacktransform` 中按 `aligned_n`（32B 对齐）排布，而 `PostMGSAndNormalizeCols` 内部仍按紧凑 `n` 寻址，则在 n=15/50 时不仅修不好精度，还会把第 1~n-1 列全部破坏。编码前必须先核对 `M1DBacktransform` 写入 `Qout` 时的行/列步长变量名并保持完全一致。\n3) 性能开销风险：标量两遍 MGS 仅在检测到列内积或范数偏差 > 1e-6 时才对该列触发，正常列仅耗费 $O(n^2)$ 检出开销；即便在 n=128 触发末列修正，标量计算量约 $4 \\times 128^2 \\approx 6.5\\times 10^4$ 次 FP32 操作，耗时仅百微秒级，绝不会触发超时。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "在 kernel 中 M1DBacktransform 之后、DataCopyPad(Qout) 之前新增一次最终 PostMGSAndNormalizeCols(Qout,n)（保留原调用与阈值不变）。只在 n≤128 的 UB 内对最终 Qout 做一次标量原位修正：重算列范数/前序内积，对 >1e-6 漂移列做投影+重归一化，修复 backtransform 造成的末列/坏列损坏。workspace 容量公式保持 W(n,b)=ceil(b/coreNum)*(2*n*n*4 + n*4 + 256) bytes/核；host tiling 不改，batchPerCore=ceil(ba",
+  "_ms": 173540,
+  "_attempt": 2
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- **性能估算错误**：标量 MGS 检测/修正对所有 `j` 累加是 `O(n^3)`，非方案所称 `O(n^2)`；n=128 batch16 每核多矩阵时标量开销可能达数十 ms，超时风险高。\n- **验收不可信**：已破解“平台失配非本地算法缺陷，本地全绿但平台 tc4 1.99%”，方案仅靠本地 `check_sim.py` 无法证明平台 tc4/tc10 修复，预期平台 8 点全 1.0 无依据。\n- **DataCopyPad 修复不完整**：只改 `blockLen`，未明确 `srcStride=(ldq-n)*4`、`dstStride` 及列主序处理，仍可能搬出 padding/错位。\n- **重正交化方向错误**：若坏列是 stride/搬出导致的数据错位，MGS 只能把错误向量正交归一，不能恢复正确特征向量方向。\n- **放弃 n>128**：4 个测试点仍 0 分，平台总分上限仅 8/12，收益有限。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "",
+   "verdict": "UNKNOWN",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**具体缺陷：**\n\n1. **验收环境错配（致命）**：已破解事实明确 “平台失配非本地算法缺陷（本地全绿但平台 tc4 1.99%）”。方案的全部验收命令都在本地 `check_sim.py` 上跑且本地已基本通过——即验收判据 `pr==1.0` 在修复前大概率就部分成立或与平台失败无关，验收无法证明平台 tc1/tc4 恢复。方案没有提出任何平台侧复跑/对齐手段就宣布 pr 0.93→1.0。\n\n2. **未验证的根因假设**：“stride `r*n+c` vs `r*ldq` 错位” 直接被当作 n=15/50 末列唯一根因，但没有先做定位实验（如打印 `ldq`、对比 Qout 布局）。若实际是 M1DBacktransform 数值溢出/重根问题，改 stride 只会引入新错位，risk-2 自己也承认会把全列破坏——先修复假设未闭环。\n\n3. **自相矛盾的修补范围**：n=128 本地末列范数 1.066/1.399 异常从未列为已知失败点，expected 第3条凭空引入修复承诺，验收阈值 `1e-6` 无依据。\n\n4. **触发式修正的方向性问题**：阈值 1e-6 触发“两遍 MGS”是事后补救（rescue），在 `_draft` 中自己承认阈值/调用不变，检测阈值与修复算法是否能覆盖实际残差（如 1.399 这种量级崩坏）无任何论证。\n\n**价值判断**：代码级修改（同步栅栏、stride 传参、DataCopyPad blockLen）是正确的工程卫生，值得做；但作为“夜间迭代修复平台通过率”的方案，根因未定位、验收环境失配，盲目提交浪费出 50 次/天的提交预算中的一次以上。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- **不值得按现方案直接执行。** 两遍 MGS 会改写特征向量；若列对应不同特征值，投影可能破坏特征方程残差。方案只验正交性/范数，未要求复验特征残差。\n- 零列恢复若任意选标准基向量，投影后仍可能为零，导致归一化失败；须选残差范数足够大的基向量并处理失败。\n- 复杂度估算错误：逐列计算与所有前列内积的检测本身就是 \\(O(n^3)\\)，不是 \\(O(n^2)\\)；“仅百微秒”无依据。\n\n应先核实实际布局与根因，再加入特征残差及退化列验收。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 0,
+  "nreject": 3,
+  "votes": [
+   "REJECT",
+   "UNKNOWN",
+   "REJECT",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "严禁将 `Q`（`tQ`）的行/列步长改为 `aligned_n = ((n + 7) & ~7)`，因为当前 kernel 中 `pipe.InitBuffer(tQ, n * n * sizeof(float))` 仅按紧凑 `n * n` 分配且 `(void)stride;` 已弃用步长，按 `ldq` 寻址会在 `n=15/50` 时直接造成 UB 缓冲区越界踩踏后续 `tw`/`tM1` 内存; 若需调用 `PostMGSAndNormalizeCols`，其步长参数必须严格等于 `M1DBacktransform` 写入 `Q` 时的实际步长 `n`，且前后必须使用 `PipeBarrier<PIPE_ALL>()` 闭合流水; 标量 MGS 仅允许对满足同一特征值简并簇（如 `fabsf(W[j] - W[k]) < 1e-4f`）的子空间或仅做单列重归一化，严禁无条件对不同特征值的前序全列做 $O(n^3)$ 投影以免破坏特征方程残差 $||AQ - Q\\Lambda||$ 及引发超时",
+  "reason": "gemini REJECT: 方案核心假设与当前代码事实严重冲突：`tQ` 缓冲区实际仅分配了 `n * n * sizeof(float)` 紧凑空间而非 `n * ldq`，强行按 32B 对齐步长 `ldq`（如 n=50 时 56）寻址将导致严重的 UB 越界内存踩踏，且跨特征值全列 MGS 投影会破坏特征向量方向并引入 $O(n^3)$ 标量超时风险。"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-19-pre",
+ "exec": {
+  "sid": "session-bbc3d0c2-0fe8-48f3-bb02-cba4a8dd963a",
+  "settled": true,
+  "waited_s": 610,
+  "report": "① **改动**：未修改算子源码。检查确认实际 kernel 中 `M1DBacktransform` 按紧凑步长 `n` 写入 `Qout`，现有后处理也使用 `i*n+j`；任务书提出的 `aligned_n` 寻址会与当前紧凑分配不符。源码里的大尺寸保护是 UB 容量条件直接 `return`，没有发现任务书所述的 `n > 128` 守卫或 `DataCopyPad(gmQ, Qout, ...)` 调用；Host tiling 文件未修改。按要求将执行前快照保存到 `work/nightly/rounds/round-19-pre/linalg_eigh.cpp`。  \n② **本地验收**：未运行构建与仿真门禁，因为没有实施代码修改；不能据此声称验收通过。  \n③ **是否成功**：未完成任务书要求的精度修复。  \n④ **原因**：任务书同时要求照方案修改，又明确规定遵守审核裁决；该裁决拒绝方案的核心假设，并警告对不同特征值列做全列投影会破坏特征向量。结合实码检查，`Qout` 使用紧凑 `n*n` 布局，按 `aligned_n` 寻址不安全。为遵守这些约束，我没有应用被否决的改法。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": true,
+ "submit": {
+  "ok": false,
+  "sid": null,
+  "prs": null,
+  "avg": null,
+  "status": null,
+  "err": "cannot parse sid"
+ },
+ "verdict": "submit-fail"
+}

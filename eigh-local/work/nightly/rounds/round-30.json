@@ -1,0 +1,113 @@
+{
+ "round": 30,
+ "ts": "2026-10-16T00:30:46",
+ "dry": false,
+ "p0_platform_truth": {
+  "sid": "6ad0a87faad397b6d9f626b4",
+  "avg": 0.6565532986111111,
+  "plat_status": "Wrong Answer"
+ },
+ "ctx_ok": true,
+ "ctx_sizes": {
+  "kernel": 20000,
+  "brief": 20731,
+  "changelog": 10000,
+  "ledger": 3075,
+  "prior_report": 453
+ },
+ "fp": "dc0f35f8",
+ "family": "dlaed3-lode-secular-reconstruct",
+ "plan": {
+  "family": "dlaed3-lode-secular-reconstruct",
+  "direction": "草案严重违规（试图修改 n>128 workspace 布局与 A/Q UB 驻留模型），本轮予以彻底推翻并纠偏回『n<=128 精度/数值根因修复』。针对 n=64/128 分治树深度达到 2~3 层时出现的 pr≈0.9336/0.9453 精度折损（近简并特征值在 FP32 下求根与重构时的灾难性抵消），仅在 op_kernel/linalg_eigh.cpp 内部做三处纯标量/UB 局部数值补强（零改动 op_host，零改动 Process() 的 wsSlots / iFloats / else if (n <= 128) 分支及 A/Q UB 驻留）：① `dlaed4_scalar`（特征方程求根）：在计算长期方程函数值 `psi`（1..ii 项）与 `phi`（ii+1..k 项）时，将累加器 `psi`/`phi`/`dpsi`/`dphi` 升级为 Kahan 补偿求和（设局部 `float psi_c = 0.0f, phi_c = 0.0f;`，用 `volatile float t = term - c; float y = sum + t; c = (y - sum) - t; sum = y;` 防止 `-ffast-math` 或编译器重排抹除补偿），并对局部坐标 `delta_j = (d[j] - d[i]) - tau` 严格保持两段式括号减法，消除近简并极点处的有效数字丢失；② `dlaed3_merge`（Löwner 乘子重构 `w_i` 与特征向量生成）：原直接连乘 `(d_k - d_j)` 在 k>30 时易发生 FP32 上下溢与相对误差累积，改为对数域/符号分离累加或逐项归一化比值乘积 `prod *= ((dlams[k] - d[j]) / (d[i] - d[j]))`，并在每次内积求得未归一化特征向量列 `Q(:, j)` 后，计算 `snorm = 1.0f / sqrtf(dot_kahan)` 时同样启用 Kahan 累加；③ `dlaed2_deflate`（Givens 旋转消去与紧凑排序）：收紧近简并消去容差 `tol = 8.0f * EPS_F32 * fmaxf(fabsf(d[i]), fabsf(d[j]))`，将旋转因子计算改为无溢出的稳健形式 `r = hypotf(z[i], z[j]); c = z[j] / r; s = z[i] / r;`；同时完整保留 R12 已验证成功的 `mgs-normalize-only`（回代后对 Q 矩阵按紧凑步长 n 做单列二范数归一化），严禁引入列间正交化（mgs-full-orthogonalization）。",
+  "file": "submit/code/op_kernel/linalg_eigh.cpp (dlaed2_deflate, dlaed4_scalar, dlaed3_merge 内部标量数值计算；不触碰 op_host/linalg_eigh.cpp 及 Process() 的 wsSlots / iFloats / else if (n <= 128) 结构)",
+  "target_tc": "tc1/tc4/tc7/tc10 中对应 n=64/100/128 的精度折损点（当前 pr≈0.9336/0.9453），同时刚性守住 n=25 (pr=1.0) 与 n=50 (pr=0.9997)",
+  "expected": "n=64 和 n=128 的特征向量正交性与重构残差越过评测阈值，pr_V 从 0.9336 / 0.9453 提升至 0.995~1.000；n=16/25/50 的 pr_V 与 pr_w 保持 >= 基线（n=25=1.0, n=50>=0.9997）。",
+  "acceptance": "本地机器可执行命令（uplo=0）:\n```\ncd /home/wzh/go/cannjudge/eigh\n# 精度攻坚与回归验证 (覆盖全部 n<=128 计分点)\nfor n in 16 25 50 64 100 128; do\n  rm -rf /tmp/dstedc_sim_build && OUT=/tmp/dstedc_sim_build bash work/dstedc/sim/run.sh $n 2 0 12345\n  PYTHONPATH=/home/wzh/go/pylibs python3 work/dstedc/sim/check_sim.py /tmp/dstedc_sim_build/sim_out.txt\ndone\n# 编译与红线门禁检查\nbash submit/check_build.sh            # EXIT=0\nbash work/nightly/tools/check_domain.sh   # PASS\n```\n判据：(a) n=16/25/50 的 pr_V、pr_w 不低于当前基线（n=25 保持 1.0，n=50 >= 0.9997）；(b) n=64 与 n=128 的 pr_V 显著高于 0.9336 / 0.9453（目标 >= 0.995，冲击 1.0）；(c) git diff 确认 op_host/linalg_eigh.cpp 零改动、Process() 中 wsSlots/iFloats/else if (n <= 128) 零改动；(d) check_build.sh EXIT=0 且 check_domain.sh PASS。",
+  "risk": "1) 毕昇编译器（bisheng）在默认优化级别下可能对 Kahan 求和执行结合律消除（代数化简使 `c` 恒为 0），实现时必须对补偿项差值变量施加 `volatile float` 修饰或使用 `__attribute__((optnone))` 封装 Kahan 内联函数；2) `dlaed3_merge` 交替乘积顺序调整可能改变极小特征向量的符号（虽不影响特征向量有效性，但需通过 `check_sim.py` 的反号列数统计确认残差不退化）；3) `dlaed2_deflate` 的 `tol` 若收得过紧，可能导致极近特征值未能 deflate 而在 `dlaed3` 分母 `(d[i] - d[j])` 中产生除零/NaN，因此必须对 `(d[i] - d[j])` 保留 `copysignf(fmaxf(fabsf(diff), 1e-30f), diff)` 的安全下界保护。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "实现真正的 n>128 GM workspace 路径（当前 n>128 走的是『占位 + UB 守卫 return』，dstedc 分治链根本没跑）。三处隔离改动：① op_host/linalg_eigh.cpp 的 `needGmWs=(n>50 && n<=128)` 改为覆盖 n>128（含 n<=256 硬上界），并把 `perCore` 从 `2*(6n²+12n+128)*4` 重算为含 A/Q 两块的 `(8n²+12n+128)*2*4`，避免旧公式对 n=256 请求 ~606MB；② op_kernel/linalg_eigh.cpp 的 `Process()`：n>1",
+  "_ms": 159001,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- 根因错配：0.93/0.94 若是近简并下特征向量列间失正交/特征值敏感，Kahan 只降累加误差，改变不了 FP32 条件数；禁用列间正交化后仅单列归一化，无法支撑 pr_V≥0.995。\n- `dlaed3_merge` 改比值乘积 `prod *= ((dlams[k]-d[j])/(d[i]-d[j]))` 未处理 `d[i]≈d[j]` 除零/放大；收紧 deflate tol 反而让更多近简并进入该分母，风险里只保护 deflate diff，不够。\n- `hypotf` 旋转未处理 `r=0`；Kahan 内积 `dot_kahan` 可能非正，`sqrtf` 可产 NaN；`volatile`/`optnone` 编译器依赖未落实。\n- 验收仅本地 sim 单种子 `uplo=0`，未覆盖平台 bf16 中间精度 + 24 核切片，不能证明达标。\n- 目标过于乐观，改动面小但风险新引入，收益不确定，不值得执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**主要缺陷**\n\n1. **根因未经证实。** 方案直接假设 pr_V 折损来自 dlaed4 的 FP32 累加误差，但没有给出误差分解或逐步中间量对比。近简并特征向量的正交性丢失通常源于 Löwner 重构与 deflation 的条件数问题，Kahan 求和未必是主因。\n2. **Kahan 补偿在目标平台上很可能失效。** 方案只给 `t` 加 volatile，但 `c = (y - sum) - t` 仍可能被重结合；更关键的是真机存在 bf16 中间精度，每次存储都会抹掉 FP32 级补偿项。这与风险条目 1 的自我承认相矛盾。\n3. **deflation 容差方向存疑。** 收紧 `tol` 会减少消去，使更多近重根进入 secular 方程，分母 `(d_i - d_j)` 更易退化。风险 3 的 `1e-30` 下界在 FP32 下会把真实零差替换成 1e30 量级，后续乘积直接溢出为 inf，而不是\"安全\"。\n4. **三处同时改，无法归因。** 在每日 50 次提交的预算下，三处耦合修改一旦回退，就无法判断哪处有效或有害。\n5. **预期值无依据。** pr_V 0.9336→≥0.995 的目标缺少任何中间指标支撑；n=25/50 的回归风险也没有对应的单点验证。\n6. **`hypotf` 旋转缺零保护。** `r = 0` 时 `c, s` 为 NaN，方案未处理。\n\n**是否值得执行：** 不值得。方案以多处未验证的数值改动赌一个未证实的根因，且容差与下界的修改可能直接引入 NaN/inf 或回归 n=25/50。应先做单点的误差诊断（例如只改 dlaed4，对比中间 secular 根的残差），再决定后续改动。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷**\n1. 判据漏 n=100：验收循环覆盖 n=100（计分点），但判定 中既无基线也无阈值，该点通过与否无依据。\n2. 风险清单未覆盖任务书明示的“本地全绿≠平台通过（bf16 中间精度+24 核切片）”：expected 的 0.995~1.000 仅由本地仿真断言，缺平台回退/重验预案；且 Kahan 只压累积舍入、不消除大项间对消，pr_V 从 0.9336 跨至 0.995 属未论证的量级假设。\n3. 对草案定性“严重违规”不准：n>128 是被跳过的 0 分形状，属零收益而非违规（不影响本轮纠偏方向）。\n\n**判断**\n方向正确：收益区确在 n≤128 精度点（n=200/256 即便跑通零收益）；三处改动均在 op_kernel 标量局部，不触 wsSlots/iFloats/n≤128 红线，不涉禁改族，且保留 R12 已验证的 mgs-normalize-only；成本极低、可本地首轮证伪，risk1/3 有 volatile 与 1e-30 下界缓解。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- **公式有误风险**：`dlaed3_merge` 把直接乘积改成含 `(d[i]-d[j])` 分母的比值乘积，方案未证明与原 Löwner 乘子等价；近重根时还可能放大误差或除零。\n- Kahan 只明确设置 `psi_c/phi_c`，未给 `dpsi/dphi` 补偿项；`volatile` 也不能保证编译器不重排整个求和。\n- `tol=8*EPS*...` 相比常见更小容差可能扩大消去范围，与“收紧”表述矛盾，可能误消去近重根。预期收益缺少验证依据，风险不值得直接落地。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 3,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "PASS",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "必须在真实存在的函数（`M1DDlartg`@L394、`M1DDlaed2`@L1805、`M1DDlaed1`@L2048、`M1DBacktransform`@L2370）中定位并修复 `n=100` 第 99 列特征向量整体反号的符号生成点; 严禁引用不存在的 `dlaed4_scalar`/`dlaed3_merge`/`dlaed2_deflate` 符号或将已有的 `TwoFloat` 双字运算降级为 `float` Kahan 求和; 严禁修改 `wsSlots`@L2609、`iFloats`@L2623、`else if (n <= 128)`@L2721 及 `op_host/linalg_eigh.cpp`",
+  "reason": "gemini REJECT: 方案严重偏离本轮唯一硬验收目标（未定位和修复 n=100 第 99 列特征向量反号根因），且捏造了源码中根本不存在的函数名（实际内核为 TwoFloat 架构的 M1DDlaed* 族），所提的比值乘积与 1e-30 截断还会引入除零与溢出风险。",
+  "advisory": true,
+  "block_reason": "方案严重偏离本轮唯一硬验收目标（未定位和修复 n=100 第 99 列特征向量反号根因），且捏造了源码中根本不存在的函数名（实际内核为 TwoFloat 架构的 M1DDlaed* 族），所提的比值乘积与 1e-30 截断还会引入除零与溢出风险。"
+ },
+ "blocked_by": null,
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-30-pre",
+ "exec": {
+  "sid": "session-ac0de7ba-1dbd-400a-bb37-0a40b20fb0af",
+  "settled": true,
+  "waited_s": 81,
+  "report": "①**改动**：未修改任何文件，因此没有改动行号。②**本地验收**：未运行 `check_build.sh`、`verify.py gate` 或 n=100 基准，因为方向审查阶段已停止。③**是否成功**：未实施修复，验收目标未达成。④**原因**：读取代码后确认任务书指定的 `dlaed4_scalar`、`dlaed3_merge`、`dlaed2_deflate` 并不存在；对应实现是 `M1DDlaed4`、`M1DDlaed3`、`M1DDlaed2`，其计算使用 `TwoFloat` 双字精度。按草案把它们改成 FP32 Kahan 或套用其中的乘积方案，无法证明等价且可能降低精度；任务书的审核意见也明确禁止降级 `TwoFloat`，要求无法反证时停手。因而没有进行修改，也没有创建备份。另确认 `Process()` 当前的大 n 守护会让超过 UB 阈值的形状提前返回，host workspace 仅为 `50<n<=128` 分配；这些路径与本轮获准的 n≤128 精度修复方向无关。需要更强的根因定位手段后再继续。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ],
+   [
+    64,
+    true
+   ],
+   [
+    128,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

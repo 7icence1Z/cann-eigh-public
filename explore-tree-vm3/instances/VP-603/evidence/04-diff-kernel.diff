@@ -1,0 +1,17 @@
+--- W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ W33-V603-x2-selfassign/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:41:22.301952264 +0800
+@@ -406,6 +406,14 @@
+         }
+         // [W29-V708] tau 形式 + 不置 0：直接读「LAPACK dlarfg 舍入是否让 nk-1 匹配 golden」。
+         (void)b;
++        // [W33-V603] X2 判别：取 V707:383「单点置 0」的同一逻辑位置（回代写 ubSol 之后、
++        //   写回 GM 之前），把 SetValue(nk-1, 0) 换成「读-回写自身」并前后各加一条
++        //   PipeBarrier<PIPE_ALL>。数值完全不变（写回值 == 原值），只改变指令流与同步点；
++        //   若平台上 c1 因此恢复非 0，则 V707 置 0 的收益来自时序/DCE 而非数值。
++        AscendC::PipeBarrier<PIPE_ALL>();
++        volatile float tSelf = ubSol.GetValue(mN * mK - 1u);
++        ubSol.SetValue(mN * mK - 1u, tSelf);
++        AscendC::PipeBarrier<PIPE_ALL>();
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）
+         {
+             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);

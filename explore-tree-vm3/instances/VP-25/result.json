@@ -1,0 +1,24 @@
+{
+  "vp": "VP-25",
+  "verdict": "FAIL",
+  "evidence": [
+    "`ruflo swarm init --v3-mode` 成功，Swarm ID=swarm-1792229326402-pczgmz；紧接 `ruflo swarm status` 可查询状态，但 Active=0、Tasks Total=0、Completed=0（见 `instances/VP-25/evidence/swarm-init-status.txt`）。",
+    "`ruflo hive-mind spawn -n 5` 报告成功登记 5 个 worker，但 5/5 状态均为 idle；之后 hive status 显示所有 worker idle、Completed=0、没有 Current Task（见 `instances/VP-25/evidence/hive-spawn.txt`、`instances/VP-25/evidence/hive-status.txt`）。",
+    "`ruflo hive-mind task -d 'VP-25 execution probe: create a small observable completion artifact only if actually executed; otherwise leave pending.' --timeout 60` 返回 Task ID=task-1792229360549-c6ycbs、Status=pending、Assigned=pending dispatch；等待 60 秒后 `ruflo hive-mind status --detailed` 仍 Queued Tasks=1、Completed=0、所有 6 个 worker idle（见 `instances/VP-25/evidence/hive-task.txt`、`instances/VP-25/evidence/hive-status-after-60s.txt`）。",
+    "`which claude && claude --version` 表明 Claude Code CLI 已安装（/home/wzh/go/bin/claude，2.1.273），与任务书中“CLI 未安装”预期相反；`ruflo hive-mind spawn --claude --dry-run -o 'VP-25 probe: print exactly VP25_DRY_RUN_ONLY and do not modify files'` 只保存 4075 字符 prompt 并报告 dry run，不实际启动 Claude Code（见 `instances/VP-25/evidence/claude-version.txt`、`instances/VP-25/evidence/claude-spawn-dry-run.txt`）。",
+    "`ps -eo pid,ppid,comm,args | grep -E '[r]uflo|[c]laude'` 快照中未见本次 hive worker/Claude 执行进程；仅有既存 Ruflo daemon 和与本次无关的 Claude worker（见 `instances/VP-25/evidence/process-snapshot.txt`）。"
+  ],
+  "artifacts": [
+    "instances/VP-25/evidence/swarm-init-status.txt",
+    "instances/VP-25/evidence/hive-spawn.txt",
+    "instances/VP-25/evidence/hive-task.txt",
+    "instances/VP-25/evidence/hive-status.txt",
+    "instances/VP-25/evidence/hive-status-after-60s.txt",
+    "instances/VP-25/evidence/claude-version.txt",
+    "instances/VP-25/evidence/claude-spawn-dry-run.txt",
+    "instances/VP-25/evidence/process-snapshot.txt",
+    "instances/VP-25/notes.md"
+  ],
+  "cost_tokens_est": 4000,
+  "notes": "在任务超时窗口内，ruflo 能维护 swarm/hive 拓扑及任务记录，但未观察到 worker 执行/任务完成，故核心假设判 FAIL。CLI 已安装，故预设的 CLI 缺失子结论不成立；未执行非 dry-run `--claude`，以避免绕过 gate/lease 直接调用模型通道。"
+}

@@ -1,0 +1,41 @@
+                    ubT.SetValue(c * Rt + r, ubRow.GetValue((uint64_t)r * mN + c));
+                }
+            }
+            AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+            AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+            for (uint32_t c = 0; c < mN; ++c) {
+                AscendC::DataCopyExtParams cpOut(1, Re * (uint32_t)sizeof(float), 0, 0, 0);
+                AscendC::DataCopyPad(mWs[atBase + (uint64_t)c * mMp + i0], ubT[c * Rt], cpOut);
+                AscendC::DataCopyPad(mWs[at0Base + (uint64_t)c * mMp + i0], ubT[c * Rt], cpOut);
+            }
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(evM);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(evM);
+        }
+
+        AscendC::PipeBarrier<PIPE_ALL>();
+        // ---------- 2) 转置 B -> BT ----------
+        for (uint32_t i0 = 0; i0 < mA; i0 += R) {
+            const uint32_t Re = ((mA - i0) < R) ? (mA - i0) : R;
+            AscendC::DataCopyExtParams cpIn(1, Re * mK * (uint32_t)sizeof(float), 0, 0, 0);
+            AscendC::DataCopyPad(ubRow, mBinGm[bInBase + (uint64_t)i0 * mK], cpIn, pad0);
+            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+            const uint32_t Rt = alignUp8(Re);
+            for (uint32_t r = 0; r < Re; ++r) {
+                for (uint32_t c = 0; c < mK; ++c) {
+                    ubT.SetValue(c * Rt + r, ubRow.GetValue((uint64_t)r * mK + c));
+                }
+            }
+            AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+            AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+            for (uint32_t c = 0; c < mK; ++c) {
+                AscendC::DataCopyExtParams cpOut(1, Re * (uint32_t)sizeof(float), 0, 0, 0);
+                AscendC::DataCopyPad(mWs[btBase + (uint64_t)c * mMp + i0], ubT[c * Rt], cpOut);
+                AscendC::DataCopyPad(mWs[bt0Base + (uint64_t)c * mMp + i0], ubT[c * Rt], cpOut);
+            }
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(evM);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(evM);

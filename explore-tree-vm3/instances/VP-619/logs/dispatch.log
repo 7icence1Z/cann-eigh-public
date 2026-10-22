@@ -1,0 +1,357 @@
+===== 2026-10-20T15:38:19+08:00 dispatch VP-619 =====
+[deepseek · planning]
+[2m  ▎ thinking[0m
+  · 7792 tok · in 7336 (4608 cached / 2728 new) · out 456 (316 reasoning) · ¥0.0110
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-619"}
+  -> ls {"path": "/home/wzh/go/verimode3/tools"}
+[2m  ▎ thinking[0m
+  · 9671 tok · in 9444 (7680 cached / 1764 new) · out 227 (70 reasoning) · ¥0.0068
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W24-V604-rtile"}
+  -> read_file {"path": "/home/wzh/go/verimode3/tools/build_variant.sh"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot"}
+[2m  ▎ thinking[0m
+  · 10620 tok · in 10324 (9600 cached / 724 new) · out 296 (29 reasoning) · ¥0.0042
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W24-V604-rtile/W24-V604-r32", "recursive": true}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W24-V604-rtile/W24-V604-r16", "recursive": true}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code", "recursive": true}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/tools"}
+[2m  ▎ thinking[0m
+  · 11514 tok · in 10994 (10496 cached / 498 new) · out 520 (310 reasoning) · ¥0.0049
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/work/W24-V604-rtile/W24-V604-r32/code/op_kernel/linalg_lstsq.cpp", "offset": 45, ...
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp", "offset": 45, "...
+[2m  ▎ thinking[0m
+  · 15901 tok · in 15194 (11392 cached / 3802 new) · out 707 (549 reasoning) · ¥0.0159
+  -> ls {"path": "/home/wzh/go/verimode3/instances"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W24-V604-rtile/notes"}
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh"}
+[2m  ▎ thinking[0m
+  · 18833 tok · in 18463 (15872 cached / 2591 new) · out 370 (200 reasoning) · ¥0.0104
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/work/W24-V604-rtile/notes/W24-VP604-rtile.md"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-604"}
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/tools/submit_gate_lstsq.sh"}
+  · Tool round limit reached; asking the assistant to summarize progress.
+[2m  ▎ thinking[0m
+## VP-619 执行计划（W25-L7 · lstsq R=32 转置块单变量验证）
+
+### 目标
+验证「R=32（转置块行数继续加大）是否仍比 R=16 更慢 → 若成立则『行数越大越慢』，DMA 次数不是该段瓶颈」，并把结论落到 `result.json`。**不提交真机**（唯一写者是 `submit/worker.py`）。
+
+### 研究阶段已确认的事实（executor 可直接采信）
+- 源变体存在：`/home/wzh/go/cannjudge/lstsq/work/W24-V604-rtile/W24-V604-r32/code`（6 文件齐全，`op_kernel/linalg_lstsq.cpp` 21877B）。
+- 基准 V228：`/home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code`（`linalg_lstsq.cpp` 21875B，R=8u）。
+- **J1 已通过直接读文件确认**：r32 与 V228 仅 `op_kernel/linalg_lstsq.cpp` 两处差异 —— L57 与 L114 的 `const uint32_t R = 8u;` → `32u`（字节差 2 = 每行 2→3 字符）。与笔记 `W24-VP604-rtile.md` 的「只有 2 行差异」完全吻合。R=16 目录同样存在（21877B）。
+- 已知量（来自笔记，需 executor 引用进 evidence）：R=32 → UB=19968B（≤196608 上限，不禁发）、DMA 次数 556/批 = R=16 的 0.50×、V228 的 0.25×。
+- 工具就位：`/home/wzh/go/verimode3/tools/build_variant.sh`、`/home/wzh/go/cannjudge/lstsq/tools/compliance_check.py`。
+
+### 有序步骤
+
+1. **先读依赖数据**（决定 J3/J4 走向）：读 `/home/wzh/go/verimode3/instances/VP-604/result.json`，提取 R=16 的真机 time（+29% vs V228 那条）；同时 grep `lstsq/explore/acs/facts.jsonl` 与 `work/W24-V604-rtile/notes` 确认是否已有 R=32 真机 time。**这是关键分支点**：若 R=32 真机 time 已存在 → J4 可直接判读；若不存在 → 走 INCONCLUSIVE 分支（见风险节）。
+
+2. **产出目录**：`mkdir -p /home/wzh/go/cannjudge/lstsq/work/W25-V619-r32/code`，从 r32 拷贝提交 4 文件（`op_kernel/linalg_lstsq.cpp`、`op_kernel/linalg_lstsq_tiling.h`、`op_kernel/tiling_key_linalg_lstsq.h`、`op_host/linalg_lstsq.cpp`）+ 2 个 `CMakeLists.txt`。
+
+3. **J1 落证据**：`diff -u W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp W25-V619-r32/code/op_kernel/linalg_lstsq.cpp`（其余 3 文件 `diff -r` 应空），把输出写进 `evidence/`，确认只有 L57/L114 两行 R 常量差异。
+
+4. **J2 编译**：`bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W25-V619-r32/code VP-619-r32 --build-only`，记录 rc=0。
+
+5. **J2 合规**：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py /home/wzh/go/cannjudge/lstsq/work/W25-V619-r32/code`，确认规则 1/2 零命中。
+
+6. **J2 数值 dump 对比**：用 `build_variant.sh`（**不带** `--build-only`）分别对 V228 与 r32 跑同 shape（`--m=128 --n=64 --k=4 --batch=1 --cores=1`，可加 `--m=384 --n=192 --batch=2` 增大覆盖），对产出的 solution/residuals dump 做 `cmp`/sha256。**注意**：V228 lastslot 设计使本地 harness 必然 `bad_sol=1/bad_res=1`（与 R 无关，预期现象），判据只比 solution/residuals 二进制 bit 级一致（diff=0），不要被 bad 标志误导判 FAIL。
+
+7. **J3 submit-candidate**：产出候选即 `W25-V619-r32/code` 目录本身（campaign=lstsq、variant=W25-V619-r32）。**不调用** `submit_gate_lstsq.sh`（真提交由 worker 串行）。对照表写：R=16 真机 time（来自 VP-604）+ R=32 的状态（已真机→给数值 / 待真机→标注 pending）。
+
+8. **J4 判读**：R=32 ≤ R=16 ⇒「行数越大越慢」成立；R=32 > R=16 ⇒ DMA 次数有效但收益被其它开销吃掉。无 R=32 真机数据 ⇒ INCONCLUSIVE。
+
+9. **落产物**（每完成一条判据就写一次，防丢）：`evidence/`（diff、编译日志、compliance 输出、dump sha256）、`notes.md`（3~10 行复现命令）、`result.json`。`exploration` 必填：`node_id=vp-619-l7-r32`、`parent=w24-l4-rtile-scan`（或从 VP-604 node_id 引用）、`status` 按结果填 `done/uncertain/dead_end`、`summary` 写关键数值（UB=19968B、DMA 556=0.25×、R=16=+29%、R=32 相对 R=16 的 time 或「待真机」）。
+
+10. **每步后查 STOP**：`/home/wzh/go/verimode3/STOP` 存在则立即落已有证据为 INCONCLUSIVE 并收尾。
+
+### 风险 / 待现场确认（标为假设，勿当已验证）
+- **最大不确定性 = R=32 真机 time 来源**：本实例被明令「不提交」，真机提交唯一写者是 `submit/worker.py`。若 VP-604 result.json / facts.jsonl 里 **没有** R=32 真机 time，则 J3 对照表只能写「R=16=+29% 已测、R=32 待 worker 真机」，J4 判 **INCONCLUSIVE**，`exploration.status=uncertain`，summary 明确「R=32 数值/编译/DMA=0.25× 已验证，真机 time 待 worker 提交后闭环」。**不要臆造 R=32 time 数值。**
+- 若 executor 发现 worker 机制会把真机 time 回写某文件（如 probe 结果 / facts.jsonl），先等/读该文件再判 J4；否则按上条 INCONCLUSIVE 收尾，不硬撑（预算 35 分钟）。
+
+### 验收标准（硬门槛）
+- `/home/wzh/go/verimode3/instances/VP-619/result.json` 存在且为合法 JSON，`exploration` 非空。
+- `evidence/`、`notes.md` 齐备，每条判据有可复现命令 + 输出片段。
+- verdict 只能 PASS/FAIL/INCONCLUSIVE，且与 J4 规则一致；数值缺失即 INCONCLUSIVE，不猜测。
+
+### 不需要
+- 不提交真机、不改其它实例目录、不改任何 yaml（无受控配置实验，rollback 不适用）。
+  · 27887 tok · in 22465 (18816 cached / 3649 new) · out 5422 (3588 reasoning) · ¥0.0439
+
+[deepseek · executing]
+先执行第一步：查阅记忆库并查看相关目录的状态。
+  · 47355 tok · in 47169 (512 cached / 46657 new) · out 186 · ¥0.0470
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-619 2>/dev/null && pwd && ls -la; echo \"---STOP---\"; ls -la /home/...
+  -> bash {"command": "bash ~/go/cann-kb/entry.sh \"VP-619 lstsq R=32 转置块 rtile 行数 DMA 次数 是否变慢\" --campaign lstsq 2>&1 | head -60"...
+[2m  ▎ thinking[0m
+  · 49010 tok · in 48780 (47232 cached / 1548 new) · out 230 (16 reasoning) · ¥0.0030
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-619; echo \"=== goal-card ===\"; cat goal-card.md; echo \"=== kb-bri...
+  -> bash {"command": "ls -la /home/wzh/go/verimode3/instances/ | head -40; echo \"=== VP-604 ===\"; ls -la /home/wzh/go/verimode3...
+[2m  ▎ thinking[0m
+  · 54235 tok · in 53590 (48896 cached / 4694 new) · out 645 (169 reasoning) · ¥0.0070
+  -> todo_write {"todos": [{"content": "查阅依赖数据：VP-604 结果、W24-V604-rtile notes、facts.jsonl，确认 R=16 +29% 与 R=32 真机 time 是否存在", "status": "...
+  -> bash {"command": "ls -la /home/wzh/go/cannjudge/lstsq/work/W24-V604-rtile/ 2>&1; echo \"=== notes dir ===\"; ls -la /home/wzh...
+[2m  ▎ thinking[0m
+  · 55281 tok · in 55021 (54144 cached / 877 new) · out 260 (72 reasoning) · ¥0.0025
+  -> bash {"command": "cat /home/wzh/go/cannjudge/lstsq/work/W24-V604-rtile/notes/W24-VP604-rtile.md"}
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq; grep -n \"r16\\|R=16\\|rp\\b\\|556\\|+29\\|29%\" explore/acs/facts.jsonl 2...
+[2m  ▎ thinking[0m
+  · 56830 tok · in 56561 (55168 cached / 1393 new) · out 269 (95 reasoning) · ¥0.0030
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq; ls -la; echo \"=== submit ===\"; ls -la submit/ 2>&1 | head -20; echo \"==...
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq; grep -rln \"\\+29\\|1.29\\|29%\" --include=*.json --include=*.jsonl --incl...
+[2m  ▎ thinking[0m
+  · 57646 tok · in 57405 (56704 cached / 701 new) · out 241 (42 reasoning) · ¥0.0023
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq; python3 - <<'EOF'\nimport json\nrows=[]\nfor ln in open('trial-ledger.json...
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/probe; ls -lat | head -30"}
+[2m  ▎ thinking[0m
+  · 60459 tok · in 60144 (57600 cached / 2544 new) · out 315 (90 reasoning) · ¥0.0043
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/probe; cat _probe_6ad716f3193e507d8eb017e9.json; echo; cat _probe_6ad716221...
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq; ls -la submit/runs | head -20; echo \"=== grep time in runs ===\"; grep -r...
+[2m  ▎ thinking[0m
+  · 60951 tok · in 60793 (60416 cached / 377 new) · out 158 (69 reasoning) · ¥0.0019
+  -> bash {"command": "ls -la /tmp/gate_bot_*.log 2>/dev/null | tail -10; echo \"=== r16 log ===\"; tail -60 /tmp/gate_bot_1792480...
+  ⊘ bash exit 1 · execution · may be partial · command exited: exit status 1
+[2m  ▎ thinking[0m
+  · 61293 tok · in 61008 (60800 cached / 208 new) · out 285 (72 reasoning) · ¥0.0020
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq; ls -la explore/acs/; echo \"=== grep 29 in master files ===\"; grep -o \"....
+  -> bash {"command": "cd /home/wzh/go; grep -rln \"r16\\|rtile\" --include=*.py --include=*.sh --include=*.md cannjudge/lstsq/too...
+[2m  ▎ thinking[0m
+  · 62311 tok · in 61923 (61184 cached / 739 new) · out 388 (142 reasoning) · ¥0.0027
+  -> bash {"command": "cd /home/wzh/go/verimode3; grep -rln \"29%\" instances/ --include=*.json --include=*.md 2>/dev/null | head ...
+  -> bash {"command": "cd /home/wzh/go/verimode3; ls -d instances/VP-6* 2>/dev/null; echo \"=== VP-6xx with rtile context ===\"; f...
+[2m  ▎ thinking[0m
+  · 64179 tok · in 63815 (62208 cached / 1607 new) · out 364 (183 reasoning) · ¥0.0036
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq; ls -lat notes/ state/ | head -30; echo \"=== grep 29/r16 in notes state ==...
+  -> bash {"command": "cd /home/wzh/go/verimode3; python3 -c \"\nimport json\nr=json.load(open('instances/L-19/result.json'))\npri...
+[2m  ▎ thinking[0m
+  · 66990 tok · in 66667 (64128 cached / 2539 new) · out 323 (135 reasoning) · ¥0.0045
+  -> bash {"command": "cd /home/wzh/go/verimode3; sed -n '1,60p' instances/VP-619/task-brief.md; echo \"=== dispatch.log tail ===\...
+  -> bash {"command": "cd /home/wzh/go; ls verimode3/; echo \"=== gate ===\"; ls verimode3/gate 2>/dev/null; echo \"=== tools ===\...
+[2m  ▎ thinking[0m
+  · 70731 tok · in 70508 (66944 cached / 3564 new) · out 223 (104 reasoning) · ¥0.0053
+  -> bash {"command": "cd /home/wzh/go/verimode3; sed -n '1,80p' submit/worker.py"}
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq; sed -n '1,60p' tools/submit_gate_lstsq.sh"}
+[2m  ▎ thinking[0m
+  · 72932 tok · in 72651 (70656 cached / 1995 new) · out 281 (114 reasoning) · ¥0.0040
+  -> bash {"command": "cd /home/wzh/go/verimode3; ls -lat reports/ 2>/dev/null | head -20; echo \"=== grep r16 ===\"; grep -rl \"r...
+  -> bash {"command": "cd /home/wzh/go/verimode3; sed -n '60,200p' /home/wzh/go/cannjudge/lstsq/tools/submit_gate_lstsq.sh"}
+[2m  ▎ thinking[0m
+  · 75100 tok · in 74969 (72832 cached / 2137 new) · out 131 (67 reasoning) · ¥0.0039
+  -> bash {"command": "cd /home/wzh/go/verimode3; cat reports/W25-TRIAL-MANIFEST-20261020.md"}
+[2m  ▎ thinking[0m
+  · 77642 tok · in 76880 (75008 cached / 1872 new) · out 762 (436 reasoning) · ¥0.0049
+  -> bash {"command": "cd /home/wzh/go/verimode3; python3 - <<'EOF'\nimport sqlite3, json\ndb=sqlite3.connect('state/queue.db')\nd...
+  -> bash {"command": "ls -la \"/mnt/c/Users/汪子恒/cannjudge-bot\" 2>/dev/null | head -30; echo \"=== find result json ===\"; find \...
+[2m  ▎ thinking[0m
+  · 81139 tok · in 80907 (77568 cached / 3339 new) · out 232 (137 reasoning) · ¥0.0054
+  -> bash {"command": "cd \"/mnt/c/Users/汪子恒/cannjudge-bot\"; ls -lat _mine/ 2>/dev/null | head -20; echo \"=== newest files overa...
+[2m  ▎ thinking[0m
+  · 83281 tok · in 82192 (81024 cached / 1168 new) · out 1089 (788 reasoning) · ¥0.0050
+  -> bash {"command": "ps aux | grep -E \"worker.py|submit\" | grep -v grep | head -10; echo \"=== queue status ===\"; cd /home/wz...
+  -> bash {"command": "cd /home/wzh/go/verimode3; python3 - <<'EOF'\nimport sqlite3, json\ndb=sqlite3.connect('state/queue.db'); d...
+  · tool output truncated: 55469 of 88238 bytes elided
+[2m  ▎ thinking[0m
+  · 96035 tok · in 95082 (83200 cached / 11882 new) · out 953 (783 reasoning) · ¥0.0155
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work; ls -d W25-V619* 2>/dev/null; mkdir -p W25-V619-r32; cp -a W24-V604-rt...
+  -> bash {"command": "sed -n '1,80p' /home/wzh/go/verimode3/tools/build_variant.sh"}
+[2m  ▎ thinking[0m
+  · 97379 tok · in 97020 (96000 cached / 1020 new) · out 359 (46 reasoning) · ¥0.0037
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work; V=W20-V228-colscale-lastslot/code; N=W25-V619-r32/code; mkdir -p /hom...
+  -> bash {"command": "ls -la /tmp/vm3-VP-604-dump/ 2>/dev/null | head; echo \"=== evidence main_dump.diff ===\"; cat /home/wzh/go...
+[2m  ▎ thinking[0m
+  · 98749 tok · in 98492 (97280 cached / 1212 new) · out 257 (110 reasoning) · ¥0.0037
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-604; sed -n '1,40p' evidence/J3-run-summary.txt 2>/dev/null; echo \"...
+  -> bash {"command": "sed -n '1,80p' /home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh"}
+[2m  ▎ thinking[0m
+  · 102067 tok · in 101436 (98688 cached / 2748 new) · out 631 (331 reasoning) · ¥0.0060
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq && bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudg...
+  -> bash {"command": "mkdir -p /tmp/vm3-VP-619-dump && cp /home/wzh/go/cannjudge/lstsq/local/cpu_sim/cpu_sim_main.cpp /tmp/vm3-VP...
+[2m  ▎ thinking[0m
+  · 102482 tok · in 102167 (102016 cached / 151 new) · out 315 (55 reasoning) · ¥0.0028
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq && python3 tools/compliance_check.py /home/wzh/go/cannjudge/lstsq/work/W25-...
+  -> bash {"command": "sed -n '330,360p' /tmp/vm3-VP-619-dump/main_dump.cpp; echo \"=== vars ===\"; grep -n \"Xf\\|Xgold\\|Rf\" /t...
+[2m  ▎ thinking[0m
+  · 104582 tok · in 103810 (102400 cached / 1410 new) · out 772 (281 reasoning) · ¥0.0050
+  -> bash {"command": "cd /tmp && python3 - <<'EOF'\np='/tmp/vm3-VP-619-dump/main_dump.cpp'\nsrc=open(p).read()\nanchor='        c...
+[2m  ▎ thinking[0m
+  · 105223 tok · in 104641 (104448 cached / 193 new) · out 582 (217 reasoning) · ¥0.0034
+  -> bash {"command": "set -u\nmkdir -p /tmp/vm3-VP-619-dump\nrun_one () {\n  local tag=\"$1\" code=\"$2\"\n  local gen=\"/tmp/vm3...
+[2m  ▎ thinking[0m
+  · 106001 tok · in 105327 (105088 cached / 239 new) · out 674 (290 reasoning) · ¥0.0037
+  -> bash {"command": "cd /tmp/vm3-VP-619-dump && mkdir -p run-base run-r32 && \\\n( DUMP_SOL_PATH=/tmp/vm3-VP-619-dump/sol-base-1...
+[2m  ▎ thinking[0m
+  · 107009 tok · in 106490 (105984 cached / 506 new) · out 519 (46 reasoning) · ¥0.0037
+  -> bash {"command": "cd /tmp/vm3-VP-619-dump; echo \"=== cmp sol ===\"; cmp sol-base-128x64.bin sol-r32-128x64.bin && echo \"sol...
+  -> bash {"command": "cd /tmp/vm3-VP-619-dump && \\\n( DUMP_SOL_PATH=/tmp/vm3-VP-619-dump/sol-base-100x32.bin DUMP_RES_PATH=/tmp/...
+[2m  ▎ thinking[0m
+  · 215753 tok · in 215000 (214272 cached / 728 new) · out 753 (50 reasoning) · ¥0.0065
+  -> bash {"command": "cd /tmp/vm3-VP-619-dump; cmp sol-base-100x32.bin sol-r32-100x32.bin && echo \"sol2_identical=YES\"; cmp res...
+[2m  ▎ thinking[0m
+  · 109055 tok · in 107912 (107648 cached / 264 new) · out 1143 (265 reasoning) · ¥0.0047
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-619/evidence; cat > J2-dump-compare.txt <<'EOF'\n# J2 · 本地 dump bit ...
+  -> bash {"command": "cd \"/mnt/c/Users/汪子恒/cannjudge-bot\"; grep -l \"6ad71622193e507d8eaf94c3\" *.json 2>/dev/null | head; echo...
+[2m  ▎ thinking[0m
+  · 110901 tok · in 109749 (108928 cached / 821 new) · out 1152 (914 reasoning) · ¥0.0053
+  -> bash {"command": "crontab -l 2>/dev/null | head -20; echo \"=== timers ===\"; systemctl list-timers 2>/dev/null | head -10; e...
+  -> bash {"command": "cd \"/mnt/c/Users/汪子恒/cannjudge-bot/_mine\"; python3 - <<'EOF'\nimport json\nd=json.load(open('lstsq-histor...
+  · tool output truncated: 55163 of 87931 bytes elided
+[2m  ▎ thinking[0m
+  · 122703 tok · in 122096 (110848 cached / 11248 new) · out 607 (418 reasoning) · ¥0.0147
+  -> bash {"command": "sed -n '1,50p' /home/wzh/go/verimode3/submit/enqueue.py"}
+  -> bash {"command": "cd \"/mnt/c/Users/汪子恒/cannjudge-bot\" && timeout 40 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul &&...
+[2m  ▎ thinking[0m
+  · 125363 tok · in 123406 (122624 cached / 782 new) · out 1957 (1487 reasoning) · ¥0.0071
+  -> bash {"command": "cat > /tmp/vm3-VP-619-dump/q.js <<'EOF'\nconst { chromium } = require('playwright');\nconst PORT = process....
+[2m  ▎ thinking[0m
+  · 126011 tok · in 125423 (125184 cached / 239 new) · out 588 (104 reasoning) · ¥0.0039
+  -> bash {"command": "cat > /tmp/vm3-VP-619-dump/q.js <<'EOF'\nconst PW = 'C:/Users/汪子恒/cannjudge-bot/node_modules/playwright';\n...
+[2m  ▎ thinking[0m
+  · 126238 tok · in 126074 (125824 cached / 250 new) · out 164 (28 reasoning) · ¥0.0031
+  -> bash {"command": "ls -d \"/mnt/c/Users/汪子恒/cannjudge-bot/node_modules\" 2>/dev/null; ls \"/mnt/c/Users/汪子恒/cannjudge-bot\" | ...
+[2m  ▎ thinking[0m
+  · 126593 tok · in 126288 (126080 cached / 208 new) · out 305 (209 reasoning) · ¥0.0033
+  -> bash {"command": "ls \"/mnt/c/Users/汪子恒/cannjudge-bot/node_modules\" | head -20; echo \"---\"; ls -d \"/mnt/c/Users/汪子恒/cannj...
+[2m  ▎ thinking[0m
+  · 254172 tok · in 253312 (252928 cached / 384 new) · out 860 (169 reasoning) · ¥0.0072
+  -> bash {"command": "cat > /tmp/vm3-VP-619-dump/q.js <<'EOF'\nconst { chromium } = require('playwright');\nconst PORT = process....
+[2m  ▎ thinking[0m
+  · 127589 tok · in 127355 (127104 cached / 251 new) · out 234 (79 reasoning) · ¥0.0033
+  -> bash {"command": "WQ=$(wslpath -w /tmp/vm3-VP-619-dump/q.js); timeout 90 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul...
+[2m  ▎ thinking[0m
+  · 128164 tok · in 127848 (127488 cached / 360 new) · out 316 (164 reasoning) · ¥0.0035
+  -> bash {"command": "timeout 90 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul && set NODE_PATH=C:\\\\Users\\\\汪子恒\\\\cann...
+  · 256758 tok · in 256454 (256000 cached / 454 new) · out 304 · ¥0.0062
+  -> bash {"command": "timeout 90 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul && set NODE_PATH=C:\\\\Users\\\\汪子恒\\\\cann...
+[2m  ▎ thinking[0m
+  · 129895 tok · in 128568 (128256 cached / 312 new) · out 1327 (1242 reasoning) · ¥0.0055
+  -> bash {"command": "timeout 30 /mnt/c/Windows/System32/cmd.exe /c \"dir \\\\\\\\wsl.localhost\\\\Ubuntu\\\\tmp\\\\vm3-VP-619-du...
+[2m  ▎ thinking[0m
+  · 131420 tok · in 130042 (129792 cached / 250 new) · out 1378 (1303 reasoning) · ¥0.0056
+  -> bash {"command": "cd /home/wzh/go/verimode3; grep -n \"variant\\|campaign\\|source\\|priority\" submit/worker.py | sed -n '1,...
+[2m  ▎ thinking[0m
+  · 132323 tok · in 131755 (130176 cached / 1579 new) · out 568 (453 reasoning) · ¥0.0053
+  -> bash {"command": "timeout 60 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul && cd /d C:\\\\Users\\\\汪子恒\\\\cannjudge-bo...
+[2m  ▎ thinking[0m
+  · 133051 tok · in 132499 (132224 cached / 275 new) · out 552 (394 reasoning) · ¥0.0040
+  -> bash {"command": "cp /tmp/vm3-VP-619-dump/q.js /home/wzh/go/verimode3/instances/VP-619/evidence/q.js; ls -la /home/wzh/go/ver...
+[2m  ▎ thinking[0m
+  · 133866 tok · in 133202 (132992 cached / 210 new) · out 664 (438 reasoning) · ¥0.0042
+  -> bash {"command": "python3 - <<'EOF'\np='/home/wzh/go/verimode3/instances/VP-619/evidence/q.js'\ns=open(p).read()\ns=s.replace...
+[2m  ▎ thinking[0m
+  · 135516 tok · in 134317 (133760 cached / 557 new) · out 1199 (800 reasoning) · ¥0.0056
+  -> bash {"command": "cat > /home/wzh/go/verimode3/instances/VP-619/evidence/q2.js <<'EOF'\n// 只读：列出本用户在该题下的提交历史（用于取 R=16 / V228 ...
+[2m  ▎ thinking[0m
+  · 135964 tok · in 135624 (135424 cached / 200 new) · out 340 (183 reasoning) · ¥0.0036
+  -> bash {"command": "timeout 60 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul && cd /d C:\\\\Users\\\\汪子恒\\\\cannjudge-bo...
+[2m  ▎ thinking[0m
+  · 136445 tok · in 136143 (135936 cached / 207 new) · out 302 (145 reasoning) · ¥0.0035
+  -> bash {"command": "timeout 60 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul && cd /d C:\\\\Users\\\\汪子恒\\\\cannjudge-bo...
+[2m  ▎ thinking[0m
+  · 136995 tok · in 136688 (136320 cached / 368 new) · out 307 (49 reasoning) · ¥0.0037
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-619/evidence && python3 - <<'EOF'\np='q2.js'; s=open(p).read()\ns=s....
+[2m  ▎ thinking[0m
+  · 137205 tok · in 137030 (136832 cached / 198 new) · out 175 (106 reasoning) · ¥0.0033
+  -> bash {"command": "cd \"/mnt/c/Users/汪子恒/cannjudge-bot/_mine\"; sed -n '1,60p' my_subs.js"}
+[2m  ▎ thinking[0m
+  · 138465 tok · in 137712 (137088 cached / 624 new) · out 753 (148 reasoning) · ¥0.0049
+  -> bash {"command": "cat > /home/wzh/go/verimode3/instances/VP-619/evidence/q3.js <<'EOF'\n// 只读：拉本人提交历史（cannjudge /api/submissi...
+[2m  ▎ thinking[0m
+  · 139931 tok · in 139630 (138368 cached / 1262 new) · out 301 (180 reasoning) · ¥0.0046
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/probe; grep -l \"V228\\|V223\\|Axpy\\|V603\" *.json 2>/dev/null | head; ech...
+[2m  ▎ thinking[0m
+  · 140283 tok · in 139975 (139776 cached / 199 new) · out 308 (165 reasoning) · ¥0.0036
+  -> bash {"command": "ls -la /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/ 2>/dev/null; echo \"=== notes ===\"; l...
+  ⊘ bash exit 2 · execution · may be partial · command exited: exit status 2
+[2m  ▎ thinking[0m
+  · 142642 tok · in 140383 (140160 cached / 223 new) · out 2259 (1884 reasoning) · ¥0.0075
+  -> bash {"command": "cd \"/mnt/c/Users/汪子恒/cannjudge-bot/_mine\"; python3 - <<'EOF'\nimport json\nh=json.load(open('lstsq-histor...
+[2m  ▎ thinking[0m
+  · 146239 tok · in 143562 (142592 cached / 970 new) · out 2677 (1809 reasoning) · ¥0.0092
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-619/evidence && cat > J3-r16-real.json <<'EOF'\n{\n  \"source\": \"c...
+  -> bash {"command": "cd \"/mnt/c/Users/汪子恒/cannjudge-bot/_mine\"; python3 - <<'EOF'\nimport json\nh=json.load(open('lstsq-histor...
+[2m  ▎ thinking[0m
+  · 148053 tok · in 147052 (146176 cached / 876 new) · out 1001 (828 reasoning) · ¥0.0058
+  -> bash {"command": "timeout 60 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul && cd /d C:\\\\Users\\\\汪子恒\\\\cannjudge-bo...
+[2m  ▎ thinking[0m
+  · 150785 tok · in 148440 (147968 cached / 472 new) · out 2345 (1322 reasoning) · ¥0.0081
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-619/evidence && python3 - <<'PY'\nimport json\nr16=json.load(open('J...
+[2m  ▎ thinking[0m
+  · 153935 tok · in 151030 (150784 cached / 246 new) · out 2905 (618 reasoning) · ¥0.0091
+  -> bash {"command": "ls /home/wzh/go/verimode3/STOP 2>&1; cd /home/wzh/go/verimode3/instances/VP-619 && python3 - <<'PY'\nimport...
+[2m  ▎ thinking[0m
+  · 154742 tok · in 153990 (151040 cached / 2950 new) · out 752 (378 reasoning) · ¥0.0075
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-619 && python3 - <<'PY'\nimport json\np='result.json'\nd=json.load(o...
+[2m  ▎ thinking[0m
+  · 156450 tok · in 154767 (153984 cached / 783 new) · out 1683 (209 reasoning) · ¥0.0072
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-619 && python3 - <<'PY'\nimport json\np='result.json'\nd=json.load(o...
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-619 && cat > evidence/J3-candidate-payload.json <<'EOF'\n{\n  \"camp...
+[2m  ▎ thinking[0m
+  · 157157 tok · in 156736 (156416 cached / 320 new) · out 421 (273 reasoning) · ¥0.0043
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-619; ls -la evidence; echo \"=== result.json ===\"; python3 -m json....
+  ⊘ bash exit 2 · execution · may be partial · command exited: exit status 2
+[2m  ▎ thinking[0m
+  · 158535 tok · in 157796 (157056 cached / 740 new) · out 739 (114 reasoning) · ¥0.0054
+  -> complete_step {"step": "查阅依赖数据：VP-604 结果、W24-V604-rtile notes、facts.jsonl，确认 R=16 +29% 与 R=32 真机 time 是否存在", "evidence": [{"kind": "ve...
+  ⊘ complete_step evidence 1: verification command "bash ~/go/cann-kb/entry.sh \"VP-619 lstsq R=32 转置块 rtile 行数 DMA 次数 是否变慢\" --campaign lstsq" has no matching successful receipt — cite the command exactly as it ran in the session; commands that ran: ["cd /home/wzh/go/verimode3/instances/VP-619 && cat > evidence/J3-candidate-payloa…" "cd /home/wzh/go/verimode3/instances/VP-619 && python3 - <<'PY'\nimport json\np='re…" "cd /home/wzh/go/verimode3/instances/VP-619 && python3 - <<'PY'\nimport json\np='re…" "ls /home/wzh/go/verimode3/STOP 2>&1; cd /home/wzh/go/verimode3/instances/VP-619 …" "cd /home/wzh/go/verimode3/instances/VP-619/evidence && python3 - <<'PY'\nimport j…" "timeout 60 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul && cd /d C:\\\\User…" "cd \"/mnt/c/Users/汪子恒/cannjudge-bot/_mine\"; python3 - <<'EOF'\nimport json\nh…" "cd /home/wzh/go/verimode3/instances/VP-619/evidence && cat > J3-r16-real.json <<…" "cd /home/wzh/go/verimode3/instances/VP-619 2>/dev/null && pwd && ls -la; echo \"-…" "bash ~/go/cann-kb/entry.sh \"VP-619 lstsq R=32 转置块 rtile 行数 DMA 次数 …" "cd /home/wzh/go/verimode3/instances/VP-619; echo \"=== goal-card ===\"; cat goal-c…" "ls -la /home/wzh/go/verimode3/instances/ | head -40; echo \"=== VP-604 ===\"; ls -…"] — pick the matching one and retry complete_step; todo 1 "查阅依赖数据：VP-604 结果、W24-V604-rtile notes、facts.jsonl，确认 R=16 +29% 与 R=32 真机 time 是否存在" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 160131 tok · in 159122 (158464 cached / 658 new) · out 1009 (377 reasoning) · ¥0.0058
+  -> complete_step {"evidence": [{"command": "bash ~/go/cann-kb/entry.sh \"VP-619 lstsq R=32 转置块 rtile 行数 DMA 次数 是否变慢\" --campaign lstsq 2>...
+  -> todo_write {"todos":[{"content":"查阅依赖数据：VP-604 结果、W24-V604-rtile notes、facts.jsonl，确认 R=16 +29% 与 R=32 真机 time 是否存在","status":"comp...
+  · 160965 tok · in 160281 (160128 cached / 153 new) · out 684 · ¥0.0047
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/cannjudge/lstsq/work; ls -d W25-V619* 2>/dev/null; mkdir -p W25-V619-r32; cp ...
+  -> todo_write {"todos":[{"content":"查阅依赖数据：VP-604 结果、W24-V604-rtile notes、facts.jsonl，确认 R=16 +29% 与 R=32 真机 time 是否存在","status":"comp...
+  · 162170 tok · in 161105 (160896 cached / 209 new) · out 1065 · ¥0.0056
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/cannjudge/lstsq && bash /home/wzh/go/verimode3/tools/build_variant.sh /home/w...
+  -> todo_write {"todos":[{"content":"查阅依赖数据：VP-604 结果、W24-V604-rtile notes、facts.jsonl，确认 R=16 +29% 与 R=32 真机 time 是否存在","status":"comp...
+  · 164650 tok · in 162308 (162048 cached / 260 new) · out 2342 · ¥0.0082
+  -> complete_step {"evidence": [{"command": "timeout 60 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul && cd /d C:\\\\Users\\\\汪子恒\\...
+  ⊘ complete_step evidence 1: verification command "timeout 60 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul && cd /d C:\\\\Users\\\\汪子恒\\\\cannjudge-bot && type \\\\\\\\wsl.localhost\\\\Ubuntu\\\\home\\\\wzh\\\\go\\\\verimode3\\\\instances\\\\VP-619\\\\evidence\\\\q.js | node - 6ad71622193e507d8eaf94c3\" 2>&1 | tail -4" has no matching successful receipt — cite the command exactly as it ran in the session; commands that ran: ["cd /home/wzh/go/verimode3/instances/VP-619 && cat > evidence/J3-candidate-payloa…" "cd /home/wzh/go/verimode3/instances/VP-619 && python3 - <<'PY'\nimport json\np='re…" "cd /home/wzh/go/verimode3/instances/VP-619 && python3 - <<'PY'\nimport json\np='re…" "ls /home/wzh/go/verimode3/STOP 2>&1; cd /home/wzh/go/verimode3/instances/VP-619 …" "cd /home/wzh/go/verimode3/instances/VP-619/evidence && python3 - <<'PY'\nimport j…" "timeout 60 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul && cd /d C:\\\\User…" "cd \"/mnt/c/Users/汪子恒/cannjudge-bot/_mine\"; python3 - <<'EOF'\nimport json\nh…" "cd /home/wzh/go/verimode3/instances/VP-619/evidence && cat > J3-r16-real.json <<…" "cd /home/wzh/go/verimode3/instances/VP-619 2>/dev/null && pwd && ls -la; echo \"-…" "bash ~/go/cann-kb/entry.sh \"VP-619 lstsq R=32 转置块 rtile 行数 DMA 次数 …" "cd /home/wzh/go/verimode3/instances/VP-619; echo \"=== goal-card ===\"; cat goal-c…" "ls -la /home/wzh/go/verimode3/instances/ | head -40; echo \"=== VP-604 ===\"; ls -…"] — pick the matching one and retry complete_step; todo 4 "J3：产出 submit-candidate 并给 R=16 vs R=32 同 shape time 对照表（无真机数据则标注 pending）" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 166115 tok · in 165296 (164608 cached / 688 new) · out 819 (695 reasoning) · ¥0.0056
+  -> bash {"command": "tail -6 /home/wzh/go/verimode3/instances/VP-619/evidence/J3-time-table.md; echo \"=== candidate files ===\"...
+  · 167424 tok · in 166689 (166016 cached / 673 new) · out 735 · ¥0.0055
+  -> complete_step {"evidence": [{"command": "tail -6 /home/wzh/go/verimode3/instances/VP-619/evidence/J3-time-table.md; echo \"=== candida...
+  ⊘ complete_step evidence 2: verification command "timeout 60 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul && cd /d C:\\\\Users\\\\汪子恒\\\\cannjudge-bot && type \\\\\\\\wsl.localhost\\\\Ubuntu\\\\home\\\\wzh\\\\go\\\\verimode3\\\\instances\\\\VP-619\\\\evidence\\\\q.js | node - 6ad71622193e507d8eaf94c3\" 2>&1 | tail -4" has no matching successful receipt — cite the command exactly as it ran in the session; commands that ran: ["tail -6 /home/wzh/go/verimode3/instances/VP-619/evidence/J3-time-table.md; echo …" "cd /home/wzh/go/verimode3/instances/VP-619 && cat > evidence/J3-candidate-payloa…" "cd /home/wzh/go/verimode3/instances/VP-619 && python3 - <<'PY'\nimport json\np='re…" "cd /home/wzh/go/verimode3/instances/VP-619 && python3 - <<'PY'\nimport json\np='re…" "ls /home/wzh/go/verimode3/STOP 2>&1; cd /home/wzh/go/verimode3/instances/VP-619 …" "cd /home/wzh/go/verimode3/instances/VP-619/evidence && python3 - <<'PY'\nimport j…" "timeout 60 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul && cd /d C:\\\\User…" "cd \"/mnt/c/Users/汪子恒/cannjudge-bot/_mine\"; python3 - <<'EOF'\nimport json\nh…" "cd /home/wzh/go/verimode3/instances/VP-619 2>/dev/null && pwd && ls -la; echo \"-…" "bash ~/go/cann-kb/entry.sh \"VP-619 lstsq R=32 转置块 rtile 行数 DMA 次数 …" "cd /home/wzh/go/verimode3/instances/VP-619; echo \"=== goal-card ===\"; cat goal-c…" "ls -la /home/wzh/go/verimode3/instances/ | head -40; echo \"=== VP-604 ===\"; ls -…"] — pick the matching one and retry complete_step; todo 4 "J3：产出 submit-candidate 并给 R=16 vs R=32 同 shape time 对照表（无真机数据则标注 pending）" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 168664 tok · in 168069 (167424 cached / 645 new) · out 595 (355 reasoning) · ¥0.0052
+  -> bash {"command": "timeout 60 /mnt/c/Windows/System32/cmd.exe /c \"chcp 65001 >nul && cd /d C:\\\\Users\\\\汪子恒\\\\cannjudge-bo...
+  · 169697 tok · in 168855 (168576 cached / 279 new) · out 842 · ¥0.0053
+  -> complete_step {"evidence": [{"command": "tail -6 /home/wzh/go/verimode3/instances/VP-619/evidence/J3-time-table.md; echo \"=== candida...
+  -> todo_write {"todos":[{"content":"查阅依赖数据：VP-604 结果、W24-V604-rtile notes、facts.jsonl，确认 R=16 +29% 与 R=32 真机 time 是否存在","status":"comp...
+  · 170046 tok · in 169831 (169600 cached / 231 new) · out 215 · ¥0.0041
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-619; python3 -c \"\nimport json\nd=json.load(open('result.json'))\np...
+  ⊘ bash preflight · not executed · blocked: non-terminal inline interpreter command
+  · 170355 tok · in 170120 (169984 cached / 136 new) · out 235 · ¥0.0040
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-619 && cat > /tmp/vm3-VP-619-check.py <<'EOF'\nimport json, os\nd=js...
+[2m  ▎ thinking[0m
+  · 171201 tok · in 170421 (170240 cached / 181 new) · out 780 (24 reasoning) · ¥0.0051
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-619 && cat > /tmp/vm3-VP-619-check.py <<'EOF'\nimport ...
+  -> todo_write {"todos":[{"content":"查阅依赖数据：VP-604 结果、W24-V604-rtile notes、facts.jsonl，确认 R=16 +29% 与 R=32 真机 time 是否存在","status":"comp...
+VP-619 已完成，`result.json` 已落盘（合法 JSON，含 `exploration`）。
+
+## 结论：INCONCLUSIVE
+
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| J1 | ✅ | `diff -ru` 显示与 `W20-V228` 仅有 2 行差异：L57/L114 的 `const uint32_t R = 8u;` → `32u`；其余文件零差异 |
+| J2 | ✅ | `build_variant.sh --build-only` → rc=0；compliance 规则 1/2/3 全 0；两 shape（128×64×4×b1、100×32×2×b2 含尾部块）solution/residuals 与 V228 `cmp` 差异 **0 字节** |
+| J3 | ⚠️ 部分 | 候选目录 `lstsq/work/W25-V619-r32/code` 已产出；R=16 真机 time 已取回，**R=32 列 pending** |
+| J4 | ❌ 无数据 | 本实例禁提交、`submit/worker.py` 未运行、`queue.db` 无 VP-619 条目 ⇒ 无法执行「R=32 ≤/> R=16」判读 |
+
+## 重要副产物：任务书前提被实测否证
+
+用只读 `GET /api/submissions/<sid>`（未提交、未改平台状态）取回真机 per-case time：
+
+| | sum time (12 case) | vs V228 |
+|---|---|---|
+| V228 基线 `6ad6008f`（pr 指纹 12/12 与 R=16 相同） | 991 098 µs | — |
+| **R=16** `6ad71622` | **990 951 µs** | **−0.015%**（10/12 case \|Δ\|<3%） |
+| V603-Axpy `6ad716f3`（当前 latest） | 555 397 µs | −43.96%（与 manifest「time −44%」吻合，反向印证基线识别） |
+
+- 「R=16 比 V228 慢 +29%」**不成立**；+78.4% 是相对 Axpy 变体而言。
+- R=8→R=16 使转置 DMA 次数 2224→1112（0.50×）却无任何 time 变化 ⇒ **转置块 DMA 次数不是 lstsq 瓶颈**，R=32（556 次）预期亦无收益（推断，未经真机）。
+
+`exploration`：`node_id=w25-l7-r32`、`parent=w24-l4-rtile-scan`、`status=uncertain`，summary 内已标 `supersedes: wave:W24:lstsq:w24-l4-rtile-scan`（其 −10~−25% 预测被否证）。候选 payload 草案留在 `evidence/J3-candidate-payload.json`，未 enqueue（避免改全局队列状态；提交由主控/worker 决定，注意提交后 latest 会从 Axpy 切到 R=32）。
+  · 172007 tok · in 171301 (171136 cached / 165 new) · out 706 · ¥0.0050
+===== 2026-10-20T15:48:18+08:00 exit rc=0 =====

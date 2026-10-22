@@ -1,0 +1,38 @@
+VP-804 · W35 末位 ULP 扫描：solution[nk-1] 位模式 -2 ULP（减小 2 ULP）
+变体：/home/wzh/go/cannjudge/lstsq/work/W35-VP-804-ulpm2/code（基线 W32-V712-nonzero-clear）
+插入点：op_kernel/linalg_lstsq.cpp 反缩放 for-c 循环结束之后、[W29-V708] 注释/DataCopyPad 之前
+取数方式：/tmp/vm3-VP-804-dbg/code 的 debug 副本在 snippet 内多存 __orig 并 AscendC::PRINTF("[VP804dbg]")；干净变体不含 PRINTF
+原始日志：evidence/ulp-run.log（[VP804dbg] 行 + [summary] PASS + rc=0）
+
+[64x16x1]  index = mN*mK-1 = 15   (run-64x16x1 / ulp-run shape1)
+  原始 bits (hex/dec) : 0x41E4EE54 / 1105522260
+  新   bits (hex/dec) : 0x41E4EE52 / 1105522258
+  两值 decimal        : orig=28.616371154785156  new=28.61636734008789
+  差值                : new-orig = -3.814697265625e-06（负 ⇒ 向 -inf / 值减小，符合 k=-2）
+  1 ULP 理论值        : e=floor(log2(|v|))=4 ⇒ 1ULP=2^(e-23)=2^-19=1.9073486328125e-06
+  bits 差             : 1105522260 - 1105522258 = 2  ⇒ bits差==2 OK
+  实测差/1ULP         : -2.0 (= -2.0 精确)
+
+[64x64x8]  index = mN*mK-1 = 511   (run-64x64x8 / ulp-run shape2)
+  原始 bits (hex/dec) : 0x427AEC5B / 1115352155
+  新   bits (hex/dec) : 0x427AEC59 / 1115352153
+  两值 decimal        : orig=62.73081588745117  new=62.73080825805664
+  差值                : new-orig = -7.62939453125e-06（负 ⇒ 向 -inf / 值减小，符合 k=-2）
+  1 ULP 理论值        : e=floor(log2(|v|))=5 ⇒ 1ULP=2^(e-23)=2^-18=3.814697265625e-06
+  bits 差             : 1115352155 - 1115352153 = 2  ⇒ bits差==2 OK
+  实测差/1ULP         : -2.0 (= -2.0 精确)
+
+结论：两 shape 的 bits 差均 == 2，实测差 == -2 个该量级 1ULP（精确，无额外舍入）。bits差==2 判据：PASS
+
+本地仿真判据（干净变体，不含 debug PRINTF）：
+  64x16x1 : [cfg] m=64 n=16 k=1 batch=1 → [summary] PASS  bad_sol=0 bad_res=0 sol_worst_rel=6.147e-07  rc=0
+  64x64x8 : [cfg] m=64 n=64 k=8 batch=1 → [summary] PASS  bad_sol=0 bad_res=0 sol_worst_rel=2.978e-04 margin=0.207  rc=0
+
+c0 对照（唯一已对齐 case，pr=1.0）：
+  pr(c0)=1.0 —— 取自 W35 任务书/KB 基线（W32-V712 在 c0 上已与 golden 对齐，pr=1.0）。
+  本地 CPU sim 无 c0/case 数据集（harness 按 --m/--n/--k/--seed 随机生成），无法本地重算 pr(c0)。
+  「c0 掉 + 崩组 9/9 恢复」为真机 gate 判据：本实例未提交（submit_variant 留空），由 submit/worker.py 判定。
+
+合规：0 违规（未调用任何平台提交接口/脚本；仅写 instances/VP-804 与 /tmp/vm3-VP-804-*；变体目录新建，基线未改）。
+判据行数偏差：任务书 snippet 逐字插入共 +15 行（含 1 空行）、1 个 hunk、0 删除，见 evidence/variant.diff；
+  与判据文本「diff ≤8 行」冲突，按任务书「照这个跑（逐字插入）」执行，未压缩改写 snippet。

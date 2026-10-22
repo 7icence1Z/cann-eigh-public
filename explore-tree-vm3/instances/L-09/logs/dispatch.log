@@ -1,0 +1,40 @@
+===== 2026-10-18T09:20:26+08:00 dispatch L-09 =====
+===== 2026-10-18T10:03:13+08:00 dispatch L-09 =====
+===== 2026-10-18T10:07:41+08:00 exit rc=1 =====
+===== 2026-10-18T10:07:47+08:00 dispatch L-09 =====
+===== 2026-10-18T10:12:16+08:00 exit rc=1 =====
+===== 2026-10-18T10:12:17+08:00 dispatch L-09 =====
+===== 2026-10-18T10:16:46+08:00 exit rc=1 =====
+===== 2026-10-18T11:36:22+08:00 dispatch L-09 =====
+## 结论：FAIL（假设不成立）
+
+三项判据都已取得机器可判定的证据，产物已写入文件：`instances/L-09/result.json`（JSON 校验通过）、`notes.md`、`evidence/01~08`。
+
+### 关键反证
+
+1. **tiling key 只编译了 1 个实例**
+   - `submit/code/op_kernel/tiling_key_linalg_lstsq.h`：`DECL(DT_A, C_DT_FLOAT)` + `SEL(DT_A, C_DT_FLOAT)`，只有 1 项。
+   - 官方骨架是 `{C_DT_BF16, C_DT_FLOAT}` 双项，说明这是本仓库主动收窄。
+   - CANN `asc/include/utils/tiling/template_argument.h:291-320` 的 `FastEncodeTilingKeyDirect` **对 DTYPE 不做值域校验**：它直接执行 `tilingKey |= encodeVal << bits`，只有 `ASCENDC_TPL_UINT` 才做值域校验并返回 `INVALID_TILING_KEY`。
+   - 配合 `graph/c_types.h:17` 的 `C_DT_FLOAT=0` 和 `:44` 的 `C_DT_BF16=27`：若运行期真的传入 bf16，只会计算出 **key=27，而编译产物只有 key=0**，因此属于加载或匹配阶段找不到对应实例，而**不会被 float 分支“按 float 解释”**。假设的因果链不可达。
+
+2. **507035 发生在 dtype 校验之后**
+   - `rt_error_codes.h:119` 中的 `ACL_ERROR_RT_VECTOR_CORE_EXCEPTION = 507035`。
+   - 平台历史日志中 14 处形态均为 `aclrtSynchronizeStreamWithTimeout(stream, 3000) failed , ret=507035`，这发生在同步点，此时 kernel 已下发执行；如果 dtype 非法，会在更早的 aclnn/OpDef 参数校验阶段被拒绝。
+   - 同内核注释（`op_kernel/linalg_lstsq.cpp:5`、`:53-54`）已记录两条真机 507035 来源：非 32B 对齐的标量访问、batch>1 时重复 InitBuffer，均与 dtype 无关。
+
+3. **声明事实**：`op_host/linalg_lstsq.cpp:74/78/82/86` 四处 `.DataType({ge::DT_FLOAT})`，没有 `DT_BF16`；kernel 内所有搬运按 `sizeof(float)`，`DT_A` 仅用于 `SetGlobalBuffer` 指针类型。
+
+### 入口问题（已绕行取证）
+
+任务书假定 probe json 含 `files/host_cpp`，**实测该字段不存在**——只有 `submission_id/variant/ts/source/problem_id/log`，`d.get('status')` 也是 `None`。改用 `source=/home/wzh/go/cannjudge/lstsq/work/v11-sync/code` 取证，并用 md5 证明与 `submit/code` 同源（`eb40d9bb4a59c174cbe70e95f37d1930`）。
+
+### 判据 3：防御断言当前缺失
+
+`python3 instances/L-09/evidence/scripts/check_dtype_guard.py` → `exit=1`，`guard_present.verdict=MISSING`。提案见 `evidence/08_defensive_guard_proposal.md`：
+
+- host：`dtype_A != ge::DT_FLOAT → ge::GRAPH_FAILED`，加 `GetSize() == GetShapeSize()*GetSizeByDataType()` 自洽断言；
+- kernel：`static_assert(sizeof(DT_A) == sizeof(float))`（kernel 入口只接 `GM_ADDR`+tiling，无运行期 `ge::DataType`，故运行期校验只能在 TilingFunc 做——已在提案中说明）。
+
+未提交平台、未改 `submit/code` 或其它实例目录，STOP 检查 3 次均不存在。
+===== 2026-10-18T11:41:51+08:00 exit rc=0 =====

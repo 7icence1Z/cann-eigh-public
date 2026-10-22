@@ -1,0 +1,31 @@
+{
+  "vp": "C-10",
+  "verdict": "PASS",
+  "evidence": [
+    "判据1(复制+分派): python3 evidence/verify_variant.py /tmp/vm3-C-10-lane/variant/code/op_kernel/linalg_lstsq.cpp => SolveOne=230 行 / SolveOneAlt=230 行；归一化(函数名+PRINTF 前缀 P→Q)后 sha256 均为 eba99cd338adc4c20e2907a44ecab56a68499ee12669a53ff652ee3d886ab182，BODY_IDENTICAL=True，differing_lines_after_norm=0",
+    "判据1(分派): DISPATCH_FOUND=True；even_branch_has_SolveOne=True / even_branch_has_P1_P9=True；odd_branch_has_SolveOneAlt=True / odd_branch_has_Q1_Q9=True（代码 L93-104: if ((b & 1u) == 0u) { P1 SolveOne P9 } else { Q1 SolveOneAlt Q9 }）",
+    "判据1b(PRINTF): grep -c PRINTF /tmp/vm3-C-10-lane/variant/code/op_kernel/linalg_lstsq.cpp => 13（>=7）",
+    "判据1b(算法未改): tsum_add(ss,ssC,v*v) / alpha=(a0>=0)?(-nrm):nrm / beta=2.0f/vtv / residuals r=ubCol-ubC 四条指纹各计数=2（原版+复制版文本相同），tsum_add/alpha/beta/回代/residuals 公式零改动",
+    "判据2(合规): cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py /tmp/vm3-C-10-lane/variant/code => EXIT=0，输出『提交红线（规则1+规则2）0 违规，可提交。』（4 个文件 r1=0 r2=0 r3=0）",
+    "判据3(b4): bash /tmp/vm3-lane/build_and_check.sh /tmp/vm3-C-10-lane/variant c10 => [c10/b4] rc=0 [result] attempt=1 wall_ms=197.0 sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0 res_worst_rel=2.408e-07 margin=0.001 bad_res=0 => PASS",
+    "判据3(b3): 同命令 => [c10/b3] rc=0 [result] attempt=1 wall_ms=399.9 sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0 res_worst_rel=1.718e-07 margin=0.001 bad_res=0 => PASS",
+    "判据3(分派真生效): evidence/c10-b4.log L8-35: b=0/2 打 P1..P9(P 分支)、b=1/3 打 Q1..Q9(Q 分支)；evidence/c10-b3.log L8-28: blk0→b=0 与 blk2→b=2 打 P、blk1→b=1 打 Q",
+    "判据4: /tmp/vm3-C-10-lane/variant/CHANGELOG.md 已写（改动摘要 351→588 行 / diff +240 -3 / PRINTF 7→13 / 两档结果 / 真机预期信号 4 条 / falsifies 4 条），副本 evidence/CHANGELOG.md",
+    "判据4(数值基线一致): b4 的 sol_worst_rel=2.119e-06、res_worst_rel=2.408e-07 与基线 v13-mixguard 完全相同，说明复制+分派未引入回归"
+  ],
+  "artifacts": [
+    "instances/C-10/result.json",
+    "instances/C-10/notes.md",
+    "instances/C-10/evidence/make_variant.py",
+    "instances/C-10/evidence/verify_variant.py",
+    "instances/C-10/evidence/verify_variant.log",
+    "instances/C-10/evidence/compliance.log",
+    "instances/C-10/evidence/build_and_check.log",
+    "instances/C-10/evidence/c10-b4.log",
+    "instances/C-10/evidence/c10-b3.log",
+    "instances/C-10/evidence/variant.diff",
+    "instances/C-10/evidence/CHANGELOG.md"
+  ],
+  "cost_tokens_est": 26000,
+  "notes": "5 条判据全部满足 => PASS。改动仅 code/op_kernel/linalg_lstsq.cpp（351→588 行，diff +240/-3）。SolveOneAlt 与 SolveOne 归一化后 sha256 全等，属真·逐字节复制。本地 CPU 仿真的 PLOG 证实偶奇分派生效（b 偶数走 P1..P9，奇数走 Q1..Q9），两档 PASS 且 b4 数值与基线逐位一致。边界：仿真不复现 Ascend 编译期『同一函数体二次进入』问题，故本地 PASS 只证明语义等价/可编译/无回归；待验证假设本身需真机对照（本变体 vs v13-mixguard 单函数体版），falsifies 条件见 CHANGELOG §4。未做任何平台提交，符合不提交纪律。"
+}

@@ -1,0 +1,285 @@
+===== 2026-10-22T08:07:25+08:00 dispatch VP-703 =====
+[deepseek · planning]
+[2m  ▎ thinking[0m
+  · 8716 tok · in 7918 (4608 cached / 3310 new) · out 798 (662 reasoning) · ¥0.0148
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances"}
+  -> ls {"path": "/home/wzh/go/verimode3/tools"}
+[2m  ▎ thinking[0m
+  · 11580 tok · in 11315 (8704 cached / 2611 new) · out 265 (53 reasoning) · ¥0.0096
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code"}
+  -> read_file {"path": "/home/wzh/go/verimode3/tools/build_variant.sh"}
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/tools/compliance_check.py"}
+[2m  ▎ thinking[0m
+  · 18407 tok · in 18069 (11520 cached / 6549 new) · out 338 (80 reasoning) · ¥0.0220
+  -> grep {"pattern": "tsum_add|tsum_mul|mA >= 64u|ReduceSum|Mul", "path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-cle...
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-703"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-701"}
+[2m  ▎ thinking[0m
+  · 19939 tok · in 19582 (18304 cached / 1278 new) · out 357 (102 reasoning) · ¥0.0064
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp", "offset": 0, "limit...
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp", "offset": 270, "lim...
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-701/result.json"}
+[2m  ▎ thinking[0m
+  · 24903 tok · in 24413 (19840 cached / 4573 new) · out 490 (369 reasoning) · ¥0.0172
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-701/evidence/diff.patch"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-701/evidence/patch_de2f_all.py"}
+[2m  ▎ thinking[0m
+  · 29310 tok · in 26379 (24832 cached / 1547 new) · out 2931 (2726 reasoning) · ¥0.0228
+  -> grep {"path": "/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code/op_kernel/linalg_lstsq.cpp", "pattern": "sum \\+= ...
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/local/cpu_sim"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-703/evidence"}
+  · Tool round limit reached; asking the assistant to summarize progress.
+[2m  ▎ thinking[0m
+# VP-703 执行计划（planner 产出，供 executor 落地）
+
+## 结论先行：任务性质与已确认事实
+本实例是**纯本地验证任务**：复制一个已验证的去 two-float 变体，再关一处向量门控，跑 5 条判据并落 `result.json`。不涉及模型通道调用，因此**不需要 gate/lease.py、不需要模式三引擎 P0-P6 状态机**（除非执行器决定额外用模型做批评，那才需要走 lease）。
+
+已核实的关键事实（verified touchpoints）：
+- 基线 `/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code` 存在；`op_kernel/linalg_lstsq.cpp` 第 18 行 `tsum_add`（TwoSum）、第 30 行 `tsum_mul`（Dekker TwoProduct）、第 308 行 `if (mA >= 64u && mA < 256u)`。
+- **VP-701 变体 `W34-VP-701-de-2f-all/code` 已存在且已验证**：`tsum_add`→`sum += x; comp = 0.0f;`、`tsum_mul`→`sum += a * b; comp = 0.0f;`，门控仍是 `if (mA >= 64u && mA < 256u)`（因删行，行号从 308 前移到 297）。VP-701 的 `result.json` 判定 PASS。
+- `build_variant.sh` 用法：`bash tools/build_variant.sh <code-dir> VP-703 [--m=.. --n=.. --k=.. --batch=.. --cores=..]`；产物落 `/tmp/vm3-VP-703-*`。
+- `compliance_check.py <dir>` 递归扫描，判据只要「规则1+规则2=0」（退出码 0）。
+- `instances/VP-703/` 已存在（含 `goal-card.md`、`kb-brief.*`、`logs/`），`evidence/` 为空，**尚无 `result.json`、`notes.md`**。
+- 变体目录 `W34-VP-703-de-2f-scalar` 尚不存在，需创建。
+
+## 关键决策
+1. **变体以 VP-701 变体为起点复制**（而非从 W32-V712 基线重新打补丁），可复用已验证的 de-2f 状态、降低出错率。假设：`W34-VP-701-de-2f-all/code` = W32-V712 基线 + 仅 tsum 两处改动（已被 VP-701 `diff.patch` 证实为单文件 2 hunk）。复制后先跑一次 `diff` 复核该假设，再改门控。
+2. **门控用唯一字符串锚点替换，不用行号**（行号已漂移）：`                    if (mA >= 64u && mA < 256u) {` → `                    if (false) {`（该串在文件中唯一，3b 段无门控）。
+3. 预期最终 `diff -ruN 基线 变体` = **3 个 hunk、仅 `op_kernel/linalg_lstsq.cpp` 一个文件**（tsum_add hunk + tsum_mul hunk + 门控 1 行 hunk）。
+
+## 有序步骤
+
+1. **建变体并改门控**
+   - `mkdir -p /home/wzh/go/cannjudge/lstsq/work/W34-VP-703-de-2f-scalar && cp -r /home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code /home/wzh/go/cannjudge/lstsq/work/W34-VP-703-de-2f-scalar/code`
+   - 用 Python（复刻 VP-701 的 `patch_de2f_all.py` 风格，只替换门控字符串）把 `if (mA >= 64u && mA < 256u) {` 改为 `if (false) {`，断言该串出现次数==1。
+2. **判据1 — diff 复核并落盘**
+   - `diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /home/wzh/go/cannjudge/lstsq/work/W34-VP-703-de-2f-scalar/code > /home/wzh/go/verimode3/instances/VP-703/evidence/diff.patch`
+   - 核对：仅 1 文件、3 hunk、无 op_host/CMakeLists 改动。
+3. **判据2 + 额外 shape — 跑 3 个 shape**（每条完整输出落 evidence，命名区分）：
+   - `--m=64 --n=16 --k=1 --batch=1 --cores=1`（判据2）
+   - `--m=64 --n=64 --k=8 --batch=1 --cores=1`（判据2）
+   - `--m=128 --n=64 --k=8 --batch=1 --cores=1`（任务书「另加」的额外形状）
+   - 三者均须 `[summary] PASS` 且 `bad_sol=0 bad_res=0`。
+4. **判据3 — 合规**
+   - `python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py /home/wzh/go/cannjudge/lstsq/work/W34-VP-703-de-2f-scalar/code`
+   - 要求规则1=0 且规则2=0（退出码 0）。
+5. **判据4 — 真机编译门禁**
+   - `bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-703-de-2f-scalar/code VP-703 --build-only`
+   - 要求 `REAL_RC=0`。
+6. **判据5 + 产物 — 写 result.json / notes.md**
+   - `result.json` 严格按 §六 schema，`submit_variant="W34-VP-703-de-2f-scalar"`；`exploration` 必填（node_id 建议 `lstsq:vp-703-de-2f-scalar-gate-off`，parent=`lstsq:vp-701-de-2f-all`，status 依结果取 done/dead_end/uncertain；summary ≤300 字含三 shape 的关键数值）。
+   - `notes.md` 3~10 行：怎么测、坑、复现命令。
+   - evidence/ 必须含 `diff.patch` + 三条 run 命令完整输出 + compliance 输出 + build-only 输出。
+7. **纪律：每完成一条判据**先落一次 result.json（增量写入），并检查 `/home/wzh/go/verimode3/STOP` 是否存在；存在则把未覆盖判据写 INCONCLUSIVE 并立即结束。
+
+## 风险 / 阻塞
+- **`if (false)` 编译风险**：AscendC 编译器（ccec）可能对死代码分支产生 unreachable-code 警告（非错误）；原代码本身可编译，故预期 REAL_RC=0。若判据4 REAL_RC≠0，检查是否需保留原条件注释掉（但任务书明确要 `if (false)`，先照做）。
+- **门控关闭后数值可能不满足 PASS 阈值**：这正是本实例要验证的假设（关 64..256 门控走标量分支后是否等价 scipy sgels）。若 bad_sol/bad_res≠0，如实判 FAIL 并记录数值——**不要**为凑 PASS 改阈值。
+- **判据5 要求「本地两条命令完整输出」**：严格指判据2 的两条（64x16、64x64），额外 128 形状另存文件；三条输出都要贴全。
+- **越界红线**：只写 `instances/VP-703/` 与 `/tmp/vm3-VP-703-*` 及变体目录；不得提交（不调用任何提交脚本/接口）。
+
+## 验收标准（命令级）
+- `diff.patch` 仅含 `op_kernel/linalg_lstsq.cpp`，hunk 数=3。
+- 三个 run 命令输出均含 `[summary] PASS`、`bad_sol=0`、`bad_res=0`。
+- compliance 输出「规则1…0 / 规则2…0 / 提交红线 0 违规」。
+- build-only 输出 `REAL_RC=0`。
+- `result.json` 存在且为合法 JSON，verdict ∈ {PASS, FAIL, INCONCLUSIVE}，`submit_variant="W34-VP-703-de-2f-scalar"`。
+
+## 回滚
+无需回滚：本任务只新增一个变体目录 + 写结果文件，不修改任何受控配置，无破坏性操作。
+
+最终 verdict 判定：5 条判据 + 额外 128 shape 全部满足 → PASS；任一不满足 → FAIL（如实记录）；证据不足 → INCONCLUSIVE。
+  · 33982 tok · in 29610 (29184 cached / 426 new) · out 4372 (2276 reasoning) · ¥0.0282
+
+[deepseek · executing]
+[2m  ▎ thinking[0m
+我先核对环境与基线状态，然后按判据逐步执行。
+  · 48530 tok · in 48221 (768 cached / 47453 new) · out 309 (17 reasoning) · ¥0.0481
+  -> bash {"command": "ls -la /home/wzh/go/verimode3/instances/VP-703/ 2>&1; echo \"---STOP---\"; ls -la /home/wzh/go/verimode3/ST...
+  -> bash {"command": "sed -n '10,40p;290,320p' /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lst...
+  ⊘ bash exit 2 · execution · may be partial · command exited: exit status 2
+[2m  ▎ thinking[0m
+基线确认。核对 VP-701 变体相对基线的改动，验证"可直接复用"的假设。
+  · 50178 tok · in 49903 (48128 cached / 1775 new) · out 275 (17 reasoning) · ¥0.0033
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work\ndiff -ruN W32-V712-nonzero-clear/code W34-VP-701-de-2f-all/code | hea...
+  -> bash {"command": "cat /home/wzh/go/verimode3/instances/VP-703/goal-card.md; echo \"=== tools ===\"; ls /home/wzh/go/verimode3...
+  ⊘ bash exit 1 · execution · may be partial · command exited: exit status 1
+[2m  ▎ thinking[0m
+VP-701 变体已确认是基线 + 单文件 2 hunk（tsum_add / tsum_mul）。复用假设成立。建立任务清单。
+  · 52282 tok · in 51713 (50176 cached / 1537 new) · out 569 (65 reasoning) · ¥0.0037
+  -> todo_write {"todos": [{"content": "建变体目录 W34-VP-703-de-2f-scalar 并改门控为 if (false)", "status": "in_progress", "activeForm": "建变体并改门控...
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code\ngrep -n \"mA >= 64u && mA < 256u\" op_kerne...
+  ⊘ todo_write todo 1 "建变体目录 W34-VP-703-de-2f-scalar 并改门控为 if (false)" is a level-1 sub-step with no phase above it; add a level-0 phase header or use level 0
+[2m  ▎ thinking[0m
+  · 53469 tok · in 52882 (52224 cached / 658 new) · out 587 (96 reasoning) · ¥0.0029
+  -> todo_write {"todos": [{"activeForm": "执行 VP-703 全部判据", "content": "VP-703：去 two-float + 关 64..256 向量门控验证", "level": 0, "status": "i...
+  -> bash {"command": "grep -n \"mA >= 64u && mA < 256u\" /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/...
+  ⊘ todo_write todo 2 "建变体目录 W34-VP-703-de-2f-scalar 并改门控为 if (false)" is a second in_progress item; serial task lists allow exactly one current item
+[2m  ▎ thinking[0m
+基线的门控确实在第 308 行（VP-701 变体中因删除 11 行漂移到 297）。修正任务清单后创建变体。
+  · 54938 tok · in 54094 (53376 cached / 718 new) · out 844 (50 reasoning) · ¥0.0035
+  -> todo_write {"todos": [{"activeForm": "执行 VP-703 全部判据", "content": "VP-703：去 two-float + 关 64..256 向量门控验证", "level": 0, "status": "p...
+  -> bash {"command": "set -e\nW=/home/wzh/go/cannjudge/lstsq/work\nmkdir -p $W/W34-VP-703-de-2f-scalar\ncp -r $W/W34-VP-701-de-2f...
+[2m  ▎ thinking[0m
+变体已就绪。执行判据1：diff 复核并落 patch。
+  · 55493 tok · in 55237 (54912 cached / 325 new) · out 256 (21 reasoning) · ¥0.0019
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work\nEV=/home/wzh/go/verimode3/instances/VP-703/evidence\ndiff -ruN W32-V7...
+[2m  ▎ thinking[0m
+判据1 满足：单文件、3 个 hunk（tsum_add / tsum_mul / 门控）。先落增量 result.json 防丢，再签核。
+  · 56906 tok · in 56392 (55424 cached / 968 new) · out 514 (79 reasoning) · ¥0.0031
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-703\ncat > result.json <<'EOF'\n{\n  \"vp\": \"VP-703\",\n  \"verdic...
+  · 114767 tok · in 113854 (113408 cached / 446 new) · out 913 · ¥0.0045
+  -> complete_step {"step": "建变体目录 W34-VP-703-de-2f-scalar 并改门控为 if (false)", "step_index": 2, "result": "变体 /home/wzh/go/cannjudge/lstsq/w...
+  ⊘ complete_step evidence 1: verification command "python3 - <<'EOF' ... assert n == 1 ... s.replace(old, new, 1) EOF" has no matching successful receipt — cite the command exactly as it ran in the session; commands that ran: ["cd /home/wzh/go/verimode3/instances/VP-703\ncat > result.json <<'EOF'\n{\n  \"vp\": \"…" "cd /home/wzh/go/cannjudge/lstsq/work\nEV=/home/wzh/go/verimode3/instances/VP-703/…" "set -e\nW=/home/wzh/go/cannjudge/lstsq/work\nmkdir -p $W/W34-VP-703-de-2f-scalar\nc…" "grep -n \"mA >= 64u && mA < 256u\" /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonz…" "cd /home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code\ngrep -n \"mA >= 64…" "cat /home/wzh/go/verimode3/instances/VP-703/goal-card.md; echo \"=== tools ===\"; …" "sed -n '10,40p;290,320p' /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clea…"] — pick the matching one and retry complete_step; todo 2 "建变体目录 W34-VP-703-de-2f-scalar 并改门控为 if (false)" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 58772 tok · in 57850 (57344 cached / 506 new) · out 922 (33 reasoning) · ¥0.0035
+  -> complete_step {"evidence": [{"command": "set -e\nW=/home/wzh/go/cannjudge/lstsq/work\nmkdir -p $W/W34-VP-703-de-2f-scalar\ncp -r $W/W3...
+  ⊘ complete_step evidence 2: verification command "diff -rqN W32-V712-nonzero-clear/code W34-VP-701-de-2f-all/code" ran but exited non-zero, so it can't prove the step; if the non-zero exit is itself the expected proof (e.g. a file is gone), re-run it so it succeeds (append "|| true") and sign off again; todo 2 "建变体目录 W34-VP-703-de-2f-scalar 并改门控为 if (false)" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 59803 tok · in 58921 (58752 cached / 169 new) · out 882 (30 reasoning) · ¥0.0031
+  -> complete_step {"evidence": [{"command": "set -e\nW=/home/wzh/go/cannjudge/lstsq/work\nmkdir -p $W/W34-VP-703-de-2f-scalar\ncp -r $W/W3...
+  -> todo_write {"todos":[{"content":"VP-703：去 two-float + 关 64..256 向量门控验证","status":"pending","activeForm":"执行 VP-703 全部判据"},{"content...
+  · 60428 tok · in 59899 (59648 cached / 251 new) · out 529 · ¥0.0025
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/cannjudge/lstsq/work\nEV=/home/wzh/go/verimode3/instances/VP-703/evidence\ndi...
+  ⊘ complete_step evidence 2: file paths have no matching successful read/write receipt in this turn; todo 3 "判据1：diff 复核（单文件 3 hunk）并落 evidence/diff.patch" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 60634 tok · in 60504 (60288 cached / 216 new) · out 130 (54 reasoning) · ¥0.0017
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-703/evidence/diff.patch", "limit": 10}
+  · 61471 tok · in 60918 (60544 cached / 374 new) · out 553 · ¥0.0027
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/cannjudge/lstsq/work\nEV=/home/wzh/go/verimode3/instances/VP-703/evidence\ndi...
+  -> todo_write {"todos":[{"content":"VP-703：去 two-float + 关 64..256 向量门控验证","status":"pending","activeForm":"执行 VP-703 全部判据"},{"content...
+[2m  ▎ thinking[0m
+执行判据2：跑第一个 shape（64×16×1）。
+  · 61800 tok · in 61560 (61312 cached / 248 new) · out 240 (55 reasoning) · ¥0.0020
+  -> bash {"command": "cd /home/wzh/go/verimode3\nEV=instances/VP-703/evidence\ntime bash tools/build_variant.sh /home/wzh/go/cann...
+[2m  ▎ thinking[0m
+第一个 shape PASS，仅 3.5s。跑剩余两个 shape。
+  · 62529 tok · in 62180 (61696 cached / 484 new) · out 349 (45 reasoning) · ¥0.0024
+  -> bash {"command": "cd /home/wzh/go/verimode3\nEV=instances/VP-703/evidence\nbash tools/build_variant.sh /home/wzh/go/cannjudge...
+[2m  ▎ thinking[0m
+三个 shape 全部 PASS。先落增量结果，再签核判据2。
+  · 64272 tok · in 63182 (62464 cached / 718 new) · out 1090 (440 reasoning) · ¥0.0041
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-703\npython3 - <<'EOF'\nimport json\np = \"result.json\"\nd = json.l...
+[2m  ▎ thinking[0m
+判据2 全部满足，且已取得 VP-701/VP-702 历史对照数值。签核后跑判据3、4。
+  · 66319 tok · in 65051 (64256 cached / 795 new) · out 1268 (363 reasoning) · ¥0.0046
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3\nEV=instances/VP-703/evidence\ntime bash tools/build_variant.sh /ho...
+  -> bash {"command": "cd /home/wzh/go/verimode3\nEV=instances/VP-703/evidence\npython3 /home/wzh/go/cannjudge/lstsq/tools/complia...
+  -> todo_write {"todos":[{"content":"VP-703：去 two-float + 关 64..256 向量门控验证","status":"pending","activeForm":"执行 VP-703 全部判据"},{"content...
+[2m  ▎ thinking[0m
+判据3 PASS（规则1=0、规则2=0、提交红线 0 违规）。签核并跑判据4 真机编译门禁。
+  · 67311 tok · in 66764 (66304 cached / 460 new) · out 547 (33 reasoning) · ¥0.0029
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3\nEV=instances/VP-703/evidence\npython3 /home/wzh/go/cannjudge/lstsq...
+  -> bash {"command": "cd /home/wzh/go/verimode3\nEV=instances/VP-703/evidence\nbash tools/build_variant.sh /home/wzh/go/cannjudge...
+  -> todo_write {"todos":[{"content":"VP-703：去 two-float + 关 64..256 向量门控验证","status":"pending","activeForm":"执行 VP-703 全部判据"},{"content...
+  ⊘ bash exit 1 · execution · may be partial · command exited: exit status 1
+[2m  ▎ thinking[0m
+`--build-only` 输出未打印 REAL_RC。核查 harness 中 REAL_RC 的产生位置。
+  · 67850 tok · in 67463 (67200 cached / 263 new) · out 387 (127 reasoning) · ¥0.0024
+  -> bash {"command": "grep -n \"REAL_RC\" /home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh /tmp/vm3-VP-703-build...
+  -> bash {"command": "grep -rn \"REAL_RC\" /home/wzh/go/verimode3/instances/*/evidence/*.log 2>/dev/null | head -10; echo \"=== 其...
+[2m  ▎ thinking[0m
+  · 68934 tok · in 68699 (67840 cached / 859 new) · out 235 (46 reasoning) · ¥0.0027
+  -> bash {"command": "grep -n \"REAL_RC\" /home/wzh/go/verimode3/instances/VP-701/result.json /home/wzh/go/verimode3/instances/VP...
+  ⊘ bash exit 1 · execution · may be partial · command exited: exit status 1
+[2m  ▎ thinking[0m
+  · 69961 tok · in 69577 (68864 cached / 713 new) · out 384 (328 reasoning) · ¥0.0029
+  -> bash {"command": "sed -n '43,73p' /tmp/vm3-VP-703-build.sh"}
+[2m  ▎ thinking[0m
+`set -e` 下三条 g++ 编译任一失败即非 0，故 `--build-only` 退出码即编译真实返回码。显式落 REAL_RC 证据。
+  · 71192 tok · in 70601 (69888 cached / 713 new) · out 591 (198 reasoning) · ¥0.0033
+  -> bash {"command": "cd /home/wzh/go/verimode3\nEV=instances/VP-703/evidence\n{\n  echo \"# 判据4：真机编译门禁\"\n  echo \"# 命令: bash to...
+[2m  ▎ thinking[0m
+REAL_RC=0 且产物已生成。签核判据4，然后补一个有价值的对照实验（基线数值）。
+  · 72633 tok · in 71469 (71168 cached / 301 new) · out 1164 (392 reasoning) · ¥0.0041
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3\nEV=instances/VP-703/evidence\n{\n  echo \"# 判据4：真机编译门禁\"\n  echo \...
+  -> bash {"command": "ls -d /home/wzh/go/cannjudge/lstsq/work/*VP-602* /home/wzh/go/cannjudge/lstsq/work/*V602* 2>/dev/null; echo...
+  -> todo_write {"todos":[{"content":"VP-703：去 two-float + 关 64..256 向量门控验证","status":"pending","activeForm":"执行 VP-703 全部判据"},{"content...
+[2m  ▎ thinking[0m
+补跑基线对照（W32-V712，two-float + 门控 on）以量化两个正交变量的各自贡献。
+  · 73277 tok · in 72800 (72576 cached / 224 new) · out 477 (196 reasoning) · ¥0.0026
+  -> bash {"command": "cd /home/wzh/go/verimode3\nEV=instances/VP-703/evidence\nB=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonze...
+[2m  ▎ thinking[0m
+门控的耗时效应需要直接对照，补跑 VP-701 的三个 shape（只差门控一行）。
+  · 75042 tok · in 73639 (73216 cached / 423 new) · out 1403 (1122 reasoning) · ¥0.0047
+  -> bash {"command": "cd /home/wzh/go/verimode3\nEV=instances/VP-703/evidence\nV701=/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-...
+[2m  ▎ thinking[0m
+三点对照数据齐备。检查 STOP 并写最终产物。
+  · 76319 tok · in 75401 (74368 cached / 1033 new) · out 918 (820 reasoning) · ¥0.0044
+  -> bash {"command": "ls /home/wzh/go/verimode3/STOP 2>&1; echo \"stop_absent=$?\"\nls -la /home/wzh/go/verimode3/instances/VP-70...
+[2m  ▎ thinking[0m
+  · 79810 tok · in 76630 (76288 cached / 342 new) · out 3180 (102 reasoning) · ¥0.0082
+  -> write_file {"path": "/home/wzh/go/verimode3/instances/VP-703/result.json", "content": "{\n  \"vp\": \"VP-703\",\n  \"verdict\": \"P...
+  -> write_file {"path": "/home/wzh/go/verimode3/instances/VP-703/notes.md", "content": "# VP-703 notes · 去 two-float + 关 64..256 向量门控（纯...
+  · 80190 tok · in 79884 (78208 cached / 1676 new) · out 306 · ¥0.0039
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-703\npython3 - <<'EOF'\nimport json\nd = json.load(open(\"result.jso...
+[2m  ▎ thinking[0m
+`summary` 447 字符超 300 上限，压缩后重写。
+  · 81734 tok · in 81074 (80128 cached / 946 new) · out 660 (259 reasoning) · ¥0.0039
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-703\npython3 - <<'PY'\nimport json\ns = (\"VP-703=W32-V712叠加『去two-fl...
+  ⊘ bash exit 1 · execution · may be partial · command exited: exit status 1
+[2m  ▎ thinking[0m
+  · 82518 tok · in 81791 (81536 cached / 255 new) · out 727 (354 reasoning) · ¥0.0033
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-703\npython3 - <<'PY'\nimport json\ns = (\"VP-703=W32-V712叠加『去two-fl...
+  · 83812 tok · in 82732 (82432 cached / 300 new) · out 1080 · ¥0.0041
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-703\npython3 - <<'PY'\nimport json\ns = (\"VP-703=W32-...
+  -> todo_write {"todos":[{"content":"VP-703：去 two-float + 关 64..256 向量门控验证","status":"in_progress","activeForm":"执行 VP-703 全部判据"},{"con...
+[2m  ▎ thinking[0m
+最后做一次越界与完整性终检。
+  · 84334 tok · in 83891 (83712 cached / 179 new) · out 443 (137 reasoning) · ¥0.0027
+  -> bash {"command": "cd /home/wzh/go/verimode3 2>/dev/null && git status --porcelain 2>/dev/null | grep -v '^?? instances/VP-703...
+  ⊘ bash preflight · not executed · blocked: non-terminal inline interpreter command
+  · 84733 tok · in 84408 (84224 cached / 184 new) · out 325 · ¥0.0025
+  -> bash {"command": "cd /home/wzh/go/verimode3 && git status --porcelain 2>/dev/null | grep -v 'instances/VP-703/' | head -20; e...
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-703 && python3 -c \"\nimport json,sys\nd=json.load(open('result.json...
+[2m  ▎ thinking[0m
+  · 85265 tok · in 85055 (84608 cached / 447 new) · out 210 (102 reasoning) · ¥0.0026
+  -> bash {"command": "cd /home/wzh/go/verimode3 && stat -c '%y %n' config/verimode3.env orchestrator/graph.py registry/verificati...
+[2m  ▎ thinking[0m
+  · 85930 tok · in 85407 (85248 cached / 159 new) · out 523 (151 reasoning) · ¥0.0029
+  -> todo_write {"todos": [{"activeForm": "执行 VP-703 全部判据", "content": "VP-703：去 two-float + 关 64..256 向量门控验证", "level": 0, "status": "c...
+  ⊘ todo_write todo 1 "VP-703：去 two-float + 关 64..256 向量门控验证" is newly completed but has no matching successful complete_step receipt in this turn; sign each finished item off with complete_step first, then re-send this todo_write
+  · 86588 tok · in 86002 (85760 cached / 242 new) · out 586 · ¥0.0031
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-703 && python3 -c \"\nimport json,sys\nd=json.load(ope...
+  -> todo_write {"todos":[{"content":"VP-703：去 two-float + 关 64..256 向量门控验证","status":"completed","activeForm":"执行 VP-703 全部判据"},{"conte...
+  · 87047 tok · in 86675 (86528 cached / 147 new) · out 372 · ¥0.0026
+  -> todo_write {"todos": [{"activeForm": "执行 VP-703 全部判据", "content": "VP-703：去 two-float + 关 64..256 向量门控验证", "level": 0, "status": "c...
+  · 87193 tok · in 87078 (86912 cached / 166 new) · out 115 · ¥0.0021
+  -> update_goal {"status": "complete", "reason": "5 条判据 + 额外 128x64x8 shape 全部满足，result.json 落盘且合法（verdict=PASS, submit_variant=W34-VP-7...
+  ⊘ update_goal update_goal is only available while an active goal turn is running — no goal state was changed
+VP-703 执行完毕，**verdict = PASS**。
+
+## 判据结果
+
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| 1 · 单变量 diff | ✅ | 仅 `op_kernel/linalg_lstsq.cpp`，3 hunk（tsum_add / tsum_mul / 门控一行） |
+| 2 · 本地两 shape | ✅ | 64×16×1 `rel=1.162e-06`、64×64×8 `rel=2.295e-04`，均 `bad_sol=0 bad_res=0` |
+| 2' · 额外 shape | ✅ | 128×64×8 `rel=1.170e-04`，`[summary] PASS` |
+| 3 · compliance | ✅ | rc=0，规则1=0 规则2=0，提交红线 0 违规 |
+| 4 · 编译门禁 | ✅ | `REAL_RC=0`，产物 `app_cpu`/`kernel.o` 已生成 |
+| 5 · 产物 | ✅ | `result.json`（summary 290 字符）+ `notes.md` + 8 个 evidence 文件 |
+
+## 附带得到的三点对照（同一 harness，只差门控一行）
+
+| shape | 基线 W32-V712 | VP-701 (de-2f, gate ON) | VP-703 (de-2f, gate OFF) |
+|---|---|---|---|
+| 64×16 sol_rel / wall_ms | 6.147e-07 / 892.8 | 2.468e-06 / 901.5 | **1.162e-06 / 604.4** |
+| 64×64 sol_rel / wall_ms | 2.978e-04 / 13176.8 | 1.851e-04 / 13177.2 | **2.295e-04 / 7739.3** |
+| 128×64 sol_rel / wall_ms | 5.094e-05 / 14395.5 | 1.233e-04 / 14581.6 | **1.170e-04 / 8628.2** |
+
+- **耗时**：关门控后 33% / 41% / 41% —— 复现了 W33 VP-602 的"反降 41.6%"方向。
+- **精度**：方向不一致（+2.1x / −24% / +5%），因此不支持"树形归约是精度偏差主因"，本地 fp64 golden 也**不能**证明与真机 scipy sgels 逐位等价 —— 这点已如实写进 `exploration.summary`，未夸大。
+
+## 执行中的三个坑（已记入 notes.md）
+1. 任务书的"第 308 行"是**基线**行号，VP-701 删 11 行后漂到 297，故用唯一字符串锚点 + `assert count==1`。
+2. `--build-only` 本身不打印 `REAL_RC`，需显式记录脚本退出码；且该门禁实为 tikicpulib **CPU 仿真**编译，非 ccec 真机编译（与 VP-702 记录一致）。
+3. 所有 run 共用 `/tmp/vm3-VP-703-build`；对照组改用 `VP-703base` / `VP-703ctl` 命名空间避免覆盖主证据。
+
+未调用任何提交接口；`submit_variant=W34-VP-703-de-2f-scalar` 已填，交由 `submit/worker.py` 入队。
+  · 88030 tok · in 87227 (87040 cached / 187 new) · out 803 · ¥0.0035
+===== 2026-10-22T08:12:12+08:00 exit rc=0 =====

@@ -1,0 +1,35 @@
+{
+  "vp": "W10-C1",
+  "variant": "work/W10-C1-barrier-transpose",
+  "verdict": "PASS",
+  "evidence": [
+    "diff -u submit/code/op_kernel/linalg_lstsq.cpp work/W10-C1-barrier-transpose/code/op_kernel/linalg_lstsq.cpp => 仅 2 处新增：L148 与 L174 `AscendC::PipeBarrier<PIPE_ALL>();`（evidence/diff.patch）",
+    "/home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py work/W10-C1-barrier-transpose/code => exit 0，规则1/2/3 违规均为 0（evidence/compliance.log）",
+    "bash /tmp/vm3-lane/build_and_check.sh <V> w10c1 => rc=0；w10c1-b3.log 与 w10c1-b4.log 各含 1 次 `[3/3] 运行`；grep -inE 'error:|undefined reference' 两日志均无匹配（RC=1）",
+    "b3(m=32 n=16 k=4 batch=3 cores=3): [result] attempt=1 wall_ms=385.8 sol_worst_rel=2.086e-05 bad_sol=0 res_worst_rel=1.718e-07 bad_res=0 => PASS",
+    "b4(m=16 n=8 k=4 batch=4 cores=4): [result] attempt=1 wall_ms=197.4 sol_worst_rel=2.119e-06 bad_sol=0 res_worst_rel=2.408e-07 bad_res=0 => PASS",
+    "grep -c 'SyncAll' work/W10-C1-barrier-transpose/code/op_kernel/linalg_lstsq.cpp => 0（RC=1 无匹配），禁项满足；未新增 TPipe/条件 InitBuffer",
+    "编译坑修正：初始变体写作 `AscendC::PipeBarrier<AscendC::PIPE_ALL>()`，CANND 9.0.0 tikicpulib 中 `PIPE_ALL` 是全局 `pipe_t` 枚举（stub_fun.h:500），不属于 AscendC 命名空间；改为 `PIPE_ALL` 后编译通过",
+    "基线对照：对 submit 原版跑同一脚本（tag w10c1-base）=> b3 sol_worst_rel=2.086e-05/res_worst_rel=1.718e-07、b4 sol_worst_rel=2.119e-06/res_worst_rel=2.408e-07，与变体逐位同值 => 本地 CPU 仿真对 barrier 位置无区分度（evidence/w10c1-base-b3.log, w10c1-base-b4.log）"
+  ],
+  "variants": [
+    {
+      "name": "barrier-transpose-after-writeback",
+      "change": "在 P2 转置 A 写回 GM 后、P3 转置 B 写回 GM 后各插入 AscendC::PipeBarrier<PIPE_ALL>()",
+      "local_result": "PASS（与本地基线同值，见 notes）"
+    }
+  ],
+  "artifacts": [
+    "instances/W10-C1/result.json",
+    "instances/W10-C1/notes.md",
+    "instances/W10-C1/evidence/diff.patch",
+    "instances/W10-C1/evidence/compliance.log",
+    "instances/W10-C1/evidence/build_summary.log",
+    "instances/W10-C1/evidence/w10c1-b3.log",
+    "instances/W10-C1/evidence/w10c1-b4.log",
+    "instances/W10-C1/evidence/w10c1-base-b3.log",
+    "instances/W10-C1/evidence/w10c1-base-b4.log"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "5 条工程判据全部满足 => PASS。注意：本结论仅证明该 barrier 变体合规、可编译、本地对拍不回归；本地 CPU 仿真数值与基线完全同值，无法区分'转置->QR GM 可见性缺失'这一根因假设的真假，真正因果验证需平台评测。"
+}

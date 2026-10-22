@@ -1,0 +1,185 @@
+{
+ "query": "VP-616 VP-616 E11 · eigh TransposeGm 的 4n² 标量转置改行块 DataCopyPad n>128 时 TransposeGm 的 4n² 次 GM 标量访问是 backtransform 的主要搬运开销；改行块 DataCopyPad（32B 对齐、连续行）后 time 下降 ≥8%，数值 bit 级不变。 J1 定位 TransposeGm 实现与调用点，统计 n=200/256 的标量访问次数与 4n² 关系。\nJ2 产出变体（≤80 行 diff），32B 对齐约束逐点核对（列出偏移与对齐）。\nJ3 语法编译 rc=0；本地 n=64/128 dump 与基底 bit 级一致（diff=0）。\nJ4 给预期 time 表 + falsifies（若 <8% 或若对齐不足则判负）。\nJ5 产 submit-candidate 或 INCONCLUSIVE（写明缺哪一步）。\nnode_id=w25-e11-transpose-tile。\n 底：variants/safe128/（无 gm-ub-cache）\n产出：variants/W25-V616-transtile/\n数值对照：bash work/dstedc/sim/run.sh 64 1 U 5（与基底比对 dump）\n",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W24:VP-610",
+   "claim": "safe128（无 gm-ub-cache）基底重建行块 DMA 变体（VB 行整行 DataCopyPad + out 常驻 UB，54 行 diff）：编译 rc=0，CPU 域 4 shape（n=52/64/100、64b2 uplo=U）dump 与基底 bit 级一致（diff=0）。但上限不足：safe128 守护 n>128→return，tc2/5/8/11 恒 95µs；唯一真算的 n=64 backtransform 仅占≈5%，即使内层 6 次 GM 标量访问全清零也只≈−4.3%（131.7→126.1ms），达不到 ≥10% ⇒ 该路线在无缓存基底上同样无利，关闭。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 49
+    }
+   ],
+   "score": 0.2651,
+   "transfer": null
+  },
+  {
+   "node_id": "eigh:strided-scalar-gm-re",
+   "claim": "A/Q 放 workspace 并用 `__gm__ float*` 跨步（stride n）标量访问会导致极慢，超过 3s 触发 case1 直接 RE，GM 方案必须连续批量搬运。",
+   "campaign": "eigh",
+   "kind": "real_machine",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/交接与快报/cannjudge-eigh-交接-20261010b.md",
+     "line": 60
+    }
+   ],
+   "score": 0.1025,
+   "transfer": null
+  },
+  {
+   "node_id": "eigh:datacopypad-ub-bound-and-pr",
+   "claim": "GM标量访问改DataCopyPad批量搬运，修正Q直拷与跨迭代同步；UB上限196608B故n≤152/153全驻、超限保护return防RE(507035)；pr=λ通过率×QΛQᵀ逐元素通过率。",
+   "campaign": "eigh",
+   "kind": "real_machine",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/交接与快报/cannjudge-进展快报-20261011.md",
+     "line": 5
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/00-规范与钩子/错误与教训.md",
+     "line": 40
+    }
+   ],
+   "score": 0.0963,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W25:VP-616",
+   "claim": "TransposeGm(submit/code L2521)=4n² 次 GM 标量(n=200:160000)，改行块 DataCopyPad(CB=8：ZB 行 8n B→UB、UB 内转置、ZBT 行 64 B 写回；diff 70 行；对齐/编译 OK；n=200 dump 字节一致)。收益否证：n=200 单 case 75 s 下按 9.4 us/次上界仅 1.50 s=2.0%≪8%，达 8% 需 37.5 us/次，不可能 ⇒ dead_end。基底 safe128 无 TransposeGm(>128 return)，n=256 L2860 return，n=200 才执行。",
+   "campaign": "eigh",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 55
+    }
+   ],
+   "score": 0.2603,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:eigh:w25-e11-transpose-tile",
+   "claim": "裁决=驳回（info_gain=mid）：4n² 改行块 DataCopyPad：编译/数值/对齐全 OK，但 9.4µs/次上界下只值 1.50s=2.0% ≪ 8%；下一步：关闭 TransposeGm 线",
+   "campaign": "eigh",
+   "kind": "master_verdict",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W25.json",
+     "line": null
+    }
+   ],
+   "score": 0.1816,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-614",
+   "claim": "eigh n=200 分块变体 W25-V614-n200tile 打包为 gate 候选：底 vN200opt(936c99bc)+R=80 行块搬，diff 5 hunk、数值核心零改动；tridiag DMA 59,697→1,068，batch 总 60,147→1,482(40.6×)，UB 179,328B；编译 rc=0、compliance 0 违规；b=1 seed=5 pr_V=1.0(0/40000)、seed=1 0.995075 同基线⇒块搬不改数值。整批预期 405-420s 超 181-412s 墙，真机 12/12 Fail⇒关闭 tridiag DMA 线。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 53
+    }
+   ],
+   "score": 0.1019,
+   "transfer": null
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W24:eigh:w24-e4-r-scan",
+   "claim": "裁决=采信（info_gain=high）：无 const R（两处魔数 16）；DMA 收益上限 0.016%≪1% 阈值（VP-609/J4 预期表）；下一步：省 3 发；supersedes 未测卡；转 TransposeGm 的 4n² 标量转置行块化",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W24.json",
+     "line": null
+    }
+   ],
+   "score": 0.1546,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-619",
+   "claim": "R=32 与 V228 仅差两行 R 常量(8u→32u)，编译 rc=0、UB 19968B、两 shape solution/residuals 逐位相同(diff=0)。R=32 真机 time 缺(实例不提交)⇒J4 未闭。只读实测 R=16 sum=990951µs vs pr 指纹相同的 V228 基线 991098µs，Δ=-0.015% ⇒ 否证「R=16 慢 +29%」(+78.4% 系对 V603-Axpy)；DMA 2224→1112 无收益 ⇒ 转置 DMA 非 lstsq 瓶颈。supersedes: wave:W24:lstsq:w24-l4-rtile-scan",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 58
+    }
+   ],
+   "score": 0.097,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-613",
+   "claim": "n=256 双守卫复核：ubFloats=271424B 属旧式虚报（Q 已在 GM 仍按 n² 计），W24 基实际 InitBuffer 核算 n=256/R=32 仅 173824B≤188416；真正闸门是 kernel n>200 return、n<=200 分支与 host needGmWs n<=200。变体 W25-V613-n256tile 放开 n≤256+R=48，编译 rc=0。GM 布局实需 14n²+24n+208 槽（ZBT 把 float 偏移当槽用），旧 8n²+16n+256 短 62%。本地 n≥64 仿真 SIGSEGV，数值未验，判 INCONCLUS",
+   "campaign": "eigh",
+   "kind": "local_sim",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 52
+    }
+   ],
+   "score": 0.0969,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "eigh:strided-scalar-gm-re",
+   "to": "eigh:ub-overflow-and-strided-gm-limits",
+   "kind": "supports",
+   "reason": "跨步标量访问GM超3s触发case1直接RE的实测，支撑GM方案必须使用连续批量DataCopy(Pad)的结论。"
+  },
+  {
+   "from": "eigh:datacopypad-ub-bound-and-pr",
+   "to": "eigh:ub-overflow-and-strided-gm-limits",
+   "kind": "prerequisite",
+   "reason": "明确UB 196608B上限与跨步标量GM超时RE限制，是实施DataCopyPad批量搬运与n≤153保护阈值的前提。"
+  }
+ ],
+ "kb": {
+  "cards": 224,
+  "edges": 100,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 4,
+  "refuted": 4,
+  "untested": 4,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

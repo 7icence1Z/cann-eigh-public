@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`wave:W24:VP-606` eigh n=50,b=3 的 2% 反号与 deflation 阈值无关：审计 submit/code kernel 仅 dsteqr EPS_F=2^-53〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W24:eigh:vp-606-deflation-eps` 裁决=采信（info_gain=high）：仅 dsteqr EPS 2×/4× 偏离且低于 two-float 精度；放宽 1e-6 反号仍 0/50（VP-〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W24.json〕；`eigh:cpu-sim-vs-real-eps-threshold` CPU 仿真（n=50×batch=60 全 0 反号）不等于真机（平台 tc4 pr=0.9801 约 2% 反号），机制为 EPS/deflation 阈值〔Desktop/CANNJudge-总库/00-规范与钩子/工作流钩子.md〕
+- **已排除（24h 内不要再试）**：`wave:W25:VP-611` ISCALE 非 n=50 2% 反号主因：LAPACK 原样常量(SSFMAX 2.2e153/SSFMIN 3e-123)在 f32-hi 域永不触发，输出〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W25:VP-612` n=50 b=3 uplo=0 本地 117 次 sim（12 族×3seed+22 配置+36 次 log 谱 seed）：真整列反号最多 1/150=0.6〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W25:lstsq:w25-e6-iscale` 裁决=驳回（info_gain=high）：ISCALE/DLASCL 两种形态 0% 改善（diagwide 57/450→57/450），f32 适配仅触发〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W25.json〕
+- **未测**：（无命中）
+- 库规模：224 卡 / 100 边

@@ -1,0 +1,113 @@
+{
+ "round": 31,
+ "ts": "2026-10-16T07:39:13",
+ "dry": false,
+ "p0_platform_truth": {
+  "sid": "6ad0a87faad397b6d9f626b4",
+  "avg": 0.6565532986111111,
+  "plat_status": "Wrong Answer"
+ },
+ "ctx_ok": true,
+ "ctx_sizes": {
+  "kernel": 20000,
+  "brief": 20731,
+  "changelog": 10000,
+  "ledger": 3283,
+  "prior_report": 476
+ },
+ "fp": "69dbd433",
+ "family": "large-n-gm-workspace-path",
+ "plan": {
+  "family": "large-n-gm-workspace-path",
+  "direction": "实现「真正的 n>128 GM workspace 路径」并守住 n<=128 全部回归点——把 `Process()` 中仅对 `50<n<=128` 生效的 GM dstedc 分支扩展至 `50<n<=256`，同时剥离 `n>128` 时的 `n²` 级 UB `tA`/`tQ` 分配，使 n=200/256 真正进入 dstedc 分治链。具体到函数/变量级改动（以 `n<=50`、`50<n<=128`、`128<n<=256` 三段严格隔离）：① **Host 侧** `submit/code/op_host/linalg_eigh.cpp` `TilingFunc`（L59-63）：将 `bool needGmWs = (n > 50 && n <= 128);` 改为 `bool needGmWs = (n > 50 && n <= 256);`。定量与上界保护：计算 `uint64_t perCore = 2ULL * (6ULL * n * n + 12ULL * n + 128ULL) * sizeof(float);`，总大小 `totalWs = static_cast<uint64_t>(usedCores) * perCore`（其中 `usedCores = std::min<uint64_t>(batch, maxCores)`，避免 batch<48 时虚占 152MB GM；若框架固定按 `maxCores` 计则加 `if (n > 256) needGmWs = false;` 保护，严防 n=512 触发 606MB OOM）。② **Kernel 侧内存預算与 InitBuffer** `submit/code/op_kernel/linalg_eigh.cpp` `Process()`（L2583-2635）：(a) 修正整数工作区大小：`uint32_t iFloats = (n <= 256) ? (6 * (n + 8)) : 8;`（原为 `n<=128`，消除 n=200/256 在 `dstedc` 树构建中对 `tI` 的 `SetValue` 越界）；(b) 修正 UB 守卫与 `tA`/`tQ` 尺寸：定义 `uint32_t aqFloats = (n <= 128) ? ((n * n + 7) & ~7U) : 64;`，L2586 守卫改为 `if (n <= 128 && (2 * aqFloats * 4 + ((n + 7) & ~7U) * 4 + m1Floats * 4 + iFloats * 4) > EIGH_UB_USABLE) return;`。**关键隔离**：`n<=128`（含 n=64/128）保留原汁原味的 `tA`/`tQ` UB 分配与搬运路径，确保 n=64/128 的 `0.9336/0.9453` 及本地 `1.0` 零回退；仅当 `n>128`（n=200/256，单块 n²=256KB > 192KB UB 上限）时，`tA`/`tQ` 缩减为 `64 floats (256B)` 作为单列/分块中转 buffer，`tM1` 保持 `m1Floats=8`。③ **Kernel 侧执行分支与 GM 搬运**（L2721）：将 `else if (n <= 128)` 改为 `else if (n <= 256)`，复用 `wsSlots = 6*n*n + 12*n + 128` 的 `TfCtx{tGm}` 布局（`AB/ZB/VB/DB/EB/TB2/TMP/QL` 偏移公式完全不变）。在 `50 < n <= 256` 分支内部对输入 A 加载与输出 V 写回做 `n<=128` vs `n>128` 分流：当 `n<=128` 时维持原 `tA`/`tQ` 全矩阵 UB 中转代码逐字不动；当 `n>128` 时，借用 `tW`（或 `tI` 之前的空闲 UB 行缓冲，对齐到 `nAligned = (n + 7) & ~7U`）逐列从 `aGm` 读入（处理 `uplo` 下三角镜像清零）并写入 `tGm[AB + col*n]`，在 `dstedc + Ormtr` 完成后（此时 `tGm[ZB]` 或 `tGm[AB]` 已存妥最终特征向量并完成 `mgs-normalize-only` 单列归一化），再逐列从 GM 经 UB 行缓冲通过 `DataCopyPad`（`n=200` 非 8 倍数，必须用 `DataCopyExtParams{1, static_cast<uint32_t>(n * sizeof(float)), 0, 0, 0}` 配合 `SetFlag/WaitFlag<HardEvent::MTE2_MTE3>` 严格配对）写回输出 `vGm`。禁止触碰 `n<=50` 分支任何一行代码，禁止引入已否证的 `mgs-full-orthogonalization` 等族。",
+  "file": "submit/code/op_host/linalg_eigh.cpp（L59-63 TilingFunc 中 needGmWs 判定与 workspace 定量）；submit/code/op_kernel/linalg_eigh.cpp（L2583-2635 Process() 内 aqFloats/iFloats/UB 预算守卫/InitBuffer，L2721 else if (n<=256) 分支及 n>128 逐列 GM<->UB<->GM 搬运与 MTE2_MTE3 同步）",
+  "target_tc": "tc2/tc5/tc8/tc11（n=256/200，4 个 0 分点），同时严防死守 tc0/3/6/9（n=15/16）、tc4/tc10（n=25/50）、tc1/tc7（n=64/128）全部 8 个已得分点不回退。",
+  "expected": "消除 n=200/256 落入占位路径导致的 λ_relmax=1.0（100% 误差）和 0 分现象，使 4 个大尺寸点真正跑完 GM dstedc 分治 + Householder 逆变换 + R12 列归一化链：n=200/256 本地 `λ_relmax < 1e-4`、`pr_V > 0.90`（冲击 1.0），平台总分从 8/12 推进至 10~12/12；同时因 `n<=128` 的 UB 分配和执行流 100% 保持原状，n=15/16/25(1.0)、n=50(0.9997)、n=64(0.9336/sim 1.0)、n=128(0.9453/sim 1.0) 绝对零退化。",
+  "acceptance": "本地机器可执行的 5 步门禁（全部使用 uplo=0）：1) 编译门：`bash submit/check_build.sh`，判据 EXIT=0 且无越界/未初始化 warning；2) 规范门：`bash work/nightly/tools/check_domain.sh`，判据输出 PASS；3) 存量回归门（必须逐点不降）：依次执行 `for cfg in \"16 2 0 7\" \"25 1 0 11\" \"50 3 0 12345\" \"64 1 0 17\" \"128 1 0 17\"; do bash work/dstedc/sim/run.sh $cfg && python3 work/dstedc/sim/check_sim.py; done`，判据：n=16/25/64/128 的 `pr_V == 1.000000` 且 `mism == 0`，n=50 的 `pr_V >= 0.9997`；4) n>128 新路径验收门：执行 `bash work/dstedc/sim/run.sh 200 1 0 17 && python3 work/dstedc/sim/check_sim.py` 与 `bash work/dstedc/sim/run.sh 256 1 0 17 && python3 work/dstedc/sim/check_sim.py`，判据：日志无 `[InitBuffer] curPoolAddr ... > 196608`、无 `SetValue: index ... > len` 异常，且 `λ_relmax < 1e-3`（脱离 1.0 占位态）、`pr_V >= 0.90`；5) 夜间总门禁：`SKIP_BUILD=0 python3 work/nightly/verify.py gate` 全绿，且确认打包脚本将 `op_host/linalg_eigh.cpp` 与 `op_kernel/linalg_eigh.cpp` 一并打入提交 payload。",
+  "risk": "中高。① **UB 溢出与改坏 n=128 风险**：若直接在 `n>50` 统一切换 `tA`/`tQ` 搬运逻辑，极易破坏 n=64/128 已验证的流水同步；解决方案是 `aqFloats` 与搬运代码以 `n<=128` 和 `n>128` 严格二分，n<=128 保持原代码不动。② **非对齐 DMA 踩踏风险**：n=200 时单列 800B（25 个 32B block，恰好 32B 对齐），但若未来测试其他非 8 倍数 n（如 n=199），GM 逐列读写必须使用 `DataCopyPad` 并在 UB 侧按 `nAligned = (n+7)&~7U` 步进，防止跨列污染。③ **GM<->UB 逐列拷贝流水竞态**：n>128 逐列循环复用同一个 UB 行 buffer 时，每轮迭代必须严格闭环 `SetFlag<MTE2_MTE3> -> WaitFlag<MTE2_MTE3> -> DataCopy(UB->GM) -> SetFlag<MTE3_MTE2> -> WaitFlag<MTE3_MTE2>`（或 `PipeBarrier<PIPE_ALL>()`），否则下一列的 `DataCopy(GM->UB)` 会覆盖上一列尚未写完的 UB 数据。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "实现「真正的 n>128 GM workspace 路径」——把目前只在 50<n<=128 生效的 GM dstedc 分支推广为 n>50 通用分支，让 n=200/256 真正跑 dstedc 分治链，而不是落入占位 return。具体改动（全部以 `n>50` 为闸门，n<=25/n<=50 的 UB 路径逐位冻结）：① HW host `submit/code/op_host/linalg_eigh.cpp` L59-63：`needGmWs=(n>50 && n<=128)` 改为 `(n>50 && n<=256)`（保留 n>256 保护 return，避免 n=512 程 6",
+  "_ms": 103998,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "",
+   "verdict": "UNKNOWN",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "## 缺陷（要点）\n\n1. **根因未诊断就动手。** 方案假设 n>128 失败原因是 `iFloats` 越界和 UB 预算，但没有给出 n=200/256 下 `[InitBuffer]` 或 `SetValue` 异常的实测日志。λ_relmax=1.0 也可能来自占位 return 之外的其他逻辑，改动可能打在错误位置。\n\n2. **UB 预算没有算。** 文中说 n=200 的单块 n²=160KB，却又说需要缩减 tA/tQ，前后不一致。n>128 分支里 `tW`/`tI` 的“空闲行缓冲”位置和大小都没有给出，188KB 上限是否够用无法判断。\n\n3. **守卫被削弱。** `if (n <= 128 && ...)` 对 n>128 完全跳过 UB 预算检查，溢出会变成静默错误，而不是报错返回。\n\n4. **GM 与 UB 的逐列搬运流程不完整。** 256 列各做一次 DataCopyPad 加 MTE 同步，性能和时序都没评估。`Ormtr` 依赖的 Householder 向量在 n>128 时是否仍完整保存在 AB 中，也未验证。\n\n5. **验收门偏弱。** 门禁 4 只要求 `λ_relmax<1e-3` 和 `pr_V>=0.90`，远低于方案自己写的 `<1e-4` 和平台目标。本地仿真通过也不代表平台通过（bf16 与 24 核切片更严苛）。`check_build` 与 `check_domain` 的判据也没有对 n>128 路径的专项覆盖。\n\n6. **host 侧内存口径不清。** 方案给出“usedCores 或 maxCores 二选一”，没有确定实际分配量。按 48 核、n=256 估算，每核约 3.0MB，合计约 145MB GM，应先确认框架 GM 上限与实际申请方式。\n\n## 是否值得执行\n\n方案目标正确（n=200/256 的 4 个点有实际收益空间），但它一次性改 host 分配、UB 预算守卫、执行分支和逐列 GM 搬运四处，且关键假设未经实测验证。一旦失败，很难区分是哪一处出错。更稳妥的做法是先用最小插桩确认 n=200 的失败位置，再分阶段推进，每阶段都用 n≤128 回归门守住。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "## 批评要点\n\n1. **Host/Kernel workspace 定量不一致（实质缺陷）**：Kernel 复用的布局是 `wsSlots = 6*n*n + 12*n + 128`（float 槽位），而 Host 新增的 `perCore = 2*(6n²+12n+128)*sizeof(float)` 多乘了 2 且与 `iFloats = 6*(n+8)` 的整数区修正未对账。若按 `usedCores`（batch<48 时）申请而框架实际按 `maxCores` 计，或槽位公式与 `TfCtx` 偏移不匹配，n=200/256 会出现 GM 越界读/写——方案自己也承认“若框架固定按 maxCores 计则加保护”，说明作者未核实 true workspace 申请机制，这是方案的核心假设而非已验证事实。\n\n2. **n>128 分支缺 UB 总量守卫**：只改了 `n<=128` 的守卫条件，`n>128` 路径（tW 借用 + 行缓冲 + tM1/tI）的合计 UB 预算没有显式算术断言，n=256 时 64 floats×tA + 64×tQ + 行缓冲 nAligned×4B 等是否超 188KB 只靠“借用空闲 buffer”的口头描述，验收门④虽查 InitBuffer 越界，但这属于事后发现而非设计内防护。\n\n3. **DataCopyPad 的 dst 步进/对齐参数**只写了 srcExtParams，UB 侧 dstStride 是否需按 block 对齐补齐未明确，n=200 时（800B/列=25 block）虽恰好对齐，但方案自称要兼容 n=199 类场景却未给对应参数。\n\n## 判断\n\n方向正确（真实决策点定位准确，`n<=128` 冻结策略保护了 8 个存量分点，验收门含越界/SetValue 检查）。缺陷 1/2 是设计账目问题，可在执行前用一次 host-kernel 对账修正，不构成方向性错误。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- **关键缺陷：逐列搬运与普通 row-major 张量布局不匹配。** `DataCopyExtParams{1, n*sizeof(float), 0, 0, 0}` 是连续拷贝；矩阵的一列在 row-major `aGm`/`vGm` 中是跨行步进的。照方案搬会把行块当列读写，输入矩阵或特征向量布局错误，不能据此期待精度达标。\n- 方案未明确如何对列做跨行 gather/scatter 或转置；`tA/tQ` 缩减后，这不是小的同步修补，而是 n>128 路径的核心数据布局尚未闭合。\n- **结论：当前方案不值得直接执行**；先明确并验证正确的 row-major 搬运，再评估 GM 路径及 UB 预算。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 2,
+  "votes": [
+   "UNKNOWN",
+   "REJECT",
+   "PASS",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "方案必须严格针对本轮唯一硬验收目标（n=100 第99列符号翻转根因修复：排查 M1DDlartg/M1DDlaed1/M1DDlaed3/M1DBacktransform）；禁止脱离 n=100 符号修复目标去扩写 n>128 架构；若未来处理 n>128，必须按 row-major 逐行搬运或显式 scatter/gather，禁止将连续块 DataCopyPad 误作列搬运",
+  "reason": "gemini REJECT: 方案完全偏离本轮主控指定的唯一硬验收目标（修复 n=100 第99列特征向量反号使 mism=0），只字未提符号生成链修复，且所提 n>128 方案将 row-major 矩阵的列当成连续内存用 DataCopyExtParams{1, n*sizeof(float)} 搬运存在致命布局错误。",
+  "advisory": true,
+  "block_reason": "方案完全偏离本轮主控指定的唯一硬验收目标（修复 n=100 第99列特征向量反号使 mism=0），只字未提符号生成链修复，且所提 n>128 方案将 row-major 矩阵的列当成连续内存用 DataCopyExtParams{1, n*sizeof(float)} 搬运存在致命布局错误。"
+ },
+ "blocked_by": null,
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-31-pre",
+ "exec": {
+  "sid": "session-ec31d9c6-d05f-4789-9a81-5be7e731bfe6",
+  "settled": true,
+  "waited_s": 122,
+  "report": "未修改任何文件，也未运行构建或仿真。核对源码后发现任务书方向目前无法安全落地：`Process()` 在读取 A、组装 `A_eff`、初始化和写回 Q 时，仍无条件申请并使用 `n²` 大小的 UB 缓冲 `tA`、`tQ`；同时 `n>128` 的占位分支依赖这些缓冲执行 Jacobi 运算。若仅按任务书将其缩为 64 个 float，再扩展 GM 分支，就会发生越界访问；若再实现正确的矩阵分块搬运、适配计算路径，则超出了任务书明确限定的单一改动方向。加上任务书自身对本轮目标的冲突，以及审核指出逐列连续拷贝不符合 row-major 布局，我无法反证该方案安全可行，因此依任务书要求停手。\n\n① **改动**：无。② **本地验收**：未运行；既然没有代码改动，就不声称构建或仿真通过。③ **是否成功**：未实现 n>128 GM 路径。④ **原因**：现有 UB 缓冲的实际用途与缩容方案不兼容，搬运布局和执行路径尚未闭合；需要更强定位与可验证的实现方案。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ],
+   [
+    64,
+    true
+   ],
+   [
+    128,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

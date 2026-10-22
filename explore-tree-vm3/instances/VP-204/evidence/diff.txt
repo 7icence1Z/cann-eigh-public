@@ -1,0 +1,45 @@
+diff -ru W16-V70-normV/code/op_kernel/linalg_lstsq.cpp W17-V77-backsub/code/op_kernel/linalg_lstsq.cpp
+--- W16-V70-normV/code/op_kernel/linalg_lstsq.cpp	2026-10-19 15:33:05.464395187 +0800
++++ W17-V77-backsub/code/op_kernel/linalg_lstsq.cpp	2026-10-19 16:21:28.890728096 +0800
+@@ -266,19 +266,37 @@
+             AscendC::DataCopyPad(ubX, mWs[bCol], cpCol, pad0);
+             AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+             AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++            // W17-V77: 回代 two-float 补偿。QR 段结束后 ubV 空闲，借作 x 的补偿数组 cX。
++            //   每列起点清零 [0,n)，避免跨列/跨 batch 残留（保证重复运行逐位一致）。
++            for (uint32_t i = 0; i < mN; ++i) {
++                ubV.SetValue(i, 0.0f);
++            }
+             for (int32_t jj = (int32_t)mN - 1; jj >= 0; --jj) {
+                 const uint64_t colR = atBase + (uint64_t)jj * mMp;
+                 AscendC::DataCopyPad(ubCol, mWs[colR], cpCol, pad0);
+                 AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                const float xj = ubX.GetValue((uint32_t)jj) / ubCol.GetValue((uint32_t)jj);
+-                ubX.SetValue((uint32_t)jj, xj);
++                // 除法 two-float：hi 为商，lo 为「残差 + 已有低位」再除一次（迭代精化一步）
++                const float d = ubCol.GetValue((uint32_t)jj);
++                const float xh0 = ubX.GetValue((uint32_t)jj);
++                const float xh = xh0 / d;
++                const float rem = xh0 - xh * d;
++                const float xl = (rem + ubV.GetValue((uint32_t)jj)) / d;
++                ubX.SetValue((uint32_t)jj, xh);
++                ubV.SetValue((uint32_t)jj, xl);
++                // 内层更新：(X_hi + X_lo) -= R[i]*(xh + xl)，低位由 tsum_add 累积
+                 for (uint32_t i = 0; i < (uint32_t)jj; ++i) {
+-                    ubX.SetValue(i, ubX.GetValue(i) - ubCol.GetValue(i) * xj);
++                    float hi = ubX.GetValue(i);
++                    float lo = ubV.GetValue(i);
++                    const float r = ubCol.GetValue(i);
++                    tsum_add(hi, lo, -r * xh);
++                    tsum_add(hi, lo, -r * xl);
++                    ubX.SetValue(i, hi);
++                    ubV.SetValue(i, lo);
+                 }
+             }
+             for (uint32_t i = 0; i < mN; ++i) {
+-                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i));
++                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i) + ubV.GetValue(i));
+             }
+         }
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）

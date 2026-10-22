@@ -1,0 +1,33 @@
+{
+  "vp": "L-04",
+  "verdict": "FAIL",
+  "evidence": [
+    "判据1（5 档 n,k 比较 alloc vs need=n*k*4）：`python3 /tmp/vm3-L-04/work/sim_tsol.py tsol_sim.json` ⇒ platform_5 = G1(n=16,k=4,nk=64) alloc=288 need=256 diff=+32 | G2b(64,4,nk=256) 1056 vs 1024 +32 | G2a(96,4,nk=384) 1568 vs 1536 +32 | G3b(256,4,nk=1024) 4128 vs 4096 +32 | G3a(384,4,nk=1536) 6176 vs 6144 +32；5/5 档 alloc_lt_need=false ⇒ 分配【不小于】写入字节，假设不成立。",
+    "判据2（n*k 非 8 倍数时的差值）：差值公式 alloc-need = 32 + (32*ceil(nk/8) - 4*nk) = 32 + 4*(8 - nk%8)。实测：B_m1n1(nk=1,%8=1) 64 vs 4 → diff=+60；B_n1(nk=4,%8=4) 64 vs 16 → +48；synth3x3(nk=9,%8=1) 96 vs 36 → +60；对照 8 倍数：B_k1(nk=48) 224 vs 192 → +32、B_k64(nk=4096) 16416 vs 16384 → +32。非 8 倍数时差值【变大】(+48~+60)，无一为负。",
+    "判据3（若小于则修法 + 仿真 PASS）：前提不成立（无任何 (n,k) 使 alloc<need），故修法不适用；改为等价强度的仿真验证——`sim_ub_layout.cpp` 按 AscendC 真实语义（InitBuffer len 为字节、32B 上取整、7 个 buffer 顺序分配、每 buffer 后 64B canary=0xA5）复现完整写入序列：真实公式 overflow cases=0、canary 全 yes；反事实公式 ((n*k+7)/8)*4+32（漏乘 32）overflow cases=5/5、canary 全 NO ⇒ 越界检测器有效，真实公式无越界。",
+    "上界证明（可穷举判定）：alloc = ceil(nk/8)*32+32 ≥ 4*nk+32 > need（ceil(nk/8) ≥ nk/8）⇒ 对任意 n,k≥1 恒成立；穷举 n,k∈[1,2048]（4194304 组）alloc<need 的 (n,k) 数 = 0（tsol_sim.json: exhaustive_1_2048_violations=[]）。平台最大 nk=1536（G3a），远低于 4 字节溢出的 uint32 边界。",
+    "写入索引上界：linalg_lstsq.cpp:271 `ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i))` 最大索引 = (n-1)*k+(k-1) = n*k-1，写末字节 = n*k*4；:278-279 `cpS = mN*mK*sizeof(float)` + `DataCopyPad(mSolGm[solBase], ubSol, cpS)` 读末字节同界 ⇒ 读写跨度一致且 ≤ alloc-32。",
+    "CANN 语义校验（避免把元素数误当字节数）：cann-9.0.0/compiler/tikcpp/tikcfw/impl/kernel_tpipe_impl.h:319 `len = (len + ONE_BLK_SIZE - MIN_BLOCK_LEN) / ONE_BLK_SIZE * ONE_BLK_SIZE` 确认 InitBuffer(len) 单位=字节且 32B 上取整（只会更大）；kernel_tbuf_impl.h:75-82 `Get<T>()` → `Get<T>(bufLen/sizeof(PrimType))` → dataLen=bufLen（字节），故 ubSol 可写元素数 = alloc/4 ≥ n*k（G3a: 6176/4=1544 ≥ 1536）。",
+    "独立交叉验证（本实例 evidence 内的前一轮测算 tsol_table.txt，非本轮生成）：five 中 5 档 short?=false 且 alloc-need 均为 32；identity_check 对 nk=1..100000 断言 ceil(nk/8)*32 >= 4*nk，violations=0；其 counterfactual_bitpack 分支（把 32 误读为 4 的位打包解读）给出 5/5 short?=true，与本轮阳性对照结论一致。",
+    "端到端证据（真实 AscendC 头 + LocalTensor 边界断言，tikicpulib）：`bash lstsq/local/cpu_sim/build_and_run_lstsq.sh --m=M --n=N --k=K` 5 档全 PASS，bad_sol=0 / bad_res=0：G1(341.5ms, rel=3.298e-06)、G2b(2755.1ms, 5.767e-04)、G2a(6832.1ms, 1.634e-04)、G3b(45297.3ms, 3.292e-04)、G3a(112548.9ms, 1.298e-03)。若 tSol 真不足，SetValue 会先触发 kernel_tensor_impl.h:351 `ASCENDC_DEBUG_ASSERT(dataLen > index*sizeof(PrimType))` 直接 abort，实测无此报错。"
+  ],
+  "artifacts": [
+    "instances/L-04/evidence/sim_tsol.py",
+    "instances/L-04/evidence/tsol_sim.json",
+    "instances/L-04/evidence/tsol_sim.log",
+    "instances/L-04/evidence/sim_ub_layout.cpp",
+    "instances/L-04/evidence/sim_ub_layout.log",
+    "instances/L-04/evidence/kernel_tsol_source.txt",
+    "instances/L-04/evidence/kernel_sol_write.txt",
+    "instances/L-04/evidence/cpu_sim_summary.txt",
+    "instances/L-04/evidence/cpu_sim_G1.log",
+    "instances/L-04/evidence/cpu_sim_G2b.log",
+    "instances/L-04/evidence/cpu_sim_G2a.log",
+    "instances/L-04/evidence/cpu_sim_G3b.log",
+    "instances/L-04/evidence/cpu_sim_G3a.log",
+    "instances/L-04/evidence/validate_result.py",
+    "instances/L-04/evidence/tsol_table.txt"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "verdict=FAIL 表示待验证假设（tSol 分配 (mN*mK+7)/8*32+32 小于实际写入 mN*mK*4）被证伪，而非证据缺失：三条判据均给出机器可判定证据（判据3 的前提不成立，用阳性对照仿真证明检测器有效）。根因方向：alloc = ceil(nk/8)*32+32 ≥ 4*nk+32，恒多 32~60 字节，tSol 容量不足以解释 507035。附注（非本实例结论）：该公式靠 ceil(nk/8)*32 的巧合恰好覆盖 4 字节/元素，可读性差，建议改写成 alignUp(n*k*sizeof(float),32)+32 以消除误读风险。"
+}

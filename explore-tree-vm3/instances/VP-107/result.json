@@ -1,0 +1,28 @@
+{
+  "vp": "VP-107",
+  "verdict": "PASS",
+  "evidence": [
+    "J1: cd /home/wzh/go/cannjudge/lstsq && diff -ru submit/code work/W13-V176-nosol/code -> 1 hunk, 仅 op_kernel/linalg_lstsq.cpp；diff -rq 仅该 1 文件不同；hunk 为删除 solution 的 SetFlag/DataCopyPad(mSolGm[solBase]) 7 行并加 1 行注释（evidence/J1_diff_submit_vs_V176.txt，md5 submit=ef23678c78bb0d7e0d8643c78b452812 / V176=468889a1506e0e5b12260784ead317f0）",
+    "J2: VM3_VP=VP-107 LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-107-build-v176 bash local/cpu_sim/_tmp_build_W13-V176-nosol.sh --build-only -> BUILD_RC=0（[1/3][2/3][3/3] 全过，app_cpu 2076632B；该脚本与基线脚本 diff 仅 KERNEL_SRC/KERNEL_DIR 两行；evidence/J2_build_only.log）",
+    "J3: 变体同参数仿真 --m=32 --n=16 --k=4 --batch=4 --cores=4 -> 4 次 attempt 全部 bad_sol=256、bad_res=0、res_worst_rel=2.325e-07 margin=0.002；256 == batch*n*k == 4*16*4 精确等于全部未写元素数；RUN_RC=1/[summary] FAIL 为 solution 缺失的预期判负，非崩溃（16×P0/16×P9、0 处 507035/Segmentation）evidence/J3_run_v176.log",
+    "J3 全写对照: submit/code 基线同参数 -> bad_sol=0 bad_res=0 res_worst_rel=2.325e-07 => PASS，RUN_RC=0（evidence/J3_run_baseline_submit.log）",
+    "J3 部分写对照: /tmp/vm3-VP-107-partial 仅 b<batch/2 写 solution -> bad_sol=128 == 2*16*4 未写元素数、bad_res=0、res_worst_rel=2.325e-07，证明 bad_sol 逐元素计数且与 solution 落盘范围一致（evidence/J3_run_partial2of4.log）",
+    "J3 隔离性: 三组 res_worst_rel 完全相同 2.325e-07（margin=0.002）=> 写/不写 solution 对 residuals 数值零影响，两路写互不干扰",
+    "J4: python3 /tmp/vm3-VP-107-j4-bounds.py -> J4_BOUNDS_RESULT = PASS；对 m=32n16k4b4、768x384、33x17x5b2、8x4x2b3 四组形状核算全部 SetValue/DataCopyPad 站点 worst<=cap（如 ubSol 63<=72f、mResGm 15<=15f、ws 5120<=5120f、列 DMA 128<=160B）；被删的 mSolGm 写本身在界内 256<=256，删除后无任何 mSolGm 访问 => 无新增越界（evidence/J4_bounds_check.txt）",
+    "只读核查: find submit work/W13-V176-nosol -newermt '2026-10-18 21:58:30' -type f 输出为空，work/ 与 submit/ 未被修改（evidence/J0_readonly_and_md5.txt）",
+    "J5 判读: 若真机 12 例 pr 全部为 0 => 平台整例判负（solution 缺失），需与 baseline 同 case pr≈1 对比确认 solution 侧归零；若 pr≈(m-n)/m（本例 0.5）=> solution 的 n*k 元素全错、residuals 的 (m-n)*k 元素全对，隔离成立；若 pr≈1 与 baseline 持平 => 平台未校验 solution，隔离假设被推翻；若 pr < (m-n)/m 或 residuals 项下降 => 真机存在两路耦合/UB（本地未复现竞态，删块同时删了 evW/evD 的 Set/Wait 对）。详见 evidence/J5_interpretation.md"
+  ],
+  "artifacts": [
+    "instances/VP-107/evidence/J1_diff_submit_vs_V176.txt",
+    "instances/VP-107/evidence/J2_build_only.log",
+    "instances/VP-107/evidence/J3_run_v176.log",
+    "instances/VP-107/evidence/J3_run_baseline_submit.log",
+    "instances/VP-107/evidence/J3_run_partial2of4.log",
+    "instances/VP-107/evidence/J4_bounds_check.txt",
+    "instances/VP-107/evidence/J5_interpretation.md",
+    "instances/VP-107/evidence/J0_readonly_and_md5.txt",
+    "instances/VP-107/notes.md"
+  ],
+  "cost_tokens_est": 18000,
+  "notes": "J1-J5 全满足。变体单变量性经 diff -ru 确认只删 solution 的 DataCopyPad 块；编译 rc=0；本地仿真 bad_sol=256==batch*n*k、bad_res=0 且 res_worst_rel 与基线逐位一致，部分写对照 bad_sol=128==2*16*4 验证计数口径；J4 四组形状上界核算全 PASS（纯删除不引入新 UB）。真机 pr 判读见 evidence/J5_interpretation.md：pr≈0.5 则隔离成立，pr≈1 则平台未校验 solution。未调用任何提交接口。"
+}

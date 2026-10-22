@@ -1,0 +1,104 @@
+diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp /home/wzh/go/cannjudge/lstsq/work/W34-VP-709-sormqr-two-phase/code/op_kernel/linalg_lstsq.cpp
+--- /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W34-VP-709-sormqr-two-phase/code/op_kernel/linalg_lstsq.cpp	2026-10-22 08:45:01.108587490 +0800
+@@ -6,7 +6,10 @@
+ //   2) DataCopyPad 的 GM 起始地址必须 32B 对齐 ⇒ 列主序布局用 mp = alignUp(m, 8) 作为列 stride，
+ //      每次搬【整列 mp 个 float】，列内偏移 j 在 UB 上处理。
+ //
+-// workspace（float 数, per batch）：[ AT: n*mp ][ BT: k*mp ]
++// workspace（float 数, per batch）：[ AT: n*mp ][ AT0: n*mp ][ BT: k*mp ][ BT0: k*mp ]
++//   [W34-VP-709] 两段式（sgeqrf → sormqr 复刻）：pass 1 只做 A 的分解（3a + 3c），
++//   v_j/tau_j 就地存进 AT 列 j 的下三角与 UB 的 ubT；pass 2 在 j 循环之后统一把
++//   Q^T 应用到 BT 的全部 k 列。不新增 workspace 区（host 侧大小不变，diff 仅本文件）。
+ #include "kernel_operator.h"
+ 
+ #include "linalg_lstsq_tiling.h"
+@@ -343,32 +346,16 @@
+                     AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+                     AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+                 }
+-
+-                // 3b) B 的全部列
+-                for (uint32_t c = 0; c < mK; ++c) {
+-                    const uint64_t colC = btBase + (uint64_t)c * mMp;
+-                    AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
+-                    AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                    AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                    float w = 0.0f, wC = 0.0f;
+-                    for (uint32_t i = j; i < mA; ++i) {
+-                        tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
+-                    }
+-                    w = tau * (w + wC);
+-                    // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
+-                    //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
+-                    AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);
+-                    AscendC::WaitFlag<AscendC::HardEvent::S_V>(evS);
+-                    AscendC::Axpy(ubC, ubV, -w, (int32_t)mA);
+-                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(evV);
+-                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(evV);
+-                    AscendC::DataCopyPad(mWs[colC], ubC, cpCol);
+-                    AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+-                    AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+-                }
+             }
+-            // 3c) 对角写 alpha（列内 i>j 保留 v 分量）
++            // [W34-VP-709] 3c) 对角写 alpha；下三角 i>j 存 v_j（dgeqrf 的存储习惯）。
++            //   两段式要求 v/tau 跨 j 循环存活：这里复用 AT 列 j 的 i>j 段（回代只读上三角
++            //   i<=jj，故与 R 不冲突），tau_j 存 UB 的 ubT[j]（转置阶段已结束，该 buffer 空闲）。
++            //   如此 workspace 布局与 host 的 (2*n*mp + 2*k*mp) 逐字节一致，diff 只在本文件。
+             ubCol.SetValue(j, beta);
++            for (uint32_t i = j + 1u; i < mA; ++i) {
++                ubCol.SetValue(i, ubV.GetValue(i));
++            }
++            ubT.SetValue(j, tau);
+             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::DataCopyPad(mWs[colJ], ubCol, cpCol);
+@@ -376,6 +363,47 @@
+             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+         }
+ 
++        // ---------- 3b') [W34-VP-709] 两段式第二段：sormqr 复刻，统一 apply Q^T 到 B ----------
++        //   假设（VP-709）：LAPACK sgels = sgeqrf（只分解 A，存 v/tau）→ sormqr（统一应用 Q^T 到 B），
++        //   而 W32-V712 是「边分解边更新 B」；把 B 的全部列更新移出 j 循环，结构上与 golden 对齐。
++        //   实现：pass 1 已把 v_j 写进 AT 列 j 的 i>j 段、tau_j 写进 ubT[j]，
++        //   这里按 LAPACK 的「逐反射器 j → 逐列 c」次序重建 v_j 并更新 BT 全部 k 列。
++        //   数值次序与 W32-V712 保持逐位一致（同 j 序、同 c 序、同 tsum_add 累加），
++        //   故本变体首先隔离「结构」是否为 nk-1 末位差异的来源。
++        for (uint32_t j = 0; j < mN; ++j) {
++            const float tau = ubT.GetValue(j);
++            if (tau == 0.0f) { continue; }          // 该列反射器为零 ⇒ H_j = I，跳过
++            const uint64_t colJ = atBase + (uint64_t)j * mMp;
++            AscendC::DataCopyExtParams cpColJ(1, colBytes, 0, 0, 0);
++            AscendC::DataCopyPad(ubV, mWs[colJ], cpColJ, pad0);
++            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++            // 重建 v_j：v[j]=1，v[i>j] = 存下的分量；v[0,j) 置 0（AT 的 [0,j] 是 R 的上三角，不是 v）
++            for (uint32_t i = 0; i < j; ++i) { ubV.SetValue(i, 0.0f); }
++            ubV.SetValue(j, 1.0f);
++            for (uint32_t c = 0; c < mK; ++c) {
++                const uint64_t colC = btBase + (uint64_t)c * mMp;
++                AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
++                AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
++                AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++                AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++                float w = 0.0f, wC = 0.0f;
++                for (uint32_t i = j; i < mA; ++i) {
++                    tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
++                }
++                w = tau * (w + wC);
++                // 向量化 c -= v*w（Axpy）；ubV[0,j)==0 ⇒ [0,j) 段逐位不变
++                AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);
++                AscendC::WaitFlag<AscendC::HardEvent::S_V>(evS);
++                AscendC::Axpy(ubC, ubV, -w, (int32_t)mA);
++                AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(evV);
++                AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(evV);
++                AscendC::DataCopyPad(mWs[colC], ubC, cpCol);
++                AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++                AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++            }
++        }
++
+         AscendC::PRINTF("P4 QR ok b=%d\n", (int32_t)b);
+         // ---------- 4) 回代（按列，右到左）：解 R X = C ----------
+         for (uint32_t c = 0; c < mK; ++c) {

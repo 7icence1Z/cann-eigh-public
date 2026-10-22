@@ -1,0 +1,29 @@
+===== 2026-10-18T09:20:20+08:00 dispatch L-06 =====
+===== 2026-10-18T10:03:07+08:00 dispatch L-06 =====
+===== 2026-10-18T10:07:36+08:00 exit rc=1 =====
+===== 2026-10-18T10:07:47+08:00 dispatch L-06 =====
+===== 2026-10-18T10:12:17+08:00 exit rc=1 =====
+===== 2026-10-18T10:12:17+08:00 dispatch L-06 =====
+===== 2026-10-18T10:16:46+08:00 exit rc=1 =====
+===== 2026-10-18T11:36:16+08:00 dispatch L-06 =====
+## 结论：L-06 判据全部满足，**假设被否证**（`verdict=PASS`，含义见下）
+
+**核心结论**：`b*k+c` 的最大值 `(batch-1)*k+(k-1) = k*batch-1`，恰好是 `SetGlobalBuffer` 长度 `k*batch` 的最后一个合法元素 → **batch>1 时不越界**，该假设不是真机 507035 的根因。
+
+### 判据证据
+
+| 判据 | 证据 |
+|---|---|
+| 1) 索引上界 vs 长度 | `idx_max=(3-1)*4+(4-1)=11`，`len=k*batch=12`，`11<12`；末字节偏移 44 < 48 |
+| 2) `--m=64 --n=32 --k=4 --batch=3` | 12/12 residuals `ok=1`（b=0/1/2 × c=0..3），`res_worst_rel=1.564e-07`，`[summary] PASS`；尾部 64 float 哨兵 `overwritten=0`；`--cores=3` 复核同样全对 |
+| 3) 结论与修法 | 无需修法；正对照（故意改成 `b*k+c+k`）触发 `overwritten=4 / bad_res=12 / FAIL`，证明 `overwritten=0` 是有效否证而非检测失效 |
+
+**关键坑**：`/tmp/vm3-L-06/lstsq` 旧副本的 kernel 被前人打了 `+mK` 偏移（灵敏度实验），不能直接当被测对象——我从原仓重新 `cp -r` 到 `/tmp/vm3-L-06-clean`，被测 kernel sha256 `9670b2b8…` 与原仓一致；harness 只加不改语义的观测补丁（bound 打印 / per-batch 打印 / 尾部哨兵）。
+
+### 产物（均已落盘）
+- `instances/L-06/result.json`（`python3 -m json.tool` 校验通过）
+- `instances/L-06/evidence/`：`sim-clean-m64-n32-k4-b3.log`、`sim-clean-m64-n32-k4-b3-cores3.log`、`sim-clean-POSCTRL-oob-offset.log`、`source-snippet.txt`、`kernel-sha256.txt`
+- `instances/L-06/notes.md`
+
+未调用任何平台提交接口，未改动其它实例目录；`STOP` 不存在。
+===== 2026-10-18T11:38:07+08:00 exit rc=0 =====

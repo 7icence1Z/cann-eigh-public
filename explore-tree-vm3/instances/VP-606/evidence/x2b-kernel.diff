@@ -1,0 +1,23 @@
+--- /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:57:34.114578090 +0800
+@@ -313,6 +313,8 @@
+                         const uint32_t len = (mA + 7u) & ~7u;
+                         AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);
+                         AscendC::WaitFlag<AscendC::HardEvent::S_V>(evS);
++                        // [X2b] 全栅栏①：Mul 前 —— 隔开标量侧对 ubV/ubC 的写与向量侧读（真机乱序假说）
++                        AscendC::PipeBarrier<PIPE_ALL>();
+                         AscendC::Mul(ubMul, ubV, ubC, (int32_t)len);
+                         AscendC::PipeBarrier<PIPE_V>();
+                         if (len > mA) {
+@@ -324,7 +326,11 @@
+                         }
+                         AscendC::ReduceSum<float>(ubRed, ubMul, ubWork, (int32_t)len);
+                         AscendC::PipeBarrier<PIPE_ALL>();
++                        // [X2b] 全栅栏②：ReduceSum 后 —— 与上一条同点冗余（幂等），保持三点各一条的可判定口径
++                        AscendC::PipeBarrier<PIPE_ALL>();
+                         w = tau * ubRed.GetValue(0);
++                        // [X2b] 全栅栏③：Axpy 前 —— 确认 ReduceSum 结果与后续向量写之间全同步
++                        AscendC::PipeBarrier<PIPE_ALL>();
+                     } else {
+                         float wC = 0.0f;
+                         for (uint32_t i = j; i < mA; ++i) {

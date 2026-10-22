@@ -1,0 +1,32 @@
+===== 2026-10-18T21:58:54+08:00 dispatch VP-105 =====
+**结论：PASS（J1–J5 全部满足），但存在一条会改变真机判读的关键发现。**
+
+## 判据结果
+
+| 判据 | 结果 | 证据 |
+|---|---|---|
+| J1 单变量 | ✅ | `diff -ru submit/code work/W13-V150-divguard/code` 只命中 1 个文件、1 个 hunk：`op_kernel/linalg_lstsq.cpp:270-273`，新增的 `rjj` 守卫把除数从 `ubCol.GetValue(jj)` 换成 `rjj`；无其它差异 |
+| J2 编译门禁 | ✅ | 变体 harness `--build-only` → `rc=0`，产出 `app_cpu` 2076784 B |
+| J3 行为自检 | ✅ | `--m=32 --n=16 --k=4 --batch=4 --cores=4` → `rc=0`，`bad_sol=0 bad_res=0 => PASS`；4 个 batch 全部 `P5 sol ok`，256/256 元素全写（sGM 预清零，未写必计入 bad_sol） |
+| J4 UB 上界 | ✅ | 静态审计 4 个形状（含非对齐 `mp=40`、`k>n+1`、`k==n`）7 个 buffer 全部 `max_index+1 <= capacity`；`jj_max=15 < 32`；37x13x7 实跑 PASS 且 npuchk 无越界 |
+| J5 判读 | ✅ | 已写入 result.json（两个方向 + NaN 盲判限制） |
+
+## 关键发现（J5 的证据基础）
+
+用 `--cond=1e40` 构造奇异输入（float32 整列下溢）对照跑基线与变体：
+
+- **变体**：`bad_sol=16 => FAIL`，但 `[sol dbg] got[0..3] = -nan -nan -nan -nan`——守卫只替换分母，**分子为 NaN 时仍传播**；`finite/1e-30` 溢出为 inf 后 `inf-inf` 同样产生 NaN。
+- **基线**：同样输出 NaN，却报 `sol_worst_rel=0.000e+00 bad_sol=0 => PASS`。
+
+原因是 `local/cpu_sim/cpu_sim_main.cpp:283` 的 `if (err > lim)` 与 margin 比较对 NaN 均为 false——**本地 CPU 仿真会漏判 NaN**。因此：本地 PASS 只能证明"不崩 + 有限元素匹配"，不能证明无 NaN；真机若 pr 改善，只说明回代除零/NaN 扩散是部分 case 根因，且必须同时核对 worst_rel/margin 才能确认数值真的修好。
+
+次要偏差（已记入 result.json，不构成 J1 FAIL）：条件同时吞掉 NaN 与极小负值，负 `rjj` 被换成 `+1e-30f`（符号翻转），非严格的"`|rjj|→1e-30` 保号"。
+
+## 产物
+
+- `instances/VP-105/result.json`（合法 JSON，已用脚本校验：verdict=PASS，10 条 evidence，16 个 artifacts）
+- `instances/VP-105/notes.md`（含 3 个坑与复现命令）
+- `instances/VP-105/evidence/`：`J1_diff.txt`、`J1_hunk_context.txt`、`J2_build.log`、`J3_run_32x16x4_b4c4.log`、`J4_bounds_audit.{py,txt}`、`J4_stress_37x13x7_b3c4.log`、`J5_probe_{variant,baseline}_cond1e40.log` 及 rc 文件
+
+未修改 `work/` 与 `submit/` 任何文件（mtime 均早于本会话）；未调用任何提交接口；`STOP` 不存在。
+===== 2026-10-18T22:01:01+08:00 exit rc=0 =====

@@ -1,0 +1,130 @@
+# VP-210 J5 compliance grep  2026-10-19T16:24:35+08:00
+# base submit/code/op_kernel/linalg_lstsq.cpp md5=ef23678c78bb0d7e0d8643c78b452812
+
+=== W17-V73-colpivot ===
+cpp_md5=110732631dcb519a0720f9a0cf2c7525
+files=7  diff_vs_submit:
+  Files /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp and /home/wzh/go/cannjudge/lstsq/work/W17-V73-colpivot/code/op_kernel/linalg_lstsq.cpp differ
+-- grep -n '\bdouble\b' (expect empty) --
+-- float type count: 65 --
+-- solution write-back path (ubSol / mSolGm / mResGm) --
+42:        mSolGm.SetGlobalBuffer((__gm__ float *)solution, (uint64_t)n * (uint64_t)k * batchU);
+43:        mResGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
+336:                ubSol.SetValue((uint64_t)pi * mK + c, ubX.GetValue(i));
+344:            AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);
+384:                AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c], ubV, cp1);
+395:    AscendC::GlobalTensor<float> mSolGm;
+396:    AscendC::GlobalTensor<float> mResGm;
+-- diff hunks touching write-back identifiers (expect none or value-only) --
+-            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
++            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol, ubPerm);
+-                                    AscendC::LocalTensor<float> ubSol) {
++                                    AscendC::LocalTensor<float> ubSol,
++            // 3r) perm 反置换：x[perm[j]] = x_perm[j]（ubSol 按原始列序落盘）
+-                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i));
++                ubSol.SetValue((uint64_t)pi * mK + c, ubX.GetValue(i));
+
+=== W17-V74-iterrefine ===
+cpp_md5=0f46941309126f8ba7be5ea85a0e357c
+files=7  diff_vs_submit:
+  Files /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp and /home/wzh/go/cannjudge/lstsq/work/W17-V74-iterrefine/code/op_kernel/linalg_lstsq.cpp differ
+-- grep -n '\bdouble\b' (expect empty) --
+-- float type count: 58 --
+-- solution write-back path (ubSol / mSolGm / mResGm) --
+42:        mSolGm.SetGlobalBuffer((__gm__ float *)solution, (uint64_t)n * (uint64_t)k * batchU);
+43:        mResGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
+291:                ubSol.SetValue(idx, accumulate ? (ubSol.GetValue(idx) + xi) : xi);
+301:            AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);
+346:            AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);
+385:                AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c], ubV, cp1);
+396:    AscendC::GlobalTensor<float> mSolGm;
+397:    AscendC::GlobalTensor<float> mResGm;
+-- diff hunks touching write-back identifiers (expect none or value-only) --
++        // W17-V74: 封装为 lambda（accumulate=true 时把本遍解累加到 ubSol，即 x = x1 + δ）。
+-                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i));
++                ubSol.SetValue(idx, accumulate ? (ubSol.GetValue(idx) + xi) : xi);
++                const float xj = ubSol.GetValue((uint64_t)j * mK + c);
++        // 覆盖写 solution（x1 + δ）
++            AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);
+
+=== W17-V76-colscale ===
+cpp_md5=18f5487c17f7801f7ffb08ac479de523
+files=7  diff_vs_submit:
+  Files /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp and /home/wzh/go/cannjudge/lstsq/work/W17-V76-colscale/code/op_kernel/linalg_lstsq.cpp differ
+-- grep -n '\bdouble\b' (expect empty) --
+-- float type count: 65 --
+-- solution write-back path (ubSol / mSolGm / mResGm) --
+42:        mSolGm.SetGlobalBuffer((__gm__ float *)solution, (uint64_t)n * (uint64_t)k * batchU);
+43:        mResGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
+332:                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i) * invS);
+340:            AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);
+380:                AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c], ubV, cp1);
+391:    AscendC::GlobalTensor<float> mSolGm;
+392:    AscendC::GlobalTensor<float> mResGm;
+-- diff hunks touching write-back identifiers (expect none or value-only) --
+-            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
++            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol, ubS);
+-                                    AscendC::LocalTensor<float> ubSol) {
++                                    AscendC::LocalTensor<float> ubSol,
+-                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i));
++                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i) * invS);
+
+=== W17-V77-backsub ===
+cpp_md5=304838129153a92cb67f058cb4a1839c
+files=7  diff_vs_submit:
+  Files /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp and /home/wzh/go/cannjudge/lstsq/work/W17-V77-backsub/code/op_kernel/linalg_lstsq.cpp differ
+-- grep -n '\bdouble\b' (expect empty) --
+-- float type count: 64 --
+-- solution write-back path (ubSol / mSolGm / mResGm) --
+42:        mSolGm.SetGlobalBuffer((__gm__ float *)solution, (uint64_t)n * (uint64_t)k * batchU);
+43:        mResGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
+299:                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i) + ubV.GetValue(i));
+307:            AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);
+347:                AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c], ubV, cp1);
+358:    AscendC::GlobalTensor<float> mSolGm;
+359:    AscendC::GlobalTensor<float> mResGm;
+-- diff hunks touching write-back identifiers (expect none or value-only) --
+-                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i));
++                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i) + ubV.GetValue(i));
+
+=== W17-V78-reorth ===
+cpp_md5=61c7cd2148badd69e560932b6ad16de8
+files=7  diff_vs_submit:
+  Files /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp and /home/wzh/go/cannjudge/lstsq/work/W17-V78-reorth/code/op_kernel/linalg_lstsq.cpp differ
+-- grep -n '\bdouble\b' (expect empty) --
+-- float type count: 57 --
+-- solution write-back path (ubSol / mSolGm / mResGm) --
+42:        mSolGm.SetGlobalBuffer((__gm__ float *)solution, (uint64_t)n * (uint64_t)k * batchU);
+43:        mResGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
+313:                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i));
+321:            AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);
+361:                AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c], ubV, cp1);
+372:    AscendC::GlobalTensor<float> mSolGm;
+373:    AscendC::GlobalTensor<float> mResGm;
+-- diff hunks touching write-back identifiers (expect none or value-only) --
+
+=== W17-V79-probe-sideband ===
+cpp_md5=cdd629f6428053675515e9e4f987fdc0
+files=7  diff_vs_submit:
+  Files /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp and /home/wzh/go/cannjudge/lstsq/work/W17-V79-probe-sideband/code/op_kernel/linalg_lstsq.cpp differ
+-- grep -n '\bdouble\b' (expect empty) --
+-- float type count: 58 --
+-- solution write-back path (ubSol / mSolGm / mResGm) --
+42:        mSolGm.SetGlobalBuffer((__gm__ float *)solution, (uint64_t)n * (uint64_t)k * batchU);
+43:        mResGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
+281:                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i));
+289:            AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);
+329:                AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c], ubV, cp1);
+367:    AscendC::GlobalTensor<float> mSolGm;
+368:    AscendC::GlobalTensor<float> mResGm;
+-- diff hunks touching write-back identifiers (expect none or value-only) --
++        //   solution / residuals 已写完，循环写的是本 batch 已用完的 AT 区。
+
+=== base submit/code write-back path (reference) ===
+42:        mSolGm.SetGlobalBuffer((__gm__ float *)solution, (uint64_t)n * (uint64_t)k * batchU);
+43:        mResGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
+277:                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i));
+285:            AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);
+325:                AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c], ubV, cp1);
+336:    AscendC::GlobalTensor<float> mSolGm;
+337:    AscendC::GlobalTensor<float> mResGm;

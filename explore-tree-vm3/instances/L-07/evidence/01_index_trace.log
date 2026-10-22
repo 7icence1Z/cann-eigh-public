@@ -1,0 +1,64 @@
+### kernel: /tmp/vm3-L-07/work/submit/code/op_kernel/linalg_lstsq.cpp
+### 段落起点（1-based 行号）: {'QR(3)': 162, 'backsub(4)': 252, 'sol_write': 274, 'residuals(5)': 287}
+
+### 回代段（4) 回代）源码逐行（含行号）
+ 251:         AscendC::PipeBarrier<PIPE_ALL>();
+ 252:         // ---------- 4) 回代（按列，右到左）：解 R X = C ----------
+ 253:         for (uint32_t c = 0; c < mK; ++c) {
+ 254:             const uint64_t bCol = btBase + (uint64_t)c * mMp;
+ 255:             AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
+ 256:             AscendC::DataCopyPad(ubX, mWs[bCol], cpCol, pad0);
+ 257:             AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+ 258:             AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+ 259:             for (int32_t jj = (int32_t)mN - 1; jj >= 0; --jj) {
+ 260:                 const uint64_t colR = atBase + (uint64_t)jj * mMp;
+ 261:                 AscendC::DataCopyPad(ubCol, mWs[colR], cpCol, pad0);
+ 262:                 AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+ 263:                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+ 264:                 const float xj = ubX.GetValue((uint32_t)jj) / ubCol.GetValue((uint32_t)jj);
+ 265:                 ubX.SetValue((uint32_t)jj, xj);
+ 266:                 for (uint32_t i = 0; i < (uint32_t)jj; ++i) {
+ 267:                     ubX.SetValue(i, ubX.GetValue(i) - ubCol.GetValue(i) * xj);
+ 268:                 }
+ 269:             }
+ 270:             for (uint32_t i = 0; i < mN; ++i) {
+ 271:                 ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i));
+ 272:             }
+ 273:         }
+ 274:         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）
+ 275:         {
+
+### 回代段内的循环头
+ 253: for (uint32_t c = 0; c < mK; ++c) {
+ 259: for (int32_t jj = (int32_t)mN - 1; jj >= 0; --jj) {
+ 266: for (uint32_t i = 0; i < (uint32_t)jj; ++i) {
+ 270: for (uint32_t i = 0; i < mN; ++i) {
+
+### 回代段内 ubX/ubCol 的全部 GetValue/SetValue 访问点
+ 264: ubX.GetValue((uint32_t)jj)
+ 264: ubCol.GetValue((uint32_t)jj)
+ 265: ubX.SetValue((uint32_t)jj)
+ 267: ubX.SetValue(i)
+ 267: ubX.GetValue(i)
+ 267: ubCol.GetValue(i)
+ 271: ubX.GetValue(i)
+
+### 全文件访问点（分段落）
+ 170 [QR(3)       ] ubCol.GetValue(j)
+ 173 [QR(3)       ] ubCol.GetValue(i)
+ 182 [QR(3)       ] ubCol.GetValue(i)
+ 191 [QR(3)       ] ubCol.GetValue(i)
+ 241 [QR(3)       ] ubCol.SetValue(j)
+ 264 [backsub(4)  ] ubX.GetValue((uint32_t)jj)
+ 264 [backsub(4)  ] ubCol.GetValue((uint32_t)jj)
+ 265 [backsub(4)  ] ubX.SetValue((uint32_t)jj)
+ 267 [backsub(4)  ] ubX.SetValue(i)
+ 267 [backsub(4)  ] ubX.GetValue(i)
+ 267 [backsub(4)  ] ubCol.GetValue(i)
+ 271 [backsub(4)  ] ubX.GetValue(i)
+ 305 [residuals(5)] ubCol.GetValue(i)
+ 314 [residuals(5)] ubCol.GetValue(i)
+
+### 全文件访问点计数: {'ubX_GetValue': 3, 'ubX_SetValue': 2, 'ubCol_GetValue': 8, 'ubCol_SetValue': 1}
+### 判定：回代段内所有下标上界 = n-1 < n ; 尾部 [n, mMp) 从不被索引 => True
+### JSON: /tmp/vm3-L-07/index_bounds.json

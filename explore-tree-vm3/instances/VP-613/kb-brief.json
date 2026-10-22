@@ -1,0 +1,209 @@
+{
+ "query": "VP-613 VP-613 E8 · eigh n=256 双守卫拆除的最小可行路径（ubFloats 271424B 越界） tc2/tc8（n=256,b=4）现在的 95µs/pr=0 由 if(n>200)return + ubFloats 271424B 双守卫造成；按 R 行块把 AB/工作向量拆到 UB≤188416B 后，n=256 路径可编译可跑，且数值与 n=64/128 路径一致。 J1 定位两处守卫与 ubFloats 分配点，给出 n=256 的 UB 字节核算表（现有 vs 分块后）。\nJ2 产出变体：只放开 n=256 的「能进」条件（保留 n>256 return），行块 R 按核算取整（R=48，UB≤188416B）。\nJ3 语法编译 rc=0；本地 n=256 若超 WSL 内存墙则退到 n=192 等价路径验证数值（写明降级理由）。\nJ4 给出 falsifies 三条（若 12/12 Fail / 若 pr 仍 0 / 若 n≤128 变差）。\nJ5 产 submit-candidate 或明确判 INCONCLUSIVE（不得静默跳过）。\nnode_ 底：variants/largen-256/（真机 412s 12/12 Fail 的基线）与 variants/safe128/\n参考：work/W24-V608-nlargen/（R=48/R=80 的核算与代码）\n产出：variants/W25-V613-n256tile/（4 文件齐全）\n语法编译：同 VP-611 的 g++ 命令（换变体目录）\n纪律：不得改 n≤128 的既有路径；不得",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "eigh:ub-guard-blocks-n-gt-64",
+   "claim": "eigh 因 EIGH_UB_USABLE=188416 字节限制及 m1Floats 守护，在 n>64 时提前 return，导致平台 n=200、n=256 测试用例恒为 0 分；需将 tA/tQ 迁至 workspace 或分块。",
+   "campaign": "eigh",
+   "kind": "conclusion",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/外部账号-复用经验-20261019.md",
+     "line": 69
+    }
+   ],
+   "score": 0.1147,
+   "transfer": null
+  },
+  {
+   "node_id": "eigh:tikicpulib-sim-memory-wall",
+   "claim": "WSL无响应根因是tikicpulib CPU仿真内存随n超线性爆炸撞穿10GB上限（n=256 b=2达8800MB，MemAvailable剩136MB）。",
+   "campaign": "eigh",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/CANNJudge-eigh-交接-20261017.md",
+     "line": 30
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/CHANGELOG.md",
+     "line": 857
+    }
+   ],
+   "score": 0.088,
+   "transfer": {
+    "to": "lstsq",
+    "scope": "platform",
+    "verdict": "portable"
+   }
+  },
+  {
+   "node_id": "eigh:n200-gm-and-tile-opt-12-fail",
+   "claim": "放开n≤200走GM dstedc的变体（safe200、N200GM、N200OPT分块DMA+UB常驻）在真机均导致12/12 Fail（整批331s~453s），回滚safe128即恢复6/12 Pass（181s）。",
+   "campaign": "eigh",
+   "kind": "real_machine",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/CHANGELOG.md",
+     "line": 907
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/CHANGELOG.md",
+     "line": 941
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/CHANGELOG.md",
+     "line": 995
+    }
+   ],
+   "score": 0.0822,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W25:VP-614",
+   "claim": "eigh n=200 分块变体 W25-V614-n200tile 打包为 gate 候选：底 vN200opt(936c99bc)+R=80 行块搬，diff 5 hunk、数值核心零改动；tridiag DMA 59,697→1,068，batch 总 60,147→1,482(40.6×)，UB 179,328B；编译 rc=0、compliance 0 违规；b=1 seed=5 pr_V=1.0(0/40000)、seed=1 0.995075 同基线⇒块搬不改数值。整批预期 405-420s 超 181-412s 墙，真机 12/12 Fail⇒关闭 tridiag DMA 线。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 53
+    }
+   ],
+   "score": 0.1174,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:VP-609",
+   "claim": "eigh 无 const uint32_t R；转置块=M1DBacktransformGm 列块宽魔数 16(2487/2852)。R=4/16/32 编译 rc=0。n=200 UB 峰值 40128/59328/84928B，R=32 远低于 196608（余 56.8%），悬崖 R>96。DMA=n+ceil(n/R)(n-2)=10100/2774/1586；R16→R32 仅省 1.90MB(≤11.9ms)=75s 的 0.016% ⇒ 假设「time 主因=转置块 DMA 次数」否证（需 Δ>750ms 且单调）。n=256,b=4 双守卫 return(95µs/pr=0)。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 48
+    }
+   ],
+   "score": 0.1118,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-616",
+   "claim": "TransposeGm(submit/code L2521)=4n² 次 GM 标量(n=200:160000)，改行块 DataCopyPad(CB=8：ZB 行 8n B→UB、UB 内转置、ZBT 行 64 B 写回；diff 70 行；对齐/编译 OK；n=200 dump 字节一致)。收益否证：n=200 单 case 75 s 下按 9.4 us/次上界仅 1.50 s=2.0%≪8%，达 8% 需 37.5 us/次，不可能 ⇒ dead_end。基底 safe128 无 TransposeGm(>128 return)，n=256 L2860 return，n=200 才执行。",
+   "campaign": "eigh",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 55
+    }
+   ],
+   "score": 0.1047,
+   "transfer": null
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W25:VP-613",
+   "claim": "n=256 双守卫复核：ubFloats=271424B 属旧式虚报（Q 已在 GM 仍按 n² 计），W24 基实际 InitBuffer 核算 n=256/R=32 仅 173824B≤188416；真正闸门是 kernel n>200 return、n<=200 分支与 host needGmWs n<=200。变体 W25-V613-n256tile 放开 n≤256+R=48，编译 rc=0。GM 布局实需 14n²+24n+208 槽（ZBT 把 float 偏移当槽用），旧 8n²+16n+256 短 62%。本地 n≥64 仿真 SIGSEGV，数值未验，判 INCONCLUS",
+   "campaign": "eigh",
+   "kind": "local_sim",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 52
+    }
+   ],
+   "score": 0.2174,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:eigh:vp-608-nlargen-gm",
+   "claim": "裁决=存疑（info_gain=high）：无真机；分块仅省 20.5s/case、仍擦墙 412s，全驻边界纠正为 n≤151（VP-608/j2-mem-table.md）；下一步：移交 L2 解 n=256 双守卫（n>200 return+ubFloats），tc2/tc8 现 pr=0",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W24.json",
+     "line": null
+    }
+   ],
+   "score": 0.1062,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:VP-608",
+   "claim": "eigh n>128：N200OPT tridiag DMA 59,697+bkt 398=60,147/batch(n=200)；真机 412->453s 表明逐行 DMA 仅 +18%，主因是工作集 2.59MB/核 vs UB 188,416B 与 dlaed4 11.2M 次 GM 标量。AB 全驻边界 n<=151（非152/153）。R=80 使 DMA 降 40.6x 至 1,482、UB 179,328B；编译 rc=0，仿真 seed5 pr_V=1.0、seed1 0.995075 同基线。预期整批 405-420s(墙181-412s) 仍超，分块不足，无真机。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 47
+    }
+   ],
+   "score": 0.0966,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "eigh:tikicpulib-sim-memory-wall",
+   "to": "lstsq:submission-discipline-and-dsh",
+   "kind": "cross_problem",
+   "reason": "WSL下tikicpulib CPU仿真内存随规模超线性膨胀撞穿10GB上限（大batch/n易OOM死机），本地门禁需限制仿真规模。"
+  },
+  {
+   "from": "eigh:tikicpulib-sim-memory-wall",
+   "to": "shared:tikicpulib-no-perf-or-numerics-gate",
+   "kind": "cross_problem",
+   "reason": "tikicpulib仅为功能仿真器，无真实周期计数且消耗巨大主机内存，两题均只能将其用于验编译与基础功能。"
+  },
+  {
+   "from": "eigh:n200-gm-and-tile-opt-12-fail",
+   "to": "eigh:r12-dlaed1-deflation-post-mgs-fix",
+   "kind": "supports",
+   "reason": "放开n≤200走GM在真机导致12/12 Fail，支撑了R12严禁放开n>128守卫的决策"
+  },
+  {
+   "from": "eigh:n200-gm-and-tile-opt-12-fail",
+   "to": "eigh:round8-n200-eigenvalue-corrupted",
+   "kind": "supports",
+   "reason": "n=200进入执行后特征值本身错误且未同时解决A/Q占用，解释了真机放开n=200整批Fail"
+  }
+ ],
+ "kb": {
+  "cards": 224,
+  "edges": 100,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 3,
+  "refuted": 4,
+  "untested": 5,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

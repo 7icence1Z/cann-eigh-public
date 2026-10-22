@@ -1,0 +1,136 @@
+{
+ "query": "VP-602 VP-602 C1 · 关闭 mA∈[64,256) 向量门控（全走标量路径） 崩因在 mA∈[64,256) 专用向量化分支（c1/c3..c10），与 c0(m<64)/c2(m>=256) 存活路径无关 本地两 shape PASS；n=64 k=8 的 wall_ms 上升（预期 +30%~80%）但 bad_sol=0；\ndiff 仅把 `mA >= 64u && mA < 256u` 改为 false（保留代码可回滚）\n 基线 W32-V712；改 op_kernel/linalg_lstsq.cpp 中 64..256 门控条件。\n",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W27:VP-652",
+   "claim": "分 case 门控（64<=mA<256 向量化，mA>=256 标量）：time 555,140→403,970µs（-27.3%，c1/c7 -59.8%、c5/c11 -79.3%），pr 0.991901→0.991727，唯一副作用 c11 多 5 个元素失配（1/2400→6/2400）；c11 本非 Pass ⇒ 不影响 Pass 状态。**采纳为 latest**。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 61
+    }
+   ],
+   "score": 0.2026,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:ubsol-clear-refuted-and-vecgate-signature",
+   "claim": "【否证】V712 对 ubSol 整块 Duplicate(0) 清零后，真机 c1/c3..c10 仍整 case pr=0 ⇒ 「ubSol 未初始化/UB 残留 NaN」假说不成立；W31 backsub-chain-poison（不置0 ⇒ UB 残留污染后续 63 个解）与代码不符（回代按列独立、ubSol 每元素都被写），降级为未证实。【新签名】崩组 c1/c3..c10 与 mA∈[64,256) 向量化门控区间完全重合；不崩组为 c0(m<64)、c2(m>=256)、c11(batch>1) ⇒ 下一波优先测「关闭该门控」与「原置0位置改 PipeBarrier+volatile 自赋值（保持不置0）」。",
+   "campaign": "lstsq",
+   "kind": "refutation",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md",
+     "line": null
+    }
+   ],
+   "score": 0.1719,
+   "transfer": "portable"
+  },
+  {
+   "node_id": "wave:W27:VP-651",
+   "claim": "QR 点积整段向量化（mA>=64 用 Mul+ReduceSum）：真机 time 555,540→97,078µs（-82.5%，c2 -85.8%、c5 -79.4%、c1 -59.8%），但 c2 pr 0.9902→0.7513（整段树形归约误差 O(256)）；c0/c1/c4/c5 pr 逐位不变。判：点积是 c2 时间主因，但整段向量化只适合 n<256。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 60
+    }
+   ],
+   "score": 0.1602,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W24:VP-603",
+   "claim": "V240 Axpy 向量化（+ubV[0,j) 清零）移植到 V228：编译 rc=0，solution+residuals dump 与 V228 逐位相同（1040B md5 1db025a3…，差异 0；另 2 组亦 0），diff 30 行。对齐：offset=0、512B 通过 CheckTensorAlignment，ubC[1] 负向对照 SIGABRT(addr 4708)。V228 同参数本地本就 FAIL（bad_sol=1 源自 lastslot 置 nk-1=0，去掉即 PASS），非移植回归；本地 wall_ms 反为基线 2 倍，time 与真机 pr 待真机。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 42
+    }
+   ],
+   "score": 0.0978,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W28:VP-661",
+   "claim": "V633 solution 全 0 的根因=分段起点 base=j 非 64 倍数（DataCopy/Vector 地址未 32B 对齐）；V701 改为 start=j&~63 并清零 [start,j) 后，本地 cpu_sim 在 m=64 n=64 k=2 与 m=256 n=256 k=4 均 bad_sol=1，唯一失败点 i=nk-1（W20-V228 设计性置 0）⇒ 数值实际 127/128 与 1023/1024 全对，分段 two-float 路线复活（retest_of: lstsq:w27-l3-seg-2f）。真编译门禁（CPU 实例 aarch64 + CANN",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 68
+    }
+   ],
+   "score": 0.0929,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-616",
+   "claim": "TransposeGm(submit/code L2521)=4n² 次 GM 标量(n=200:160000)，改行块 DataCopyPad(CB=8：ZB 行 8n B→UB、UB 内转置、ZBT 行 64 B 写回；diff 70 行；对齐/编译 OK；n=200 dump 字节一致)。收益否证：n=200 单 case 75 s 下按 9.4 us/次上界仅 1.50 s=2.0%≪8%，达 8% 需 37.5 us/次，不可能 ⇒ dead_end。基底 safe128 无 TransposeGm(>128 return)，n=256 L2860 return，n=200 才执行。",
+   "campaign": "eigh",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 55
+    }
+   ],
+   "score": 0.0664,
+   "transfer": null
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W25:VP-613",
+   "claim": "n=256 双守卫复核：ubFloats=271424B 属旧式虚报（Q 已在 GM 仍按 n² 计），W24 基实际 InitBuffer 核算 n=256/R=32 仅 173824B≤188416；真正闸门是 kernel n>200 return、n<=200 分支与 host needGmWs n<=200。变体 W25-V613-n256tile 放开 n≤256+R=48，编译 rc=0。GM 布局实需 14n²+24n+208 槽（ZBT 把 float 偏移当槽用），旧 8n²+16n+256 短 62%。本地 n≥64 仿真 SIGSEGV，数值未验，判 INCONCLUS",
+   "campaign": "eigh",
+   "kind": "local_sim",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 52
+    }
+   ],
+   "score": 0.0845,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [],
+ "kb": {
+  "cards": 309,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 9,
+  "refuted": 3,
+  "untested": 1,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

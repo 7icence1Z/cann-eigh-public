@@ -1,0 +1,21 @@
+===== 2026-10-18T13:36:43+08:00 dispatch C-03 =====
+C-03 已完成，结论为 **PASS**。
+
+## 结论
+验证点“每 batch 重建 TPipe/TBuf（作用域限定）”已实现，判据 1/1b/2/3/4 全部满足，`result.json` 已保存到文件，且是合法 JSON，其 artifacts 中的 9 个文件都存在。
+
+## 关键证据
+| 判据 | 结果 |
+|---|---|
+| 1 改动 | 将 `TPipe pipe`、7 个 `TBuf`、7 次 `InitBuffer`、7 个 `LocalTensor` 从 `Process()` 函数体移入 `for(b...)` 内的 `{}` 作用域，使其每轮构造和析构；unified diff 为 **79 行（+33/-30）**，仅涉及 `op_kernel/linalg_lstsq.cpp:53-101`，`SolveOne()` 数值路径 0 改动 |
+| 1b 硬性 | `grep -c PRINTF` = **7**（≥7）；`tsum_add`、alpha、beta、回代和 residuals 公式均未改动 |
+| 2 合规 | `compliance_check.py` rc=**0**，输出“提交红线（规则1+规则2）0 违规，可提交” |
+| 3 两档 | `[c03/b4] ... sol 2.119e-06 / res 2.408e-07 => PASS`、`[c03/b3] ... sol 2.086e-05 / res 1.718e-07 => PASS` |
+| 4 CHANGELOG | `/tmp/vm3-C-03-lane/variant/CHANGELOG.md` 写明方案依据（未触发 UB 超限或编译错误，因此未采用 `pipe.Reset()` 兜底）、两档结果、真机预期信号和 falsifies |
+
+## 值得注意的两点（已写入 notes/CHANGELOG）
+- 本地两档中 `batch == cores`，每核只运行 **1 轮**，跨 batch 路径未被触发。额外补跑 `--batch=4 --cores=2`（每核 2 轮，`P1/P9` 成对两次）后 PASS，数值不变。
+- 对照实验中，**基线**（每核构造一次、跨 batch 复用）在同一 `cores=2` 配置下同样 PASS，且数值逐位一致。因此本地 CPU 仿真对 TPipe 生命周期不敏感：本地 PASS 只能排除“作用域化改动破坏语义/编译”，对真机 `507035` 假设的证实或证伪，需依靠真机 `batch > usedCores` 的信号（已在 falsifies 中声明）。
+
+产物：`instances/C-03/result.json`、`instances/C-03/evidence/`（7 份日志+diff+CHANGELOG）、`instances/C-03/notes.md`；未调用任何平台提交。
+===== 2026-10-18T13:38:10+08:00 exit rc=0 =====

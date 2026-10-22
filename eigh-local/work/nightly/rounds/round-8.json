@@ -1,0 +1,76 @@
+{
+ "round": 8,
+ "ts": "2026-10-15T12:39:26",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "修改 op_kernel/linalg_eigh.cpp 中 KernelLinalgEigh<DT_A>::Process() 的规模保护：删除硬编码 `if (n > 128) return;`，替换为 `if (n > nMaxGm) return;`，其中 nMaxGm=256（或由 host tiling 按 GM 预算传入）。同时修正 UB 容量检查：仅当 n<=50 时执行原 UB 公式，n>50 时跳过 2n² UB 检查，直接进入 GM 后端。同步修改 op_host/linalg_eigh_tiling.cpp 的 GetWorkspaceSize/Tiling：每核切片字节数 = 48*n*n + 96*n + 832（TwoFloat 槽数 6n²+12n+104 × 8B），总 workspace = batch * 每核切片 + 256B 对齐；设置 nMaxGm 使总 workspace 不超过平台 GM 上限。",
+  "file": "op_kernel/linalg_eigh.cpp: KernelLinalgEigh<DT_A>::Process()；op_host/linalg_eigh_tiling.cpp: GetWorkspaceSize/Tiling",
+  "target_tc": "tc2/tc8 (n=256 batch4), tc5/tc11 (n=200 batch2)",
+  "expected": "n=256/200 不再被 return 跳过，进入 GM 路径；tc2/8/tc5/11 从 0 分恢复到可运行并预期 pr=1.0；n<=128 路径不变，tc1/7 (n=64) 保持 pr=1.0。",
+  "acceptance": "本地运行 `python3 tools/local_eigh_regress.py --cases 200x2,256x4,64x1,128x16`（或等价 CPU 仿真脚本）。判据：1) 日志中 n=200/256 无 'return' 且无 UB/GM 越界；2) 与 numpy 参考的 precision_ratio 均为 1.0；3) n=64/128 输出与修改前逐位一致（bitwise diff=0）。注意：本地通过不等于平台通过，平台需真机验证。",
+  "risk": "GM workspace 容量公式与 host tiling 不同步会导致越界/OOM；n=64/128 可能因 UB 检查条件变化而改变；nMaxGm=256 若平台 GM 上限更小会失败；CPU 仿真 AIC 排除逻辑可能需同步调整。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash",
+  "_ms": 82594,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "缺陷：\n1. workspace 公式未乘 48 AIV 核/分片。n=256 每切片≈3.17MB，batch4 若每核独立为 48×4×3.17≈608MB，与约束中 n=512 的 48×12.6MB OOM 同类，tc2/8 很可能仍 OOM/越界。\n2. `n>50` 直接跳过 UB 检查并转 GM，但未证明 GM 后端不需 UB 中转；n=64/128 原路径可能变化，与“bitwise diff=0”验收冲突。\n3. `nMaxGm=256` 只按 n 限制，未按 `batch*n²` 动态预算，大 batch 仍会超 GM。\n4. 本地 CPU 仿真无法验证 GM/UB 容量与 48 核约束，验收不足。\n\n方向可，但容量公式和路径风险未闭环，直接提交会浪费次数。应先修正 tiling/容量公式并补充核数、batch 维度验证。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷**\n- **workspace 公式语义有歧义**：写的是 `batch * 每核切片`，但每核切片应按核数（48）而非 batch 分配。按 n=256、batch=4 计算，48 核时约 606MB，n=512 同样会 OOM。方案只写\"nMaxGm=256 或由 host 传入\"，没有给出 GM 预算的具体计算。\n- **GM 后端对 n>128 的可行性未说明**：2n² 在 n=256 时约 1MB，远超 188KB UB。方案只删除了 return，没有描述 n>128 时的分块、同步或 Jacobi/Householder 流程，直接放开可能导致越界或结果错误。\n- **验收无法发现已知失败模式**：已知平台与本地失配（tc4 1.99%），而验收只用本地 CPU 仿真，本地全绿并不能证明平台通过。\"bitwise diff=0\"对 n=64/128 的保证也不可靠，因为 UB 检查条件改动可能改变这些路径。\n- **与已破解事实的矛盾**：方案把 n≤50 与 n>50 的 UB 检查分开，却未说明 50<n≤128 当前路径会否改变，tc1/7 的\"保持 pr=1.0\"缺乏依据。\n- **提交预算未规划**：50 次/天的额度下，直接以完整改动去跑 tc2/8/5/11，失败成本高，没有分阶段探测。\n\n**是否执行**：思路（放开 n>128）有价值，但当前方案在 GM 容量、n>128 计算路径和验收可信度三处都有未闭合的缺口，直接执行风险大。建议先做最小探针：仅对 n=200 验证 GM 分配与分块正确性，并以平台可对齐的数据验收，再决定是否放开 nMaxGm。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "",
+   "verdict": "UNKNOWN",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 0,
+  "nreject": 2,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "UNKNOWN"
+  ],
+  "reason": "critics 0PASS/2REJECT (advisory-only)"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-8-pre",
+ "exec": {
+  "sid": "session-f6bb9e35-d1df-4e54-9579-864a62070833",
+  "settled": true,
+  "waited_s": 345,
+  "report": "## 报告\n\n**① 改了什么（文件+行号，均已按第 5 步回退）**\n按任务书方向完整实现了三处改动：`submit/code/op_kernel/linalg_eigh_tiling.h:17-20` 把未使用的 `float reserve0` 换成 `uint32_t nMaxGm`；`submit/code/op_kernel/linalg_eigh.cpp:2488-2511` 在 `Process()` 中删掉对 n>151 一律 return 的旧判据，改为「n≤50 走原 UB 公式 / n>50 跳过 2n² 检查改用 Q 单块判据」，上界交给 `nMaxGm`（默认 256）治理；`submit/code/op_host/linalg_eigh.cpp:49-87` 把 workspace 片数从 batch 改为 **numBlocks（核数，采纳批评者意见 1/3）**，并借 `CoreMemType::L2`（HBM 兜底）取一半 GM 预算反解 `nMaxGm`。两处与任务书的偏差：任务书写的是 `op_host/linalg_eigh_tiling.cpp`，**该文件不存在**（真实文件是 `op_host/linalg_eigh.cpp`）；平台 API 的 `CoreMemType` **无 `GM` 项**，只有 L0_A/L0_B/L0_C/L1/L2/UB/HBM/FB/BT/RESERVED。\n\n**② 本地验收结果**\n`bash submit/check_build.sh` → **exit 0**（kernel ✅ / host ✅）；`verify.py gate` → **全绿**（n=16/1、n=15/1、n=50/3 均 pr=1.0）；`cmp` 对比 baseline，**n=64 与 n=128 逐位相同（bitwise diff=0）**，满足判据 3；但目标形状 **n=200/batch=2 → pr_V=0.054225 / 0.057150、pr_w=0.000、λ_relmax=1.0（FAIL）**，**n=256/batch=4 → pr_V≈0.062~0.064、pr_w=0.000（FAIL）**，判据 2 不满足。\n\n**③ 是否成功：否**，已按第 5 步回退，`submit/code` 三文件与 `round-8-pre/` 备份逐字节相同（回退后复验 exit 0、gate 全绿、`git status` 干净），未提交平台。\n\n**④ 失败原因（本轮核心收获：把「守护」与「真因」彻底解耦）**\n任务书假设「n>128 被 return 跳过，删掉保护即可恢复」，实测证伪——比第 7 轮更硬，因为本轮**真的把守护放宽了**，于是看到了放宽后的真实死法：放宽后 **n=200 已通过守护**（Q-only 判据 160832 ≤ 188416），kernel 正常进入执行，随即死在 `[InitBuffer] curPoolAddr is 320000, exceeds the limit 196608`——`tA`/`tQ` 是**无条件** UB 分配（各 n²·4），与走不走 GM 后端无关，故 **n>153 是本 kernel 结构的硬上界**，而 n=256 连「只放 Q」都需 262144B > 188416B，**在 UB 里物理不可能**。任务书第二条前提「n>50 直接进入 GM 后端」在代码里无对应实现：GM 只驻数值段，A/Q 的 UB 分配未变。此外**数值缺陷独立存在**：n=200 绕过 UB 后结果恒为 pr_V≈0.054（第 7 轮最小探针 n=129 得 0.500691），**pr_w=0.000、λ_relmax=1.0 说明特征值本身就是错的**（非反号/混合伪影），与第 7 轮「合并-deflation（dlaed1/2/3）随 n 跳变」的归因吻合，也说明「改 workspace 公式」对本轮目标是无用方向。建议下一轮优先修 n>128 数值缺陷（n=129 对拍 golden，蓝本 `dstedc_lapack.py::dlaed2/dlaed3`），修好后再独立开「让 A/Q 脱离 UB」这一战役，否则即便搬出 UB，n=200 仍只有 pr_V≈0.054。\n\n证据：`work/nightly/state/simbuild2/`（改动版 n=64/128/200/256）、`work/nightly/state/r8base/`（baseline n=64/128）、完整说明见 `round-8-completion-notes.md`（写在 `work/nightly/rounds/` 以遵守红线，未改动 `round-8.md`）。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

@@ -1,0 +1,7 @@
+- 运行 `python3 instances/VP-02/evidence/check_mapping_coverage.py`，核验端点目录到候选映射覆盖 7789=37/37、8080=13/13（50/50）。
+- 原始目录来自 `curl --noproxy '*' http://127.0.0.1:7789/v1/models` 与 `curl --noproxy '*' http://127.0.0.1:8080/v1/models`，对应原始 JSON 见 `evidence/models-*.json`。
+- 并发实验唯一入口：`python3 tools/vp/vp02_group_cap.py --out /tmp/vm3-VP-02/group-cap.json`；工具通过 `gate/lease.py` 为三个组各启动 2 个独立进程。
+- 实测 bridge-7789、gw-8080-free、gemini-7790 的 codes 均为 `[200,200]`，各组 e429=0；没有超时或空正文。
+- `rollback_ok=true`；实验前后 8 个 `group_caps` 键值逐键一致；归档输出见 `evidence/group-cap.json`。
+- 同源分组只属候选，API 不提供可审计的上游账号归属，故不声称账号数或账号映射。
+- 如需复测，按前述命令执行；不得手工改写 `gate/channels.yaml`，脚本会备份并回滚。 

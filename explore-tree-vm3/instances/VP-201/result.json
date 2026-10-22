@@ -1,0 +1,40 @@
+{
+  "vp": "VP-201",
+  "verdict": "FAIL",
+  "evidence": [
+    "J1: diff -ru submit/code work/W17-V73-colpivot/code 只命中 op_kernel/linalg_lstsq.cpp（evidence/19_j1_diff.patch）",
+    "J1: diff -ru work/W16-V70-normV/code work/W17-V73-colpivot/code = 69 行增删，仅含列主元选择/AT 整列交换/perm 反置换/tPerm buffer/κ+nswap 诊断打印（evidence/20_vs_v70_diff.patch）",
+    "J2: bash tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V73-colpivot/code VP-201 --build-only → rc=0（evidence/10_build.log）",
+    "J3: --m=32 --n=16 --k=4 --batch=4 --cores=4 → sol_worst_rel=3.408e-05 bad_sol=0 res_worst_rel=2.402e-07 bad_res=0 => PASS（evidence/11_j3_32x16_b4.log, 14_j3b_32x16_b4_nswap.log）",
+    "J3 对照: V70 同形状 baseline sol_worst_rel=3.408e-05，与变体逐位相同（evidence/03_base_32x16_b4.log）",
+    "J4: --m=128 --n=64 --k=4 --batch=1 --cores=1 → sol_worst_rel=3.199e-04（V70 同形状基线 3.199e-04，零改善）；κ(R) 对角比 100（kRmax_milli=1000, kRmin_micro=10000）；nswap=0（evidence/17_j4b_128x64_nswap.log, 01_base_128x64.log）",
+    "J4: --m=256 --n=128 --k=4 --batch=1 --cores=1 → sol_worst_rel=2.021e-04（V70 同形状基线 2.021e-04，零改善）；κ(R) 对角比 100.01（1000/9999）；nswap=0（evidence/18_j4b_256x128_nswap.log, 02_base_256x128.log）",
+    "J4 硬门槛: 3.199e-04 / 2.021e-04 均 >> 8.238e-06 → 不达标；且 8.238e-06 在本地实为 V70 的 32x16/batch=1 值（04_base_32x16_b1.log），与 J4 所列两档形状口径错位，V73 在 32x16/batch=1 上同为 8.238e-06（05_v73_32x16_b1.log）",
+    "J5(a): c11 无本地观测通道（CPU 仿真只输出 sol_worst_rel/bad_sol/bad_res）；本地可测口径下假设未获支持",
+    "J5(b): pivoting 退化为恒等——所有形状 nswap=0：cond=100 的 32x16/128x64/256x128，cond=1e6 的 128x64 与 32x16 seed=7（evidence/14,15,16,17,18）；解与 V70 逐位相同",
+    "J5 结构性原因: harness MakeMatrix A=(Q1·diag(s))·Q2^T 使列范数单调递减，第 j 列恒为剩余列范数最大者，xGEQP3 式选列恒选 pj=j（κ=1e6 时仍 nswap=0）",
+    "J5(c): c0/c1/c6/c8 本地无观测通道，不能判定"
+  ],
+  "artifacts": [
+    "instances/VP-201/result.json",
+    "instances/VP-201/notes.md",
+    "instances/VP-201/evidence/summary.txt",
+    "instances/VP-201/evidence/19_j1_diff.patch",
+    "instances/VP-201/evidence/20_vs_v70_diff.patch",
+    "instances/VP-201/evidence/10_build.log",
+    "instances/VP-201/evidence/11_j3_32x16_b4.log",
+    "instances/VP-201/evidence/14_j3b_32x16_b4_nswap.log",
+    "instances/VP-201/evidence/17_j4b_128x64_nswap.log",
+    "instances/VP-201/evidence/18_j4b_256x128_nswap.log",
+    "instances/VP-201/evidence/15_cond1e6_128x64_v73.log",
+    "instances/VP-201/evidence/16_seed7_32x16_c1e6.log",
+    "instances/VP-201/evidence/01_base_128x64.log",
+    "instances/VP-201/evidence/02_base_256x128.log",
+    "instances/VP-201/evidence/03_base_32x16_b4.log",
+    "instances/VP-201/evidence/04_base_32x16_b1.log",
+    "instances/VP-201/evidence/05_v73_32x16_b1.log",
+    "work/W17-V73-colpivot/code/op_kernel/linalg_lstsq.cpp"
+  ],
+  "cost_tokens_est": 48000,
+  "notes": "判定 FAIL：J1/J2/J3 满足，J4 硬门槛不达标（128x64=3.199e-04、256x128=2.021e-04，均 >> 8.238e-06），且与同形状 V70 基线逐位相同（零改善）。8.238e-06 经核对是 V70 在 32x16/batch=1 的实测值（V73 同形状同为 8.238e-06），与 J4 两档形状口径错位，但即使按同形状对照，V73 也零改善。根因是 pivoting 在当前 harness 用例上完全退化为恒等（nswap=0；κ(R) 对角比≈100，即使 cond=1e6 也不触发），因为 MakeMatrix 构造使列范数天然单调递减。c11/c2/c0 等真机靶点本地无通道，c11 是否被 pivoting 打到 1.0 需真机验证。"
+}

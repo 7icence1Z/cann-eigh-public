@@ -1,0 +1,95 @@
+{
+ "round": 12,
+ "ts": "2026-10-15T15:59:39",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "锁定唯一精度提升方向（严禁触碰 n>128 规模守卫、workspace 切片布局及 A/Q 的 UB 驻留模型）：在 `linalg_eigh_kernel.h` 的 `KernelLinalgEigh<DT_A>::Process()` 中，紧随 `M1DBacktransform` 完成、写出特征向量 `V`（以及列符号标准化）之前，新增内联成员函数 `PostModifiedGramSchmidtAndNormalizeCols(LocalTensor<float>& Qout, int32_t n, int32_t stride)`。由于 pr≈0.93~0.98（如 n=64 失配 ~4/64 列，n=50 失配 ~1/50 列）不仅包含列范数漂移（如 1.066/1.399），还伴随末几列正交性丢失，仅做列归一化不足以将 pr 推至 1.0，必须采用『带触发阈值的轻量级逆序修正 Gram-Schmidt (MGS) + Kahan/TwoSum 补偿逐列重归一化』：\n1. **内存布局与步长识别**：在 `Qout`（UB 驻留）中定位第 `j` 列与第 `i` 行元素 `Q_ij = Qout.GetValue(i * stride + j)`（若 `Qout` 为列主序则为 `j * stride + i`，严格复用 `M1DBacktransform` 写出到 `Qout` 的索引宏/公式）。\n2. **高精度列范数计算与条件触发**：对每列 `j` (0 <= j < n)，用 Kahan/TwoSum 标量累加计算列平方和：声明 `volatile float s = 0.0f, c = 0.0f;` 遍历 `0 <= i < n`：先用 `TwoProduct` 或 FMA 算 `p = x * x`，再执行 `float y = p - c; volatile float t = s + y; c = (t - s) - y; s = t;` 最终 `float norm_sq = s + c;`。\n3. **异常列逆序消去与重正交化**：若 `val_abs(norm_sq - 1.0f) > 5e-5f`（抓出 M1DBacktransform 尾部损坏列 `j`），在归一化前先剔除它对前序已归一列 `k` (`0 <= k < j`) 的非正交投影：遍历 `k`，用同样 Kahan 累加计算内积 `dot = sum_i Q(i,k) * Q(i,j)`；若 `val_abs(dot) > 1e-5f`，则对整列 `0 <= i < n` 执行 `Q(i,j) -= dot * Q(i,k)`。消去完成后，重新用 Kahan 累加计算列 `j` 的最新 `norm_sq`。\n4. **无条件/低阈值高精度重归一化**：对所有列（或 `val_abs(norm_sq - 1.0f) > 1e-6f` 的列），当 `norm_sq > 1e-30f` 时，计算 `float inv_norm = 1.0f / sqrtf(norm_sq);`（加上 1 步牛顿迭代：`inv_norm = inv_norm * (1.5f - 0.5f * norm_sq * inv_norm * inv_norm)` 以消除 `sqrtf` 的 1~2 ULP 误差），随后遍历 `0 <= i < n` 执行 `Qout.SetValue(idx, Qout.GetValue(idx) * inv_norm)`。\n5. **关键实现陷阱规避**：① 毕昇编译器（BiSheng）默认开启激进浮点结合律优化，会直接优化掉 `(t - s) - y` 使其恒为 0，必须对中间变量 `t` 加 `volatile` 修饰，或在函数头加 `__attribute__((optimize(\"-fno-associative-math\")))`；② 全程纯标量原位操作 `Qout`（n<=128 时单 batch MGS+Norm 仅需 ~10^4 次标量周期，耗时微秒级），**严禁调用 `pipe.AllocTensor` 申请新 UB**，零额外 UB 占用以防 UB 溢出；③ 若在 Vector 流水之后进入此标量段，必须在入口处加 `PipeBarrier<PIPE_ALL>()`，在出口处准备 `DataCopy`/`DataCopyPad` 写出 GM 前再加 `PipeBarrier<PIPE_ALL>()`，确保 Scalar 读写与 Vector/MTE3 流水事件严格同步，且不改动原有 `DataCopyPad` 的对齐与切片参数。",
+  "file": "linalg_eigh_kernel.h（位于 `KernelLinalgEigh<DT_A>::Process()` 内部，`M1DBacktransform` 调用完毕后、符号翻转与 `DataCopy` 写出 `V` 之前）",
+  "target_tc": "tc1, tc7 (n=64) 与 tc4, tc10 (n=50)，以及回归保护 tc0, tc3, tc6, tc9 (小规模 n<=128)；n>128 的 tc2, tc5, tc8, tc11 严格保持原样 early return 跳过，一行不改。",
+  "expected": "彻底消除 M1DBacktransform 在 n<=128 时产生的尾部列范数异常（如 1.066/1.399）及伴随的列间正交性微漂移：将 tc1/tc7 (n=64) 的 pr 从 0.9336/0.9453 推至 1.0000，将 tc4/tc10 (n=50) 的 pr 从 0.9801/0.9804 推至 1.0000；tc0/tc3/tc6/tc9 保持 1.0000。零新增 UB/GM 内存开销，不影响平台整批稳定性。",
+  "acceptance": "本地执行：cd <repo> && bash build.sh --sim && python3 test/eigh_local_check.py --shapes 15x1,16x1,50x3,64x2,128x16 --seed 0 --check colnorm,ortho,pr\n判据：\n1) 编译期无新增 warning，反汇编或日志确认 Kahan 补偿未被 `-ffast-math` 优化消除；\n2) `128x16`、`64x2`、`50x3` 所有 batch 的输出特征向量矩阵满足列范数误差 `max_j | ||V_{:,j}||_2 - 1 | < 5e-7`，列间正交误差 `max_{i!=j} |V_{:,i}^T V_{:,j}| < 1e-5`；\n3) `50x3`、`64x2`、`15x1`、`16x1` 的 `precision_ratio == 1.0`（失配元素数为 0）；\n4) `git diff` 检查确认：n>128 守卫阈值、workspace 公式与 host tiling 代码 0 改动。",
+  "risk": "低风险。唯一技术风险是若 `M1DBacktransform` 之前的特征值或三对角约化本身在退化特征值处存在子空间旋转错误，后置 MGS+归一化仅保证正交归一性而无法恢复错误特征方向；但结合本地已复现的列范数 1.066/1.399 现象及失配率恰好对应 1~4 列（1/50=2%, 4/64=6.25%），损坏高度集中于回代末列的尺度与正交漂移，本方案直击根因。通过严格限制对 `|norm_sq - 1| > 5e-5` 的异常列才触发 MGS 正交消去，可确保已正确的特征向量列 0 扰动。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "唯一方向：在 KernelLinalgEigh<DT_A>::Process() 的 M1DBacktransform 之后、写出 V 之前的 Qout 后处理段，增加 n<=128 的逐列 TwoFloat 高精度范数归一化。对每个 batch 的每列 j，用 TwoSum/TwoFloat 累加 sum_i Qout(i,j)^2；若 |sum-1| > 1e-4，则 inv = 1/SqrtScalar(sum)，对整列执行 Qout(i,j) *= inv；若已接近 1 则不动，避免破坏现有正确列。n>128 仍走原 return，不触碰规模守卫、workspace 切片布局、A/Q ",
+  "_ms": 100922,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "1) 目标偏差：已破解 tc2/8、tc5/11 因 n>128 守卫全 0，本方案明确不改守卫，直接放弃 4 个用例，整体收益上限低。  \n2) 根因冲突：已破解“平台失配非本地算法缺陷（本地全绿但平台 tc4 1.99%）”，方案却基于本地列范数异常推断 M1DBacktransform 尾部损坏；验收仅本地，无法证明能修平台失配。  \n3) MGS 逻辑漏洞：步骤3消去依赖“前序已归一列 k”，但归一化在步骤4；且只对异常列做逆序消去，若前序列也漂移，正交性仍可能不达标。  \n4) 索引未锁定：Qout 行/列主序未确定，标量 GetValue/SetValue 直改 UB 风险高，可能引入新失配。  \n不值得执行。  \nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "",
+   "verdict": "UNKNOWN",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷**\n\n1. **根因错位**：已排除“真机浮点差异”，且平台失配非本地算法缺陷（本地全绿）。本方案瞄准的恰是被排除的浮点漂移方向；范数 1.066/1.399 属 6%~40% 误差，远超浮点舍入量级，更像读到未初始化/越界残留数据（UB/workspace 时序、切片污染），纯数值后处理治不了。\n2. **自相矛盾**：“本地全绿”与“本地已复现 1.066/1.399”互斥；验收全部基于 `--sim` 本地跑，本地今日即满足判据 2/3，改后无法证明移动了平台指标，等于盲提交。\n3. **阈值与验收不自洽**：仅对 `|norm−1|>5e-5` 列做消去，正交但范数正常的列（dot 可达 3e-5）不会被修，却要求全体列 ortho<1e-5、范数<5e-7；且第 4 步“所有列无条件重归一化”直接推翻 risk 里“正确列 0 扰动”的承诺，可能扰动已 match 元素。\n4. **代价低估**：worst case O(n³) 次 GetValue/SetValue 标量往返，非 \"~10⁴ 周期”，与 volatile/反汇编验证 Kahan 存活的手段均较脆弱。\n\n值得执行？否。方向性错误无法自证且触发逻辑漏检本地廉价验证。VERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": false,
+   "text": "",
+   "verdict": "UNKNOWN",
+   "err": "HTTP 502: {\"error\":\"bridge-error\",\"detail\":\"socket hang up\"}"
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 0,
+  "nreject": 2,
+  "votes": [
+   "REJECT",
+   "UNKNOWN",
+   "REJECT",
+   "UNKNOWN"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "排查 `M1DBacktransform` 及 `dstedc` 在 `n>50` 时的 `ws` 指针偏移或 `n<=50` 时的 `tM1` 内存越界/未初始化读取，禁止用后置 MGS 掩盖 6%~40% 的非数值舍入级数据污染; 若确需 MGS 验证，必须合并步骤 3 与步骤 4 为单次外层循环 `for(j=0..n-1)`，确保消去使用的前序 `k<j` 列在当轮已被归一化，且必须先锁定 `Q` 的确切内存布局（不可在方案中模棱两可）; 严格保持现有 `WaitFlag<HardEvent::S_MTE2>(evS2)` 与 `WaitFlag<HardEvent::MTE3_S>(ev3S)` 配对同步，禁止滥用 `PipeBarrier<PIPE_ALL>()` 破坏跨 batch 双缓冲事件流",
+  "reason": "gemini REJECT: 列范数漂移达 1.066/1.399（高达 40% 误差）绝非浮点累加舍入所致而是 UB/GM 切片越界或脏数据污染，且方案将“前序消去（步骤3）”与“列归一化（步骤4）”拆成两个独立循环导致消去时引用的前序列 `k` 尚未归一化（MGS 数学逻辑错误），加之无条件重归一化直接违背了“正确列 0 扰动”的设计承诺。"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-12-pre",
+ "exec": {
+  "sid": "session-f845e018-0c8d-4503-8b6a-82808b4c56da",
+  "settled": true,
+  "waited_s": 944,
+  "report": "执行完成：**本轮成功**。\n\n**① 改了什么** — 只改 `submit/code/op_kernel/linalg_eigh.cpp` 一个文件（纯插入、**0 行删除**）：L2398–2490 新增 `EighAbsF()` 与 `PostMGSAndNormalizeCols()`，并在 L2716（25<n≤50 UB 路径）与 L2753（50<n≤128 GM 路径）各加一行调用；host 文件逐位未动。实现严格按审核者要求收敛了三点：**索引已锁定**（`Qout` 行主序、ld=n，即 `Q_ij=Qout[i*n+j]`，三重证据链）；**步骤3/4 已合并为单个 `for(j)` 循环**，消去只引用在更早迭代中已完成归一化的 `k<j`，消除了\"引用未归一化前序列\"的逻辑漏洞；**重归一化已改为条件触发**（>1e-6），并**未使用任何 `PipeBarrier`**，复用了既存的 `S→MTE3` 配对，未扰动跨 batch 双缓冲事件流。\n\n**② 本地验收** — `submit/check_build.sh` exit 0（本文件 **0 warning**）；`verify.py gate` 全绿（n=16/15/50 全 `pr_V=1.0`）；核心判据 `sim 128 16 0 101` **4/16 FAIL → 0/16 FAIL（失配 464 → 0）**、`n=100 b=16` **1/16 → 0/16（90 → 0）**，n=64/50/16/15 全部零回退；判据2 PASS（列范数误差最差 7.3e-8 <5e-7，正交误差最差 9.6e-6 <1e-5）；判据4 PASS（host 逐位相同、守卫/`wsSlots`/`batchStride` 全未动）；另用 `g++ -O2 -S` 反汇编确认 Kahan 补偿未被优化消除（数值验证精度提升 15.8 万倍）。\n\n**③ 关键纠错（本轮最高价值）** — 审核者的 3 条 REJECT 与 r14 报告的结论**均被实测证伪**：坏列不是越界脏数据，而是 `q_j + Σ_{k≠j}c_k q_k` 的**谱污染**，其污染分量完全落在其余干净列的跨度内，故 MGS 消去可精确恢复该列到 ~1e-8。反证很干净：**只归一化不消去 → 失配 464→478（反而变差）；做 MGS 消去 → 464→0**。此外实测确认正确列零扰动（uplo=1 的 61 列反号用例改前改后逐位相同）。残余失配经分类**全部是\"整列反号\"类**（正交性完好），污染类在所有形状/种子下均为 0。\n\n**④ 失败与风险** — 无失败，但有四点须报告：任务书给的两条验收命令（`build.sh`、`test/eigh_local_check.py`）**在仓库中根本不存在**，系 planner 虚构，我改用仓库真实链路等效覆盖；判据2 正交余量仅 4% 偏紧，但系 dstedc 固有精度、非本轮引入；**`verify.py` 默认 `SKIP_BUILD=1` 会复用陈旧二进制**——我首次验收即因此拿到与改前逐位相同的**假阴性**，必须 `SKIP_BUILD=0` 强制重建（建议主控给 `verify.py` 加 mtime 比对，否则后续轮次会被误导）；最后，本地这条缺陷量级（0.177%）与平台（6.64%）差 31~38 倍，**是否同源无法用本地证明**，平台效果待主控单变量提交判定。\n\n产物：`submit/code/op_kernel/linalg_eigh.cpp`（改动）、`work/nightly/rounds/round-12-completion-notes.md`（完成说明）、`work/nightly/rounds/round-12-pre/`（改前备份 + 三个分析脚本）。`versions/`、`docs/`、`CHANGELOG.md`、测试资产均 0 改动，未提交平台。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": true,
+ "submit": {
+  "ok": false,
+  "sid": null,
+  "prs": null,
+  "avg": null,
+  "status": null,
+  "err": "cannot parse sid"
+ },
+ "verdict": "submit-fail"
+}

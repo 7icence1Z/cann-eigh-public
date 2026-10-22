@@ -1,0 +1,29 @@
+{
+  "vp": "W10-C4",
+  "variant": "W10-C4-volatile-b",
+  "verdict": "PASS",
+  "evidence": [
+    "入口路径修正：任务书写的 $V=/home/wzh/go/cannjudge/lstsq/work/C4-volatile-b 不存在（ls rc=2），实际变体目录为 /home/wzh/go/cannjudge/lstsq/work/W10-C4-volatile-b（ls 显示 code/{CMakeLists.txt,op_host,op_kernel}），按实际目录执行全部判据",
+    "判据1 diff：`cd /home/wzh/go/cannjudge/lstsq && diff -u submit/code/op_kernel/linalg_lstsq.cpp work/W10-C4-volatile-b/code/op_kernel/linalg_lstsq.cpp` => exit 0，唯一 hunk `@@ -116,9 +116,11 @@`：删 3 行 b 直接参与的 base 计算（aInBase/bInBase/solBase），加 5 行 `volatile uint32_t bv = b; (void)bv;` + 3 行改用 bv 的 base 计算，改动 17 行 diff，无其它文件/hunk，见 evidence/diff_u.txt",
+    "判据1 语义：改动仅把 batch 索引 b 经由 volatile 中转（L119 `volatile uint32_t bv = b;`，L121-123 用它算 aInBase/bInBase/solBase），偏移公式、算法与其它代码零改动",
+    "判据2 合规：`cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py work/W10-C4-volatile-b/code` => rc=0，输出『✓ 提交红线（规则1+规则2）0 违规，可提交。』规则1/2/3 均 0 违规，见 evidence/compliance.log",
+    "判据3 编译+运行：`bash /tmp/vm3-lane/build_and_check.sh /home/wzh/go/cannjudge/lstsq/work/W10-C4-volatile-b w10c4` => 两档 rc=0；`grep -c '^\\[3/3\\] 运行' w10c4-b4.log w10c4-b3.log` => 1/1；`grep -c 'error:'` => 0/0；`grep -c 'undefined reference'` => 0/0，见 evidence/build_driver.log、w10c4-b4.log、w10c4-b3.log",
+    "判据3 本地对拍（仅记录）：b4 `[result] attempt=1 wall_ms=224.2 sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0 res_worst_rel=2.408e-07 margin=0.001 bad_res=0 => PASS`；b3 `wall_ms=430.2 sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0 res_worst_rel=1.718e-07 margin=0.001 bad_res=0 => PASS`",
+    "判据3 覆盖：b4 日志 P0 batch=4 blk=0 blkNum=4，P1/P9 各 4 次（b=1,2,3,0）；b3 日志 P0 batch=3 blk=2 blkNum=3，P1/P9 各 3 次（b=1,2,0），无重复/遗漏",
+    "判据4 禁项：`grep -c SyncAll work/W10-C4-volatile-b/code/op_kernel/linalg_lstsq.cpp` => 0（未引入 SyncAll/第二 TPipe/条件 InitBuffer；InitBuffer 计数 8 与基线一致）",
+    "判据5 落盘：instances/W10-C4/result.json（本文件，含 variant 字段）、notes.md、evidence/{diff_u.txt,compliance.log,build_driver.log,w10c4-b4.log,w10c4-b3.log}",
+    "边界：未调用任何平台提交脚本/接口；只写 instances/W10-C4/ 与共享 /tmp/vm3-lane/ 日志；每步检查 /home/wzh/go/verimode3/STOP => 不存在（NO_STOP）",
+    "假设相关性（限制说明）：本地 CPU 仿真对 b4/b3 的数值与其它 W10 变体及 W8A10 基线完全一致（sol_worst_rel 2.119e-06 / 2.086e-05），说明本地仿真无法区分『b 被编译器优化』与否；本实例 PASS 只证明 volatile 变体合规可编译且本地对拍通过，『编译器对 b 的优化是根因』须由真机结果判定"
+  ],
+  "artifacts": [
+    "instances/W10-C4/result.json",
+    "instances/W10-C4/notes.md",
+    "instances/W10-C4/evidence/diff_u.txt",
+    "instances/W10-C4/evidence/compliance.log",
+    "instances/W10-C4/evidence/build_driver.log",
+    "instances/W10-C4/evidence/w10c4-b4.log",
+    "instances/W10-C4/evidence/w10c4-b3.log"
+  ],
+  "cost_tokens_est": 9000,
+  "notes": "全部 5 条判据满足 => PASS。变体改动极小（b 经 volatile bv 中转，+5/-3 行）。注意：任务书入口路径 C4-volatile-b 与实际 W10-C4-volatile-b 不一致，已按实际目录执行；本地两档数值与基线完全相同，假设本身（编译器对 b 的优化是根因）本地不可证伪，需真机数据。"
+}

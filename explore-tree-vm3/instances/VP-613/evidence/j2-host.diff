@@ -1,0 +1,26 @@
+--- W24-V608-nlargen/op_host/linalg_eigh.cpp	2026-10-20 15:03:57.427104422 +0800
++++ m4-compute-apply-20261016/cannlab-kit/variants/W25-V613-n256tile/op_host/linalg_eigh.cpp	2026-10-20 15:41:49.435181710 +0800
+@@ -57,11 +57,19 @@
+         //   n≤50 仍走 UB，无需 workspace。
+         {
+             const size_t nn = static_cast<size_t>(tiling->n) * tiling->n;
+-            const size_t perCore = 2 * (8 * nn + 16 * static_cast<size_t>(tiling->n) + 256)
++            const size_t n64 = static_cast<size_t>(tiling->n);
++            // [VP-613] n>200 的每片按实际 GM 布局需求 13n²+24n+208 槽（其余档位公式不变）。
++            const size_t perCore = 2 * ((tiling->n > 200) ? (13 * nn + 24 * n64 + 208)
++                                                          : (8 * nn + 16 * n64 + 256))
+                                    * sizeof(float);
+-            const bool needGmWs = (tiling->n > 50 && tiling->n <= 200);
+-            currentWorkspace[0] = needGmWs
+-                                  ? (static_cast<size_t>(num_cores_aiv) * perCore) : 0;
++            const bool needGmWs = (tiling->n > 50 && tiling->n <= 256);
++            // [VP-613] n>200 时按 min(核数, batch) 分片：blkIdx ≥ batch 的核不进主循环、不访问 ws。
++            size_t slices = static_cast<size_t>(num_cores_aiv);
++            if (tiling->n > 200) {
++                const size_t nb = (tiling->batch > 0) ? static_cast<size_t>(tiling->batch) : 1u;
++                if (nb < slices) slices = nb;
++            }
++            currentWorkspace[0] = needGmWs ? (slices * perCore) : 0;
+         }
+         return ge::GRAPH_SUCCESS;
+     }

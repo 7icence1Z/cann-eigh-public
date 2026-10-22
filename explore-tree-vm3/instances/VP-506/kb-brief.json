@@ -1,0 +1,164 @@
+{
+ "query": "VP-506 VP-506 g06-safetybelt-port · 共享账号 safetybelt Pass 经验移植到 lstsq（零额度） safetybelt 的 9 条 Pass 手段（编译期 shape 特化/扁平函数/静态 Tensor/单次 InitBuffer/显式同步边/tile 策略）中，至少 4 条可无风险移植到 lstsq，预计时间 −30~50%。 J1 逐条对照 lstsq kernel（351 行）给出「可移植 / 不可移植 / 需实验」判定与理由。\nJ2 对「可移植」项给出具体改法（函数/行号/预期收益/风险）。\nJ3 给出优先级表（先做哪个、为什么），并标注哪些会改变数值（必须避免）。\nJ4 不修改任何代码，只产出方案。\nJ1-J4 → PASS。node_id=g06-safetybelt-port。\n 只写 notes/W23-VP506-safetybelt-port.md。\n参考：总库 02-资料 与 /home/wzh/go/verimode3/reports/W21-RESULTS-20261019.md 第六节。\n",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "shared:flat-function-no-class",
+   "claim": "采用扁平函数（去除 class 与成员访问）在 v115 中将周期从 3454 降至 2190（-36.6%），迁移至 lstsq 与 eigh 预计均可减少 30~40% 周期。（2026-10-20 修正：lstsq 上实测 not-portable——VP-513 真机 pr 逐位相同、时间 +1%，见 lstsq:flat-func-single-initbuf-refuted）",
+   "campaign": "shared",
+   "kind": "method",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-外部账号-复用经验-20261019.md",
+     "line": 45
+    },
+    {
+     "file": "Desktop/CANNJudge-外部账号-复用经验-20261019.md",
+     "line": 58
+    }
+   ],
+   "score": 0.1413,
+   "transfer": {
+    "to": "eigh",
+    "scope": "performance",
+    "verdict": "portable"
+   }
+  },
+  {
+   "node_id": "misc:cross-campaign-tree-schema",
+   "claim": "探索树采用三层+五类边数据模型，含 campaign、valid_until/superseded_by 及跨题可移植性 transfer 字段。",
+   "campaign": "misc",
+   "kind": "method",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANN探索树-跨题打通-蓝图-20261020.md",
+     "line": 57
+    }
+   ],
+   "score": 0.1207,
+   "transfer": {
+    "to": "eigh",
+    "scope": "platform",
+    "verdict": "unknown"
+   }
+  },
+  {
+   "node_id": "lstsq:no-viable-pass-route",
+   "claim": "lstsq 当前无可行 Pass 路线：精度（全链/单点 two-float、朴素 sgels、f32 SVD 全族）、结构（扁平函数+单次 InitBuffer）、同步（NO_RACE）、门禁规避（0/±1/10/100/2×/4× 与残差干预）五类全部真机排除；仅剩外部信息（平台原始 A/B、rank1 实现）或转 eigh（4/12 Pass、73.32%）。",
+   "campaign": "lstsq",
+   "kind": "conclusion",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md",
+     "line": 108
+    },
+    {
+     "file": "Desktop/CANNJudge-证据索引-20261020.md",
+     "line": 1
+    }
+   ],
+   "score": 0.0987,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "lstsq:flat-func-single-initbuf-refuted",
+   "claim": "已排除：同步竞争/UB 越界风险（VP-512 确认 25 组 SetFlag/WaitFlag 全配对、UB 8704/196608 B NO_RACE）以及扁平函数+单次 InitBuffer 在 lstsq 上的性能收益（VP-513 真机 pr 逐位相同、时间 +1%，本地 -30% 为 cpu_sim 假象）。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md",
+     "line": 94
+    }
+   ],
+   "score": 0.1587,
+   "transfer": {
+    "to": "lstsq",
+    "scope": "performance",
+    "verdict": "not-portable"
+   }
+  },
+  {
+   "node_id": "eigh:gm-backend-precision-loss-hyp",
+   "claim": "已排除：§3.1「GM 后端导致精度损失」的假设（已在纯本地对照实验中证伪）。",
+   "campaign": "eigh",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/docs/工程设计草案-v0.1-20261016.md",
+     "line": 225
+    }
+   ],
+   "score": 0.0407,
+   "transfer": null
+  },
+  {
+   "node_id": "platform:simple-score-model",
+   "claim": "已排除：平台评分函数的简单拟合模型（MAE达13–16分）；已知约束为score_mode=1、use_baseline=false、difficulty=4。",
+   "campaign": "platform",
+   "kind": "platform_rule",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/03-性能设计/判题器挖掘-20261019.md",
+     "line": 66
+    }
+   ],
+   "score": 0.0392,
+   "transfer": null
+  }
+ ],
+ "untested": [],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "misc:cross-campaign-tree-schema",
+   "to": "misc:workflow-checklist-and-discipline",
+   "kind": "supports",
+   "reason": "探索树三层+五类边模型直接支撑工作流中的探索树信息通道"
+  },
+  {
+   "from": "shared:flat-function-no-class",
+   "to": "lstsq:flat-func-single-initbuf-refuted",
+   "kind": "cross_problem",
+   "reason": "VP-513真机实测扁平函数在lstsq上时间+1%零收益，否证了shared预计在lstsq减30~40%周期的推论"
+  },
+  {
+   "from": "shared:flat-function-no-class",
+   "to": "eigh:a2-gm-workspace-n128-score-boost",
+   "kind": "cross_problem",
+   "reason": "去除KernelLinalgEigh class包装与成员访问改为扁平函数，可消除内联边界开销，预计减少30~40%周期。"
+  },
+  {
+   "from": "lstsq:no-viable-pass-route",
+   "to": "lstsq:gate-window-probe-6shot",
+   "kind": "supports",
+   "reason": "六发测绘证明门禁无法用常数或残差规避，是「无可行 Pass 路线」判定的最后一环"
+  }
+ ],
+ "kb": {
+  "cards": 184,
+  "edges": 92,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 11,
+  "refuted": 3,
+  "untested": 0,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

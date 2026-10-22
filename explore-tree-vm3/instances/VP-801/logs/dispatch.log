@@ -1,0 +1,255 @@
+===== 2026-10-22T09:02:16+08:00 dispatch VP-801 =====
+[deepseek · planning]
+[2m  ▎ thinking[0m
+我先做针对性探查，确认关键路径与工具是否存在，再给出执行计划。
+  · 8412 tok · in 7671 (4608 cached / 3063 new) · out 741 (533 reasoning) · ¥0.0138
+  -> ls {"path": "/home/wzh/go/verimode3/tools"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-801"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code"}
+[2m  ▎ thinking[0m
+  · 10835 tok · in 10500 (7552 cached / 2948 new) · out 335 (114 reasoning) · ¥0.0110
+  -> read_file {"path": "/home/wzh/go/verimode3/tools/build_variant.sh"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-801/task-brief.md"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-801/goal-card.md"}
+  -> glob {"pattern": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/**/linalg_lstsq.cpp"}
+[2m  ▎ thinking[0m
+  · 15703 tok · in 15287 (10752 cached / 4535 new) · out 416 (159 reasoning) · ¥0.0164
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp", "offset": 370, "lim...
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-801/evidence"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-801/logs"}
+[2m  ▎ thinking[0m
+  · 20256 tok · in 19217 (15616 cached / 3601 new) · out 1039 (882 reasoning) · ¥0.0174
+  -> grep {"pattern": "bad_sol|bad_res|pr=|margin|golden|ulp|case|--m|--n|--k|--batch|batch", "path": "/home/wzh/go/cannjudge/lsts...
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/local/cpu_sim"}
+[2m  ▎ thinking[0m
+  · 23242 tok · in 22677 (20224 cached / 2453 new) · out 565 (467 reasoning) · ¥0.0113
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/local/cpu_sim/cpu_sim_main.cpp", "offset": 200, "limit": 175}
+[2m  ▎ thinking[0m
+  · 30967 tok · in 26921 (22656 cached / 4265 new) · out 4046 (3897 reasoning) · ¥0.0376
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/local/cpu_sim/cpu_sim_main.cpp", "offset": 1, "limit": 200}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-801/kb-brief.md"}
+  · Tool round limit reached; asking the assistant to summarize progress.
+[2m  ▎ thinking[0m
+## VP-801 执行计划（planner → executor）
+
+### 目标 / 非目标
+- **目标**：基于基线 `W32-V712-nonzero-clear/code` 造出 `W35-VP-801-ulpp1/code` 变体，仅对 `solution[mN*mK-1]` 做位模式 +1 ULP 偏移；本地跑 64x16x1 与 64x64x8 两 shape；产出完整 `result.json` + `evidence/` + `notes.md`。
+- **非目标**：不提交平台、不改其它实例目录、不碰共享 harness 源码（`local/cpu_sim/cpu_sim_main.cpp`）、不猜真机门禁结论。
+
+### 已验证触达点（已确认，非假设）
+- 基线目录存在：`/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp`。
+- 插入点：第 **405 行 `}`**（反缩放 `for i<mN` 结束）之后、**第 406 行 `}`**（回代 `for c<mK` 结束）之后，即 407 行注释 `// [W29-V708]` 之前 —— 此时 `ubSol` 已全部填充，正好是写 GM `DataCopyPad`（409-417 行）之前的最终 f32 候选，符合任务书“反缩放之后、写 GM 之前”。
+- `build_variant.sh` 用法：`bash ~/go/verimode3/tools/build_variant.sh <variant-code-dir> VP-801 --m=.. --n=.. --k=..`；args 透传 `app_cpu`，支持 `--m/--n/--k/--batch/--cond/--seed/--retries/--mode`。产物落 `/tmp/vm3-VP-801-*`，不污染项目树。
+- harness 判据：`ATOL=RTOL=1e-4`，`lim=1e-4+1e-4*|golden|`；输出 `[result] ... bad_sol=%u ... => PASS/FAIL`，rc 0=PASS。**本地容差 ≫ 1 ULP（|v|~278 时 1ULP≈3.05e-5）**。
+- 两 shape 参数：`--m=64 --n=16 --k=1`（nk-1=15）与 `--m=64 --n=64 --k=8`（nk-1=511，注意 m=n 时 residuals 分支不执行，bad_res 恒 0）。
+
+### 有序步骤（executor）
+1. **复制基线**：`cp -r /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /home/wzh/go/cannjudge/lstsq/work/W35-VP-801-ulpp1/code`。
+2. **编辑变体** `.../W35-VP-801-ulpp1/code/op_kernel/linalg_lstsq.cpp`，在 406 行 `}` 之后插入任务书代码块，并**追加 1 行 `AscendC::PRINTF`**（用 `%u` 打印 old/new bits + `%.9g` 打印 old_val/new_val/delta；`%x` 是否可用不确定，用 `%u` 最稳）——PRINTF 是生成 `ulp-report.txt` 唯一合规途径（golden/solution 只在 harness 内存，不落盘，改共享 harness 越界）。
+3. **生成 diff** 基线 vs 变体，确认改动集中在单处（单 hunk、仅 nk-1 偏移），存档到 `evidence/`。
+4. **跑两 shape**（各记 rc 与完整 stdout 到 `/tmp/vm3-VP-801-*.log`）：
+   - `bash ~/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W35-VP-801-ulpp1/code VP-801 --m=64 --n=16 --k=1`
+   - 同上 `--m=64 --n=64 --k=8`
+5. **整理 `evidence/ulp-report.txt`**：从日志抓 `[VP801-ulp]` 行，用 python 把 `%u` 转 `0x%08x`，给出该元素 原始bits/新bits/两值decimal/差值/理论 1ULP（`2.0**(floor(log2(|v|))-23)`），断言 `new_bits - old_bits == 1`（正数+1 场景）。
+6. **计算 c0 的 pr**：从 `[result]` 行 `bad_sol` 得 `pr = (n*k - bad_sol)/(n*k)`（batch=1，c0=唯一 case），两 shape 分别记录。预期本地 `pr=1.0`（1 ULP ≪ 1e-4 容差）。
+7. **写产物**：先落 `result.json`（判据每满足一条就更新一次），再写 `evidence/`、`notes.md`（3~10 行：命令、坑、复现步骤）。每次落盘后检查 `/home/wzh/go/verimode3/STOP`，存在则立即收尾（未覆盖判据写 INCONCLUSIVE）。
+
+### 关键决策 / 风险
+- **“diff ≤8 行”与任务书代码块(~13 行)表面冲突**：本意是“只改一处、不越界”。executor 应保持单处插入、记录 diff 全文；若必须严格压缩，去注释并把声明合并到 ≤8 核心行。不要为此改动代码语义（仍是 nk-1 单元素 +1 ULP）。
+- **本地无法复现真机门禁**：本地容差 1e-4，真机窗口在 1e-6~1e-3 之间且未知，故“9 崩组恢复”“c0 从 1.0 掉”是**真机结论，本地不可判定**。本实例只产出本地证据，`submit_variant` 留空（本变体是探测偏移，不是修复，不提交）。
+- **PRINTF 格式风险**：若 `%u`/`%.9g` 在 tikicpulib PRINTF 下输出异常，回退为只打印十进制整数与值，bits 转 hex 由 python 完成；仍拿不到则判 INCONCLUSIVE 并写明缺什么。
+
+### 验收标准（判据 → verdict）
+- `diff` 单处、`ulp-report` 显示 `new_bits - old_bits == 1`、两 shape `rc==0`、c0 pr 已报告、无越界/无违规 → **PASS**。
+- bits 差 ≠1（如溢出 NaN/Inf、或负数导致 +1 变成反向）、任一 shape rc≠0、diff 越界 → **FAIL**。
+- 拿不到 ulp-report / 编译失败且无法定位 → **INCONCLUSIVE**（附缺项说明）。
+
+### 命令级验证（写进 evidence）
+- `diff -u` 输出、两个 `build_variant.sh` 的 rc 与 `[result]`/`[summary]` 行、`[VP801-ulp]` 行、python 计算的 `new_bits-old_bits==1` 与理论 ULP、`python -m json.tool /home/wzh/go/verimode3/instances/VP-801/result.json`。
+
+### 回滚
+- 无需回滚：变体是**新建独立目录**，不改共享文件、不碰 harness 源码。
+
+### 备注（result.json 建议字段）
+- `exploration.node_id`: `vp-801-ulpp1`（campaign 前缀由 L0 补）；`parent`: `root` 或 `lstsq:w34-vp706-gate-window-1e6`。
+- `exploration.status`: 若本地证据闭合“+1ULP 偏移在本地 1e-4 容差下仍 PASS、c0 pr=1.0 不掉 ⇒ 本地容差窗 >1ULP”，写 `done`；若 PRINTF/编译受阻写 `uncertain`。
+- `exploration.summary`（≤300 字，含关键数值）：写明 nk-1 +1ULP 后两 shape 本地 rc=0、bits 差=1、c0 pr=1.0（本地容差 1e-4 ≫ 1ULP≈3.05e-5），真机门禁/崩组恢复本地不可判定，需 submit 后真机 sid 定；并注明与已排除 VP-706(+1e-6, 位模式不变) 的差异：+1ULP 确改位模式但仍在本地容差内。
+  · 42994 tok · in 35340 (26880 cached / 8460 new) · out 7654 (5624 reasoning) · ¥0.0720
+
+[deepseek · executing]
+I'll start by checking the STOP flag, the baseline directory, and the build tool.
+  · 48118 tok · in 47908 (768 cached / 47140 new) · out 210 · ¥0.0476
+  -> bash {"command": "ls /home/wzh/go/verimode3/STOP 2>/dev/null && echo \"STOP EXISTS\" || echo \"no stop\"; echo \"---\"; ls -l...
+  -> bash {"command": "ls /home/wzh/go/verimode3/tools/; echo \"---\"; cat /home/wzh/go/verimode3/tools/build_variant.sh 2>/dev/nu...
+[2m  ▎ thinking[0m
+  · 50331 tok · in 50042 (48000 cached / 2042 new) · out 289 (24 reasoning) · ¥0.0036
+  -> bash {"command": "ls /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/ 2>/dev/null; echo \"---exists?\"; ls /home/wzh...
+  -> bash {"command": "ls -la /home/wzh/go/verimode3/instances/VP-801/evidence/ /home/wzh/go/verimode3/instances/VP-801/logs/ 2>/d...
+[2m  ▎ thinking[0m
+  · 52019 tok · in 51773 (50304 cached / 1469 new) · out 246 (47 reasoning) · ¥0.0030
+  -> bash {"command": "sed -n '360,430p' /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp ...
+  -> bash {"command": "grep -n \"PRINTF\" -r /home/wzh/go/cannjudge/lstsq/local/cpu_sim/ | head -20; echo \"=== cpu_sim files ===\...
+[2m  ▎ thinking[0m
+  · 53722 tok · in 53518 (51968 cached / 1550 new) · out 204 (46 reasoning) · ¥0.0030
+  -> bash {"command": "ls /home/wzh/go/cannjudge/lstsq/local/cpu_sim/shim/; echo \"=== PRINTF impl ===\"; grep -rn \"PRINTF\" /hom...
+  -> bash {"command": "sed -n '1,80p' /home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh"}
+[2m  ▎ thinking[0m
+  · 55587 tok · in 55233 (53632 cached / 1601 new) · out 354 (134 reasoning) · ¥0.0034
+  -> bash {"command": "ls /home/wzh/go/ascend/ 2>/dev/null; A=${ASCEND_HOME_PATH:-/home/wzh/go/ascend/cann-9.0.0}; echo \"A=$A\"; ...
+  -> bash {"command": "grep -rn \"PRINTF\" /home/wzh/go/ascend/cann-9.0.0/asc/ 2>/dev/null | grep -i \"define\\|inline\\|extern\" ...
+  · 56373 tok · in 56218 (55552 cached / 666 new) · out 155 · ¥0.0021
+  -> bash {"command": "sed -n '130,200p' /home/wzh/go/ascend/cann-9.0.0/asc/impl/basic_api/kernel_operator_dump_tensor_intf_impl.h...
+  -> bash {"command": "grep -rn \"PRINTF\" /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cp...
+[2m  ▎ thinking[0m
+  · 57550 tok · in 57134 (56320 cached / 814 new) · out 416 (186 reasoning) · ¥0.0028
+  -> bash {"command": "ls /tmp/ | grep -i \"vm3-VP-70\\|vm3-VP-80\" | head; echo \"=== find a prior log with P0 ===\"; grep -rl \"...
+  -> bash {"command": "grep -rn \"ASCENDC_DUMP\" /home/wzh/go/ascend/cann-9.0.0/asc/include/*.h /home/wzh/go/ascend/cann-9.0.0/asc...
+[2m  ▎ thinking[0m
+  · 59490 tok · in 57668 (57472 cached / 196 new) · out 1822 (1603 reasoning) · ¥0.0050
+  -> bash {"command": "grep -n \"bad_sol\\|\\[result\\]\\|\\[summary\\]\\|pr=\\|ATOL\\|RTOL\" /home/wzh/go/cannjudge/lstsq/local/c...
+  -> bash {"command": "head -30 /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp"}
+[2m  ▎ thinking[0m
+  · 61126 tok · in 60516 (59392 cached / 1124 new) · out 610 (357 reasoning) · ¥0.0035
+  -> bash {"command": "grep -rn \"SetValue\\|GetValue\" /home/wzh/go/ascend/cann-9.0.0/asc/include/basic_api/kernel_tensor_impl.h ...
+  -> bash {"command": "mkdir -p /home/wzh/go/cannjudge/lstsq/work/W35-VP-801-ulpp1 && cp -r /home/wzh/go/cannjudge/lstsq/work/W32-...
+[2m  ▎ thinking[0m
+  · 123123 tok · in 122504 (122112 cached / 392 new) · out 619 (25 reasoning) · ¥0.0041
+  -> todo_write {"todos": [{"content": "复制基线 W32-V712 到 W35-VP-801-ulpp1 并确认 insertion point", "status": "in_progress", "activeForm": "复...
+  -> bash {"command": "grep -rn \"GetValue(uint32_t\\|SetValue(uint32_t\\|SetValue(int32_t\\|GetValue(int32_t\" /home/wzh/go/ascen...
+  · 61757 tok · in 61684 (61440 cached / 244 new) · out 73 · ¥0.0016
+  -> bash {"command": "grep -rn \"SetValue\" /home/wzh/go/ascend/cann-9.0.0/asc/include/ 2>/dev/null | head -15"}
+[2m  ▎ thinking[0m
+  · 63104 tok · in 61920 (61696 cached / 224 new) · out 1184 (735 reasoning) · ¥0.0038
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work/W35-VP-801-ulpp1/code/op_kernel && python3 - <<'PY'\nimport io\np='/ho...
+[2m  ▎ thinking[0m
+  · 64335 tok · in 63599 (63104 cached / 495 new) · out 736 (70 reasoning) · ¥0.0032
+  -> bash {"command": "python3 - <<'PY'\np='/home/wzh/go/cannjudge/lstsq/work/W35-VP-801-ulpp1/code/op_kernel/linalg_lstsq.cpp'\ns...
+[2m  ▎ thinking[0m
+  · 65877 tok · in 64842 (64256 cached / 586 new) · out 1035 (396 reasoning) · ¥0.0039
+  -> bash {"command": "rm -f /home/wzh/go/cannjudge/lstsq/work/W35-VP-801-ulpp1/code/op_kernel/linalg_lstsq.cpp && cp /home/wzh/go...
+[2m  ▎ thinking[0m
+  · 66500 tok · in 66343 (65792 cached / 551 new) · out 157 (45 reasoning) · ¥0.0022
+  -> bash {"command": "cd /tmp && bash ~/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W35-VP-801-ulpp1/co...
+[2m  ▎ thinking[0m
+  · 66851 tok · in 66556 (66304 cached / 252 new) · out 295 (102 reasoning) · ¥0.0022
+  -> bash {"command": "cd /tmp && bash ~/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W35-VP-801-ulpp1/co...
+[2m  ▎ thinking[0m
+  · 67731 tok · in 67176 (66816 cached / 360 new) · out 555 (366 reasoning) · ¥0.0028
+  -> bash {"command": "cd /tmp && bash ~/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W35-VP-801-ulpp1/co...
+[2m  ▎ thinking[0m
+  · 70826 tok · in 67998 (67712 cached / 286 new) · out 2828 (1294 reasoning) · ¥0.0073
+  -> bash {"command": "mkdir -p /home/wzh/go/verimode3/instances/VP-801/evidence\ncp /tmp/vm3-VP-801-shape1.log /home/wzh/go/verim...
+[2m  ▎ thinking[0m
+  · 73701 tok · in 71778 (70272 cached / 1506 new) · out 1923 (361 reasoning) · ¥0.0068
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-801/evidence && python3 - <<'PY'\nimport math, re, struct\n\nshapes ...
+[2m  ▎ thinking[0m
+  · 77719 tok · in 74907 (73600 cached / 1307 new) · out 2812 (1199 reasoning) · ¥0.0084
+  -> bash {"command": "ls /home/wzh/go/verimode3/STOP 2>/dev/null && echo \"STOP!\" || echo \"no stop\"; cd /home/wzh/go/verimode3...
+[2m  ▎ thinking[0m
+  · 78535 tok · in 77739 (77568 cached / 171 new) · out 796 (23 reasoning) · ¥0.0033
+  -> write_file {"path": "/home/wzh/go/verimode3/instances/VP-801/notes.md", "content": "# VP-801 · W35-ULP nk-1 位模式 +1 ULP\n\n- 基线 `cp ...
+  · 78708 tok · in 78574 (78336 cached / 238 new) · out 134 · ¥0.0021
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-801 && ls -la . evidence/ && echo \"=== diff line count check ===\" ...
+[2m  ▎ thinking[0m
+  · 79724 tok · in 79529 (78592 cached / 937 new) · out 195 (89 reasoning) · ¥0.0029
+  -> bash {"command": "cat /home/wzh/go/verimode3/instances/VP-801/evidence/shape1-64x16x1.log; echo \"======== shape2 ========\";...
+[2m  ▎ thinking[0m
+  · 81335 tok · in 80514 (79616 cached / 898 new) · out 821 (508 reasoning) · ¥0.0041
+  -> bash {"command": "cd /home/wzh/go/cannjudge 2>/dev/null && git status --porcelain 2>/dev/null | head -20; echo \"--- cannjudg...
+  -> bash {"command": "cd /home/wzh/go/verimode3 && ls STOP 2>/dev/null; echo \"---\"; ls instances/VP-801/evidence/; echo \"=== 我...
+[2m  ▎ thinking[0m
+  · 82549 tok · in 81926 (81280 cached / 646 new) · out 623 (107 reasoning) · ¥0.0035
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-801 && {\necho \"VP-801 合规核验 (2026-10-22)\"\necho\necho \"1) 写入范围\"\...
+[2m  ▎ thinking[0m
+  · 83463 tok · in 83058 (82432 cached / 626 new) · out 405 (63 reasoning) · ¥0.0031
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-801 && python3 - <<'PY'\nimport json\np='result.json'\nr=json.load(o...
+[2m  ▎ thinking[0m
+  · 84862 tok · in 83849 (83456 cached / 393 new) · out 1013 (528 reasoning) · ¥0.0041
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-801 && python3 - <<'PY'\nimport json\ns = (\"nk-1 位模式 +1 ULP（W35-VP-...
+[2m  ▎ thinking[0m
+  · 85658 tok · in 84920 (84736 cached / 184 new) · out 738 (236 reasoning) · ¥0.0034
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-801 && python3 - <<'PY'\nimport json\ncands = [\n (\"A\", \"nk-1 位模式...
+[2m  ▎ thinking[0m
+  · 172219 tok · in 171354 (171008 cached / 346 new) · out 865 (71 reasoning) · ¥0.0055
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-801 && python3 - <<'PY'\nimport json\ns = (\"nk-1 位模式 +1 ULP（W35-VP-...
+[2m  ▎ thinking[0m
+  · 87036 tok · in 86453 (86144 cached / 309 new) · out 583 (93 reasoning) · ¥0.0032
+  -> complete_step {"step": "复制基线 W32-V712 到 W35-VP-801-ulpp1 并确认 insertion point", "step_index": 1, "result": "变体目录 /home/wzh/go/cannjudge...
+  -> todo_write {"todos":[{"content":"复制基线 W32-V712 到 W35-VP-801-ulpp1 并确认 insertion point","status":"completed","activeForm":"复制基线并确认插入...
+  · 87682 tok · in 87125 (86912 cached / 213 new) · out 557 · ¥0.0031
+  -> complete_step {"evidence": [{"command": "diff -u W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp W35-VP-801-ulpp1/code/op_kerne...
+  ⊘ complete_step evidence 1: verification command "diff -u W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp W35-VP-801-ulpp1/code/op_kernel/linalg_lstsq.cpp" has no matching successful receipt — cite the command exactly as it ran in the session; commands that ran: ["cd /home/wzh/go/verimode3/instances/VP-801 && python3 - <<'PY'\nimport json\ns = (…" "cd /home/wzh/go/verimode3/instances/VP-801 && python3 - <<'PY'\nimport json\ncands…" "cd /home/wzh/go/verimode3/instances/VP-801 && python3 - <<'PY'\nimport json\ns = (…" "cd /home/wzh/go/verimode3/instances/VP-801 && python3 - <<'PY'\nimport json\np='re…" "cd /home/wzh/go/verimode3/instances/VP-801 && {\necho \"VP-801 合规核验 (2026-…" "cd /home/wzh/go/verimode3 && ls STOP 2>/dev/null; echo \"---\"; ls instances/VP-80…" "cd /home/wzh/go/cannjudge 2>/dev/null && git status --porcelain 2>/dev/null | he…" "cat /home/wzh/go/verimode3/instances/VP-801/evidence/shape1-64x16x1.log; echo \"=…" "ls /home/wzh/go/verimode3/STOP 2>/dev/null && echo \"STOP EXISTS\" || echo \"no sto…" "ls /home/wzh/go/verimode3/tools/; echo \"---\"; cat /home/wzh/go/verimode3/tools/b…" "ls /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/ 2>/dev/null; echo \"…" "ls -la /home/wzh/go/verimode3/instances/VP-801/evidence/ /home/wzh/go/verimode3/…"] — pick the matching one and retry complete_step; todo 2 "在 nk-1 处插入 +1 ULP 位偏移 + bits 打印，生成 diff" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 89128 tok · in 88253 (87680 cached / 573 new) · out 875 (233 reasoning) · ¥0.0041
+  -> complete_step {"evidence": [{"kind": "diff", "paths": ["/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg...
+  ⊘ complete_step evidence 1: diff paths have no matching successful writer receipt in this turn; files written this turn: ["/home/wzh/go/verimode3/instances/VP-801/notes.md"] — cite one as it actually ran, or run the check now; todo 2 "在 nk-1 处插入 +1 ULP 位偏移 + bits 打印，生成 diff" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 89909 tok · in 89243 (89088 cached / 155 new) · out 666 (387 reasoning) · ¥0.0033
+  -> bash {"command": "A=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp; B=/home/wzh/go/...
+  · 90067 tok · in 89932 (89728 cached / 204 new) · out 135 · ¥0.0023
+  -> bash {"command": "cd /tmp && bash ~/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W35-VP-801-ulpp1/co...
+  · 90622 tok · in 90124 (89984 cached / 140 new) · out 498 · ¥0.0029
+  -> complete_step {"evidence": [{"command": "cd /tmp && bash ~/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W35-V...
+  -> todo_write {"todos":[{"content":"复制基线 W32-V712 到 W35-VP-801-ulpp1 并确认 insertion point","status":"completed","activeForm":"复制基线并确认插入...
+  · 91366 tok · in 90711 (90496 cached / 215 new) · out 655 · ¥0.0033
+  -> complete_step {"evidence": [{"command": "cd /tmp && bash ~/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W35-V...
+  -> todo_write {"todos":[{"content":"复制基线 W32-V712 到 W35-VP-801-ulpp1 并确认 insertion point","status":"completed","activeForm":"复制基线并确认插入...
+  · 92080 tok · in 91459 (91264 cached / 195 new) · out 621 · ¥0.0033
+  -> complete_step {"evidence": [{"kind": "files", "paths": ["/home/wzh/go/verimode3/instances/VP-801/evidence/ulp-report.txt"], "summary":...
+  ⊘ complete_step evidence 1: file paths have no matching successful read/write receipt in this turn; files touched this turn: ["/home/wzh/go/verimode3/instances/VP-801/notes.md"] — cite one as it actually ran, or run the check now; todo 4 "生成 evidence/ulp-report.txt（bits/decimal/delta/理论 1ULP + c0 pr）" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 92355 tok · in 92198 (92032 cached / 166 new) · out 157 (97 reasoning) · ¥0.0023
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-801/evidence/ulp-report.txt"}
+  · 94145 tok · in 93658 (92288 cached / 1370 new) · out 487 · ¥0.0042
+  -> complete_step {"evidence": [{"kind": "files", "paths": ["/home/wzh/go/verimode3/instances/VP-801/evidence/ulp-report.txt"], "summary":...
+  -> todo_write {"todos":[{"content":"复制基线 W32-V712 到 W35-VP-801-ulpp1 并确认 insertion point","status":"completed","activeForm":"复制基线并确认插入...
+  · 94476 tok · in 94234 (94080 cached / 154 new) · out 242 · ¥0.0025
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-801 && python3 -m json.tool result.json > /dev/null && echo \"JSON O...
+  ⊘ bash preflight · not executed · blocked: non-terminal inline interpreter command
+  · 94624 tok · in 94550 (94336 cached / 214 new) · out 74 · ¥0.0022
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-801 && python3 -m json.tool result.json > /dev/null && echo \"JSON O...
+  · 94882 tok · in 94639 (94464 cached / 175 new) · out 243 · ¥0.0026
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-801 && python3 - <<'PY'\nimport json\nd=json.load(open('result.json'...
+[2m  ▎ thinking[0m
+  · 95889 tok · in 95591 (94848 cached / 743 new) · out 298 (172 reasoning) · ¥0.0032
+  -> bash {"command": "ls -l --time-style=+%F_%T /home/wzh/go/verimode3/instances/VP-801/evidence/submit-candidate.md /home/wzh/go...
+[2m  ▎ thinking[0m
+  · 97347 tok · in 96756 (95872 cached / 884 new) · out 591 (343 reasoning) · ¥0.0040
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work/W35-VP-801-ulpp1/code && md5sum ./CMakeLists.txt ./op_host/CMakeLists....
+  -> bash {"command": "grep -rn \"submit-candidate\" /home/wzh/go/verimode3/tools/*.sh /home/wzh/go/verimode3/tools/*.py 2>/dev/nu...
+[2m  ▎ thinking[0m
+  · 98036 tok · in 97835 (97280 cached / 555 new) · out 201 (144 reasoning) · ¥0.0029
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-801/result.json"}
+[2m  ▎ thinking[0m
+  · 100234 tok · in 99543 (97920 cached / 1623 new) · out 691 (261 reasoning) · ¥0.0050
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-801 && python3 -m json.tool result.json > /dev/null &&...
+  -> todo_write {"todos":[{"content":"复制基线 W32-V712 到 W35-VP-801-ulpp1 并确认 insertion point","status":"completed","activeForm":"复制基线并确认插入...
+[2m  ▎ thinking[0m
+  · 100530 tok · in 100313 (100096 cached / 217 new) · out 217 (84 reasoning) · ¥0.0027
+  -> bash {"command": "ls /home/wzh/go/verimode3/STOP 2>/dev/null || echo \"no STOP\"; echo \"=== 最终产物 ===\"; ls -la /home/wzh/go/...
+VP-801 已完成，`result.json` 已落盘且为合法 JSON。
+
+## 结果：PASS（本地判据全部满足）
+
+**变体**：`/home/wzh/go/cannjudge/lstsq/work/W35-VP-801-ulpp1/code`（基线 `W32-V712-nonzero-clear`），在 `op_kernel/linalg_lstsq.cpp` 的反缩放 `for(i<mN)` 之后、写 GM `DataCopyPad` 之前插入 `index=mN*mK-1` 的位模式 `+=1` 块。diff = **单 hunk、+7/-0 行（≤8）**。
+
+| shape | index | old bits → new bits | decimal | delta | 理论 1ULP | 结果 |
+|---|---|---|---|---|---|---|
+| 64x16x1 | 15 | 1105522260 (0x41E4EE54) → …61 | 28.6163712 → 28.6163731 | 1.90734863e-06 | 2^(4-23)=**2^-19** | rc=0 PASS |
+| 64x64x8 | 511 | 1115352155 (0x427AEC5B) → …56 | 62.7308159 → 62.7308197 | 3.81469727e-06 | 2^(5-23)=**2^-18** | rc=0 PASS |
+
+- bits 差恒 = 1；delta/theory = 0.999999998525 / 1.000000001147（f64 精确间距 `f_new-f_old` 与 `2^(e-23)` 逐位一致），两元素符号位均为 0 ⇒ 确为向 +inf 增大 1 ULP。
+- **c0 pr = 1.000000**（16/16、512/512，bad_sol=0）。但本地 `ATOL=RTOL=1e-4 ≫ 1ULP`，所以 c0 不掉是**必然**，不携带真机方向信息——真机 9 崩组恢复 / c0 pr 是否掉仍需提交后读 sid 才能判定，这一点已写进 `notes` 与 `exploration.summary`。
+- 与已排除的 VP-706（+1e-6 位模式不变）区别：本变体确实改了位模式。
+
+**两个关键坑**（已写入 notes.md）：
+1. `AscendC::PRINTF` 在 CPU 仿真下只在定义了 `ASCENDC_DUMP` 时才生效，而 harness 的 `DEF` 未定义它 ⇒ 静默吞输出；改用全局 `printf`（`kernel_operator.h` 已带入 `<cstdio>`）才拿到 bits。
+2. `index` 是 `mN*mK-1`（=n*k-1），不是 `m*n*k-1`；pr 分母同用 `n*k`。
+
+**合规**：只写 `instances/VP-801`、新建变体目录与 `/tmp/vm3-VP-801-*`；共享 harness 的 mtime 未变（2026-10-21）；未调用任何提交接口。`submit_variant` = `W35-VP-801-ulpp1`，主控 hook 已自动生成 `evidence/submit-candidate.md`，其 7 个文件 md5 与我实测的变体文件逐项一致。
+
+产物：`result.json`（exploration node `vp-801-nk1-ulp-plus1`，status `done`，summary 299 字）、`notes.md`、`evidence/{ulp-report.txt, diff-baseline-vs-variant.txt, shape1-64x16x1.log, shape2-64x64x8.log, compliance.txt, submit-candidate.md}`。无 `STOP` 标记。
+  · 101745 tok · in 100880 (100480 cached / 400 new) · out 865 · ¥0.0041
+===== 2026-10-22T09:08:02+08:00 exit rc=0 =====

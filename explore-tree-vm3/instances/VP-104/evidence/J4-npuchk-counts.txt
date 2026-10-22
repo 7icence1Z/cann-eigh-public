@@ -1,0 +1,30 @@
+# J4 npuchk 计数对照（实际命令输出，batch=1 cores=1, KEEP_NPUCHK=1）
+
+复现：
+  cd /tmp/vm3-VP-104-build
+  # 变体（KERNEL_SRC=work/W13-V91-repeat0）
+  LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-104-npuchk KEEP_NPUCHK=1 bash build_and_run_lstsq.sh --m=32 --n=16 --k=4 --batch=1 --cores=1
+  # 基线（默认 KERNEL_SRC=submit）
+  LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-104-base KEEP_NPUCHK=1 bash /home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh --m=32 --n=16 --k=4 --batch=1 --cores=1
+  grep -o "\[Error[A-Za-z0-9]*\]" <npuchk.log> | sort | uniq -c
+
+== variant: /tmp/vm3-VP-104-npuchk/npuchk/linalg_lstsq<float>_0_0_vec_npuchk.log
+    176 [ErrorBuffer3]
+      1 [ErrorLeak]
+    730 [ErrorRead2]
+    418 [ErrorRead3]
+    688 [ErrorWrite2]
+  log lines: 127809
+
+== baseline: /tmp/vm3-VP-104-base/npuchk/linalg_lstsq<float>_0_0_vec_npuchk.log
+     88 [ErrorBuffer3]
+      1 [ErrorLeak]
+    365 [ErrorRead2]
+    209 [ErrorRead3]
+    344 [ErrorWrite2]
+  log lines: 63683
+
+== 结论
+ErrorWrite2/ErrorRead2/ErrorRead3/ErrorBuffer3 全部精确 2 倍（= SolveOne 调用次数比），
+ErrorLeak 两份都是 1（进程级 TBuf 统计 "TBuf memory leaks number 7"，基线固有）。
+无新错误类别、无非线性放大；两次运行均 rc=0 且 [summary] PASS。

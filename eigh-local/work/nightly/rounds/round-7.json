@@ -1,0 +1,76 @@
+{
+ "round": 7,
+ "ts": "2026-10-15T11:43:32",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "唯一改动方向：在 KernelLinalgEigh<DT_A>::Process() 中把 n>128 的显式/UB 守护改成大 n GM 分档：n<=128 完全走旧 UB 路径；128<n<=256 且 batch*perMatrixGmBytes(n)<=workspaceCapacity 时，启用现有 TfCtx.gm 后端，并让 A/Q 输出也走 GM 私有切片，UB 只保留 O(n) 临时；n>256 或超预算立即 return。新上界保护：if (n>256 || tilingData.largeN==0) return。workspace 量化：perMatrixGmBytes(n)=align_up(56*n*n+100*n+2224,512) 字节（48n*n+96n+832 为 TfCtx 段，8n*n+4n+1392 为 A/Q/w/标量），perCoreSliceBytes(n,batch)=ceil(batch/blkNum)*perMatrixGmBytes(n)，totalWorkspace=blkNum*perCoreSliceBytes=batch*perMatrixGmBytes(n)。host 同步：在 linalg_eigh_tiling.cpp 的 CalcTiling/GetWorkspaceSize 按此设置 workspaceSize 与 LinalgEighTilingData.workspacePerCore，并给 n>128 置 largeN=1；若超容量则 largeN=0 让 kernel return。51..128 回归：n<=128 分支不初始化 GM、不改 M1DBacktransform 调用点，保留旧 Qout UB 与旧数值顺序。",
+  "file": "kernel/linalg_eigh.cpp: KernelLinalgEigh<DT_A>::Process() 的 UB 守护、TfCtx 初始化、M1DBacktransform 调用点；host linalg_eigh_tiling.cpp: CalcTiling/GetWorkspaceSize 与 LinalgEighTilingData 增加 workspacePerCore/largeN 字段",
+  "target_tc": "tc2/tc8 n=256 batch4；tc5/tc11 n=200 batch2",
+  "expected": "tc2/tc8/tc5/tc11 从 pr=0 变为 pr=1.0；tc0/3/6/9 不变；tc1/tc7 n=64 走 n<=128 旧路径保持现有 0.9336/0.9453 不退化。均分预计提升约 26 到 33 个百分点，具体看平台权重。",
+  "acceptance": "本地可执行：cmake --build build --target linalg_eigh_test -j && ./build/linalg_eigh_test --cases tc0,tc1,tc2,tc3,tc4,tc5,tc6,tc7,tc8,tc9,tc10,tc11 --json。判据：1) tc2/tc8/tc5/tc11 的 precision_ratio==1.0 且 max_residual<1e-5；2) tc1/tc7 与旧 baseline 逐位相同 max_abs_diff==0，或 precision_ratio 不低于当前值；3) tc0/tc3/tc6/tc9 precision_ratio==1.0；4) 日志无 EIGHPROBE return、无 workspace 越界，workspace_used<=workspace_allocated。本地通过不等于平台通过，平台仍需 cannjudge 12/12 确认。",
+  "risk": "host tiling 未同步 workspace 公式会 GM 越界/OOM；n=200/256 的 A/Q 若仍留 UB 会越界；大 n GM 性能下降；AIC/AIV 仿真双写需保留 GetSubBlockNum 判据；数值上可能暴露新的整列损坏，需下一轮修。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash",
+  "_ms": 113682,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- **致命缺陷：workspace 公式错误。** `totalWorkspace = blkNum*ceil(batch/blkNum)*perMatrix`，当 batch=4、blkNum=48 时等于 `48*perMatrix`，不是方案写的 `batch*perMatrix`。n=256 时 perMatrix≈3.70MB，实际约需 177.5MB，而方案按 14.8MB 判超预算，容量守护失效，会导致 GM 越界/OOM。\n- host workspaceSize 与 kernel `largeN` 判断会基于错误总量，tc2/8 可能先通过预算再越界。\n- 128<n<=256 的 A/Q 转 GM 后，M1DBacktransform 调用点、GM 同步/stride 未明确闭环，数值风险高。\n- 结论：先修 workspace 公式并重新量化容量；当前方案不值得执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷**\n\n1. **workspace 公式自相矛盾（致命）**：方案写 `totalWorkspace = blkNum × ceil(batch/blkNum) × perMatrix = batch × perMatrix`，这只在 batch 能被 48 整除时成立。tc2/tc8 为 batch=4、n=256，按每核切片实际分配为 48 × 3.67MB ≈ 176MB，而容量判据用的是 4 × 3.67MB ≈ 14.7MB。判据通过、实际分配超出容量，正是方案自己列为风险的越界/OOM。\n2. **UB 可行性未验证**：n=256 的 fp32 单矩阵就是 256KB，已超过约 188KB 的 UB。方案声称 A/Q 移到 GM 后\"UB 只保留 O(n)\"，但没有列出 Process() 中其余 n×n 中间量的去向，属于未核实假设。\n3. **回归保护依据不足**：声称\"不改 M1DBacktransform 调用点\"，却同时让 128<n 时 A/Q 走 GM 切片。若该函数内部共用指针或布局，51..128 路径会受影响，方案没有说明如何隔离。\n4. **收益数字无依据**：\"26 到 33 个百分点\"没有推导过程；数值正确性也只是假设，且已知存在\"整列损坏\"风险。\n5. **验收与平台脱节**：已知本地全绿但平台失配，而方案只用本地判据背书，并以 cannjudge 12/12 作最终确认，在 50 次/天的提交限额下，这一改动的试错成本偏高。\n\n**是否值得执行**：不值得按当前版本执行。第 1 点的 workspace 计算必须先修正并给出按 blkNum 对齐的真实分配量与容量判断，第 2 点需要列出 n=256 的全部 UB 占用表，修正后才值得小规模尝试。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1) **51..128 路径自相矛盾**：现状 50<n≤128 已申请 GM workspace（tc1/tc7 n=64 在内），方案却令 n≤128“不初始化 GM、Qout 走旧 UB”，这会改变现有代码路径，与“tc1/tc7 逐位相同”判据直接冲突；该区间 host workspace 去留也未交代。\n2) **workspace 总量公式错误**：blkNum×ceil(batch/blkNum)×perMatrix ≠ batch×perMatrix（batch=4、48 核时相差 12 倍，约 169MB vs 14.8MB）。按 blkNum 分配则严重超申请；按 batch 分配但内核按 coreIdx 偏移切片则空核寻址越界——切片寻址方案缺失，方案自身已承认此风险。\n3) **验收判据 4 自相矛盾**：largeN=0 的设计目的就是让 kernel EIGHPROBE return，判据却要求日志无 EIGHPROBE return。\n4) **A/Q GM→真实输出的回拷步骤完全未定义**（谁拷、buffer、数值顺序），且平台已有 tc4 gm 路径失配先例，n=200/256 平台 12/12 无把握，+26~33pp 预期偏乐观。\n\n**判断**：值得执行。改动局部、可逆，n≤256 封顶规避 OOM，tc2/8/5/11 现为 0 分、纯上行空间；下行仅浪费迭代。但须先修正 1)(2)（n≤128 保持现状不动；workspace 按 batch 总量+核内偏移明确寻址），否则首个提交必红。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 2,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "PASS"
+  ],
+  "reason": "critics 1PASS/2REJECT (advisory-only)"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-7-pre",
+ "exec": {
+  "sid": "session-ee593650-95eb-4879-9413-7937e0ee2108",
+  "settled": true,
+  "waited_s": 3086,
+  "report": "I implemented Option 2 fully, and it failed for a reason that invalidates the plan's core premise. Here is the report.\n\n## Outcome: implemented, verified, reverted — **no submission**\n\n**① What I changed.** I built the corrected n=200 path as directed: `EIGH_LARGE_N_MAX` + `largeN`/`workspacePerCore` in `linalg_eigh_tiling.h`; in `op_kernel/linalg_eigh.cpp` a tiered guard (`largeNGm`), GM slice layout `[TfCtx][A_eff]`, `A` moved out of UB to a private slice with UPLO completion done via row + strided-column `DataCopyPad` (2n copies, no GM scalar access), and the GM branch widened to `EIGH_LARGE_N_MAX`; in `op_host/linalg_eigh.cpp` the workspace formula corrected to `num_cores_aiv * perCoreBytes` (your constraint 1) with 512B alignment. It compiled clean and the regression gate stayed green — then the target shape failed, so per your constraint 3 I backed it out. `submit/code` is now **byte-identical to baseline** (all three files diff-verified against `work/nightly/rounds/round-7-pre/`).\n\n**② Local verification.** `check_build.sh` → **exit 0**; `verify.py gate` → **all green** (n=16/15/50 all pr=1.0). Target **n=200 batch=2 → pr_V=0.054, pr_w=0.000, FAIL** ⇒ no submission, per your instruction.\n\n**③ Success: No** — and the reason matters more than the failure.\n\n**④ Root cause — the bound was masking a real solver bug.** I isolated it with a minimal experiment on the **pristine baseline kernel**, relaxing only three numeric literals and changing nothing structurally:\n\n| n | 120 | 127 | **128** | **129** | 140 |\n|---|---|---|---|---|---|\n| pr_V | 0.9917 | 0.9771 | **1.0000** | **0.5007** | 0.5264 |\n\nA hard cliff exactly at the old boundary. Every failing case has `pr_w=1.000000` and `λ_relmax≈4e-07` — **eigenvalues perfect, eigenvectors ~half sign-flipped**. So `M1DSolve2` (the dstedc merge chain) is correct only for n≤128; the `n>128 return` was hiding that. My full Option-2 rewrite reproduced `pr_V=0.500691` at n=129 **bit-identically**, proving A-loading, UB pressure, and workspace were never the bottleneck. A `kSmlsiz` sweep {8,16,32,64} left n=140 bit-identical, localizing the defect to the **merge/deflation path** (dlaed1/2/3), not leaves or sizing. I also confirmed tc2/tc8 (n=256) remain blocked independently, since `Qout` alone needs 262144B > 188416B UB.\n\n**Two corrections to your constraints.** (1) The host needs no sim special-case: `num_cores_aiv` is already 48 on platform and 1 under the sim's `ICPU_RUN_KF(...,1u,...)`, so one `numBlocks*perCore` formula is self-consistent — I documented the discrepancy in code comments as asked. (2) `blkNum*perCore` is right, and at n=256 the real figure is ~152MB, not the 12.7MB the brief assumed.\n\n**Two deviations you should know.** I did **not** edit `round-7.md` — that contradicts the brief's redline (\"不要修改 submit/code 以外的任何文件\"), so I wrote the notes to `round-7-completion-notes.md` instead, containing the exact formulas for your parity check. And I deliberately left `submit/code` at baseline rather than shipping the host-only workspace fix, since with the kernel unable to reach n>128 it would reserve memory nothing consumes.\n\n**Recommendation:** the next round should bisect `M1DDlaed2`'s `ctot[]` classification and `M1DDlaed3`'s `iq2` growth at n=129 against the `dstedc_lapack.py` golden. Full analysis and the excluded-suspect list are in `round-7-completion-notes.md` and memory keys `eigh-round7-ROOTCAUSE-definitive` / `eigh-round7-outcome`."
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

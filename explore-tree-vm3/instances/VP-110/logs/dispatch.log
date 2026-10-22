@@ -1,0 +1,25 @@
+===== 2026-10-18T21:59:04+08:00 dispatch VP-110 =====
+VP-110 验证完成，**verdict = PASS**。
+
+## 结论
+变体 W13-V172-noinline 确实只改一处（`SolveOne` 的 `inline` → `__attribute__((noinline))`），编译门禁通过，行为与"部分写 batch 计数律"在本地 CPU 仿真上精确成立，且无新增越界风险。真机判读规则已写死（pr 改善⇒内联导致的寄存器/UB 跨批复用是根因；pr 不变⇒该假设被排除）。
+
+## 逐条证据
+| 判据 | 结果 | 证据 |
+|---|---|---|
+| J1 单变量 | 1 个文件、1 个 hunk，仅 `op_kernel/linalg_lstsq.cpp:101` 的内联属性 | `evidence/J1-diff.txt` |
+| J2 编译门禁 | 变体 `KERNEL_SRC` 编译 rc=0 | `evidence/J2-build.log` |
+| J3 行为自检 | 全写：`bad_sol=0 bad_res=0 => PASS`，rc=0 不崩；部分写：`launchcores=1 → sGM_remaining=192 = bad_sol=192`，`launchcores=2 → 128/128`；sentinel=-777 全写 `written=256/256`（排除 golden 近零的假通过） | `J3-fullrun.log`、`run_launch1/2.log`、`run_full_sentinel.log` |
+| J4 越界风险 | 按源码公式枚举 6×5×5×4 组 shape，**10120 项索引上界检查，0 违规**；变体未动任何 SetValue/DataCopyPad；运行时 npuchk 15M 无越界报错 | `J4-bounds_check.py`、`J4-bounds.txt`、`J4-J5-notes.md` |
+| J5 判读 | 基线 12 case pass=1/12（c0=1.0、c2=0.7516276、其余 0）；三种分支已写明 | `result.json` evidence 第 7 条、`J4-J5-notes.md` |
+
+## 方法与坑
+- 原 harness 的 `usedCores` 恒等于启动核数，无法直接制造"某 batch 未写"；在 `/tmp/vm3-VP-110-harness/` 复制 `cpu_sim_main.cpp` 增加 `--launchcores`/`--sentinel`（只改 `ICPU_RUN_KF` 块数与 sGM 初值），**未触碰 work/ 与 submit/**，副本已存入 evidence 以便复现。
+- /tmp 探针需先 `source /home/wzh/go/ascend/cann/set_env.sh`，否则缺 `libruntime_common.so`/`libascend_hal.so`（rc=127）。
+- 未做任何平台提交。
+
+## 产物
+- `instances/VP-110/result.json`（JSON 校验通过，12 个 artifacts 全部存在）
+- `instances/VP-110/evidence/`（12 个文件：diff、编译/运行日志、bounds 脚本与输出、harness 源码）
+- `instances/VP-110/notes.md`（9 行，含复现命令）
+===== 2026-10-18T22:01:38+08:00 exit rc=0 =====

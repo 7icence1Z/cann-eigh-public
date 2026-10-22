@@ -1,0 +1,23 @@
+{
+  "vp": "VP-109",
+  "verdict": "FAIL",
+  "evidence": [
+    "J1 FAIL: `diff -ru submit/code work/W13-V95-allbarrier/code` rc=1，11 个 hunk；其中 hunk#1(@@ -87,13 +87,10 @@) 不是 flag->barrier 替换，而是把 `if (blk>=mUsed) return; for (b=blk;b<mBatch;b+=mUsed)` 改成 `if (blk!=0u) return; for (b=0;b<mBatch;++b)`（多核均分 -> 单核全量），属设计外第二变量；证据 evidence/diff_submit_vs_W13-V95.txt",
+    "J1 计数: submit 有 23 SetFlag + 23 WaitFlag；变体 0 SetFlag/0 WaitFlag、23 PipeBarrier<PIPE_ALL>；除 hunk#1 外 diff 的增删行仅含 SetFlag/WaitFlag/PipeBarrier 与 1 行注释",
+    "J2 PASS: `VM3_VP=VP-109 LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-109-build bash local/cpu_sim/_tmp_build_W13-V95-allbarrier.sh --build-only` -> J2_rc=0（该脚本 KERNEL_SRC/KERNEL_DIR 指向变体）；日志 evidence/j2_build_only.log",
+    "J3 PASS: `... _tmp_build_W13-V95-allbarrier.sh --m=32 --n=16 --k=4 --batch=4 --cores=4` -> J3_rc=0；[cfg] m=32 n=16 k=4 batch=4 cores=4；4 个 blk 打印 P0，随后 blk=0 打印 b=0..3 的 P2/P3/P4/P5；[result] bad_sol=0 bad_res=0 => PASS；日志 evidence/j3_cpu_sim_32x16x4_b4_c4.log",
+    "J3 负对照 PASS: /tmp 副本把循环改为 b+1<mBatch(只写 3/4 batch)，同参数运行 -> bad_sol=64 == 未写元素数 n*k=16*4=64，bad_res=4 == k；说明 harness 对漏写 batch 敏感；证据 evidence/j3_negative_control_partial_batch.log + patch.py",
+    "J4 PASS: 静态核对所有 SetValue/DataCopyPad 索引上界 <= buffer 容量（ubRow/ubT=max(8n,8k), ubCol/ubC/ubV/ubX=mp, ubSol=align8(nk), mWs=2n*mp*batch+2k*mp*batch, mSolGm=n*k*batch, mResGm=k*batch）；23 处替换不改变索引表达式；详见 evidence/j4_static_bounds_check.md",
+    "J5 判读: 若真机 pr 改善，不能据此断定『flag 计数残留是根因』——变体同时把 4 核均分改成仅 blk0 串行处理全部 batch，pr 变化可被单核化与跨核竞争消失共同解释；若真机 pr 恶化/持平，则符合 PIPE_ALL 全屏障串行化预期，但仍无法隔离 flag 残留；要能回答原假设必须先剥离 hunk#1 做单变量 V95b（恢复 blk>=mUsed / b=blk;b+=mUsed）"
+  ],
+  "artifacts": [
+    "instances/VP-109/evidence/diff_submit_vs_W13-V95.txt",
+    "instances/VP-109/evidence/j2_build_only.log",
+    "instances/VP-109/evidence/j3_cpu_sim_32x16x4_b4_c4.log",
+    "instances/VP-109/evidence/j3_negative_control_partial_batch.log",
+    "instances/VP-109/evidence/j3_negative_control_patch.py",
+    "instances/VP-109/evidence/j4_static_bounds_check.md"
+  ],
+  "cost_tokens_est": 12000,
+  "notes": "判定 FAIL 的唯一原因是 J1：diff 不是单变量，hunk#1 把多核 batch 均分改写为 blk0 单核全量，违反任务书『按设计只改一处』；该改动会污染真机 pr 归因。J2/J3/J4 均通过。只读复核，未修改 work/ 与 submit/；负对照变体只存在于 /tmp/vm3-VP-109-neg。"
+}

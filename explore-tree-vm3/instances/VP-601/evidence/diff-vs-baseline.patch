@@ -1,0 +1,23 @@
+diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp /tmp/vm3-VP-601-variant/code/op_kernel/linalg_lstsq.cpp
+--- /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ /tmp/vm3-VP-601-variant/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:42:06.079338978 +0800
+@@ -406,6 +406,19 @@
+         }
+         // [W29-V708] tau 形式 + 不置 0：直接读「LAPACK dlarfg 舍入是否让 nk-1 匹配 golden」。
+         (void)b;
++        // [W33-VP-601 / X1] finite 守卫：回代把 ubSol 的 n*k 个元素全部写满之后、写 GM 之前，
++        //   逐元素做 IEEE-754 位掩码检查——指数域全 1（0x7F800000）即 NaN 或 Inf，就地置 0f。
++        //   刻意不用「float 与自身自比较」的 NaN 检测：AIV 编译器的 fast-math 可能把自比较折成常量 false，守卫会被静默删掉。
++        //   有限值一律不进该分支 ⇒ 对有限输入的数值结果逐位不变。
++        for (uint32_t fi = 0; fi < mN * mK; ++fi) {
++            const float fv = ubSol.GetValue((uint64_t)fi);
++            union { float f; uint32_t u; } fu;
++            fu.f = fv;
++            const uint32_t bits = fu.u;
++            if ((bits & 0x7F800000U) == 0x7F800000U) {
++                ubSol.SetValue((uint64_t)fi, 0.0f);
++            }
++        }
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）
+         {
+             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);

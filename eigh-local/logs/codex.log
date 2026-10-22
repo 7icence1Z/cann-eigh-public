@@ -1,0 +1,1733 @@
+Reading additional input from stdin...
+OpenAI Codex v0.160.0
+--------
+workdir: /home/wzh/go/cannjudge/eigh
+model: deepseek-v4-pro
+provider: opencode
+approval: never
+sandbox: workspace-write [workdir, /tmp, $TMPDIR]
+reasoning effort: none
+reasoning summaries: none
+session id: 01a123d4-67ef-7212-a01e-2963216053c8
+--------
+user
+读取 /home/wzh/go/cannjudge/eigh/tasks-codex.md 并严格执行其全部要求。全程自主完成，不提问，最终必须把报告写入 docs/技术选型-v1.md。
+warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
+  user (/home/wzh/.cache/codex/ds8180.config.toml): `model_small` is ignored.
+warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
+  user (/home/wzh/.cache/codex/ds8180.config.toml): `model_small` is ignored.
+warning: Model metadata for `deepseek-v4-pro` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.
+2026-10-10T03:21:42.102629Z ERROR codex_core::tools::router: error=unsupported call: Read
+exec
+/bin/bash -lc 'cat /home/wzh/go/cannjudge/eigh/tasks-codex.md' in /home/wzh/go/cannjudge/eigh
+ succeeded in 0ms:
+# 任务书 · codex · 技术选型（eigh 首版算法与工程方案裁定）
+
+先完整阅读 `/home/wzh/go/cannjudge/eigh/TASK-BRIEF.md`（共享上下文），再读
+`/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/R2-fleet-eigh算法实现.md` 与
+`/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/_原始材料/aclsolverCheevj_task_doc.md`。
+
+## 你的唯一交付物
+`/home/wzh/go/cannjudge/eigh/docs/技术选型-v1.md`（唯一写区 = 该文件）
+
+## 必须回答的问题（每条给出**裁定 + 理由 + 定量依据**）
+
+1. **算法裁定**：Jacobi（two-sided, round-robin）vs Householder 三对角 + 隐式 QL vs two-stage。针对判分口径（正交性 ‖QᵀQ−I‖_F ≤1e-4 + 重构误差 ≤1e-4·‖A‖_F，不比对特征向量元素）给出首版裁定与二阶段路线。给出 float32 下正交性误差的量级估算。
+2. **精度策略**：
+   - 收敛判据（offdiag 范数 / max offdiag，内部 tol 取多少才能对 1e-4 门槛留 10× 余量）
+   - 旋转参数数值稳定式（τ, t, c, s 的防溢出/防下溢写法，给出公式与边界处理）
+   - 特征值排序算法（在 Ascend C Vector 上怎么做：双调排序/冒泡/向量化）+ Q 列同步置换
+   - 最大 sweep 数（结合官方 Cheevj ≤100 与 cuSOLVER 默认 100 / 样例 15）
+3. **分核与 Tiling 方案**（给出**可直接写进 kernel 的常量与公式**）：
+   - MIX AIC 1:2：VEC 做旋转+Q 累积、CUBE 做 V·Q GEMM 的具体切分
+   - `strideN = ceil(n,128)`、`srcN = lda`、`aN = ceil(n,8)`、`numBlocks = GetCoreNumAic()`
+   - UB 驻留行数（⚠️ 官方设计写 192KB、另一来源 910B UB=256KB——给出两个方案并标注待实测）
+   - TbufPool 划分数（4 行 + 2 tmp）
+   - batch ≤64 与 n≤512 的两档处理策略
+4. **访存优化四板斧**的落地顺序（一次 DataCopy 多行多做旋转 / DataCopyPad 非对齐 / 双缓冲 / 多核均分），并估算每项收益量级。
+5. **性能目标与验收**：官方 Cheevj 目标 0.8×A100（n=512 时 A100 21.13ms）→ 折算到本题（batch≤64）的可接受首版耗时量级。
+6. **风险清单**：Top 5 技术风险 + 止损办法。
+
+## 硬要求
+- 报告 ≥200 行，含公式与伪码块；所有参数给"取值 + 出处 + 是否待实测"
+- 给出**首版实现的函数级结构**（op_host tiling 函数签名、kernel 主循环结构），供 Claude Code 骨架直接落地
+- 末尾写 `## 交接说明`
+
+exec
+/bin/bash -lc 'cat /home/wzh/go/cannjudge/eigh/TASK-BRIEF.md' in /home/wzh/go/cannjudge/eigh
+ succeeded in 0ms:
+# CANNJudge eigh 攻坚 · 共享任务上下文（所有执行体必读）
+
+> 生成：2026-10-10 · 指挥官：Reasonix（主 Agent）· 队伍：U-Illll 的队伍（GitCode: U-Illll）
+> 预赛截止 **2026-11-06 12:00**（北京时间）· 决赛 11-15 广州
+
+## 0. 总目标（本轮 30-60 分钟冲刺的任务面）
+
+**为 eigh 算子产出：① 调研报告 ② 技术选型报告 ③ 工程框架骨架（可 CPU 域编译） ④ CPU 参考实现与泛化用例集。**
+本轮不是最终交付，是"把 P1 生成阶段的底座一次性铺好"，让后续迭代有真东西可改。
+
+## 1. 赛事与赛题（必须严格遵守的约束）
+
+- 赛事：昇腾AI行业创新大赛——2026电力行业算子专场（CANNJudge 平台评测）
+- 技术栈：**CANN 社区版 9.0.0 + Ascend 910B（dav-2201）+ Ascend C 语言**
+- 主攻题：**eigh（实对称矩阵谱分解）**——全站 40 队尝试仅 5 队 Pass，是最大窗口；"做对"即护城河
+- 提交：每天 ≤50 次；**最新提交计榜**（编译错误也会覆盖，提交前必须本地验证）
+- 禁止：调用完整对称特征分解实现（含任何 `/aclnn` 分解类接口）、CPU 回退、只输出部分特征对
+
+### 1.1 eigh 精确接口契约（题面原文要点）
+
+- 输入：`A` 形状 `[*, n, n]`，float32；`n ∈ [1,512]`；batch ∈ [1,64]
+- 属性：`UPLO ∈ {'L','U'}`，默认 `'L'`
+- 输出：`eigenvalues` `[*, n]` float32 **非降序**；`eigenvectors` `[*, n, n]` float32，**特征向量按列存放**
+- **UPLO 补全规则**（关键，不是逐元素读全矩阵）：
+  - `UPLO='L'`：`A_eff = tril(A) + tril(A,-1)ᵀ`
+  - `UPLO='U'`：`A_eff = triu(A) + triu(A,1)ᵀ`
+  - 未选中的三角**可以是任意垃圾大值，不得读取/平均化**
+- 特征值互不相同（最小间隔 ≥ 1e-4·‖A_eff‖₂）→ 无需处理重根
+- **判分判据**：特征值逐元素 `atol ≤ 1e-4`、`rtol ≤ 1e-4`；特征向量**不逐元素比较**（有整列变号自由度），改为：
+  - 正交性 `‖QᵀQ − I‖_F ≤ 1e-4`
+  - 重构误差 `‖A_eff − Q·diag(λ)·Qᵀ‖_F ≤ 1e-4·‖A_eff‖_F`
+- 12 个 testcase，精度全过才计分（0/1 门禁），分数为性能函数
+
+### 1.2 已确定的战术决策（不要推翻，除非有硬证据）
+
+- 首版算法 = **Jacobi 旋转法（two-sided，round-robin 配对）**——判分看正交性+重构误差，Jacobi 每步精确正交变换最稳；工程 bug 面最小
+- 对齐官方 `aclsolverCheevj`（Hermitian 版，实对称是其特例）设计：**MIX AIC 1:2——VEC 做旋转+Q 累积 / CUBE 做 V·Q GEMM**
+- 二阶段（性能）才考虑 Householder 三对角+隐式 QL——**首版不做**
+- 合规红线：全部数值步骤自研，可借用最基础原语（matmul 等）
+
+## 2. 环境与坐标（本机实测）
+
+| 项 | 值 |
+|---|---|
+| 工作目录（本轮唯一写区） | `/home/wzh/go/cannjudge/eigh/` |
+| CANN 9.0.0 安装 | `/home/wzh/go/ascend`（全组件+simulator+CPU 调试库；Ubuntu 已装成功） |
+| 环境激活 | `source /home/wzh/go/ascend/cann/set_env.sh` |
+| 编译器 | bisheng（clang 15.0.5）；`msopgen` / `cannsim` / `ccec` 在场 |
+| python | 系统 `python3` 3.14.4；备用 `/home/wzh/go/python313/bin/python3.13`（已软链 python3.13） |
+| CPU 域编译 | `cmake -B build -DCMAKE_ASC_RUN_MODE=cpu -DCMAKE_ASC_ARCHITECTURES=dav-2201` |
+| 910B 云算力 | 赛事邮件申请中；备选 CANNLab / hidevlab 100h / 启智 |
+| 官方任务书（Cheevj） | `/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/_原始材料/aclsolverCheevj_task_doc.md` |
+| 目标卡 v1 | `/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-目标卡/目标卡-v1-草案.md` |
+| 已有调研报告 | `/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/R1~R5*.md` |
+| P0a 简报 | `/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0a-调研/0*.md` |
+
+> **必读**：动手前先读上面 4 个坐标里的相关文件（尤其 R1生态/R2算法 与 官方 Cheevj 任务书）。
+> 网络：可访问外网，但 Google/Bing 对华为站点索引差；GitCode 偶发限流。
+
+## 3. 分工与写区（严禁越界写别人的目录）
+
+| 执行体 | 任务 | 唯一写区 |
+|---|---|---|
+| **dsh** | 调研：Ascend C 工程范式 + 无 NPU 开发验证链 + 可复用资产 | `docs/调研-AscendC工程范式.md` |
+| **codex** | 技术选型：算法裁定 + 精度/排序策略 + 分核 tiling + 性能路径 | `docs/技术选型-v1.md` |
+| **Claude Code** | 工程框架骨架（可 CPU 域编译） | `src/**` |
+| **pi** | CPU 参考实现 + 泛化用例生成 + 数值自检 | `ref/**` |
+| **Reasonix（主）** | 契约、集成、审阅、关键骨架补齐 | `README.md` + 集成 |
+
+## 4. 交付纪律（所有执行体）
+
+1. **先读后写**：先读 §2 坐标里的资料，再动手；禁止臆测 API/路径/文件结构
+2. **可持续**：每份产出必须能被下一个执行体直接消费（引用文件用绝对路径）
+3. **实证**：任何"跑通了/验证了"必须有命令 + 输出证据；跑不通就如实写"未验证 + 卡点"
+4. **不越界**：只写自己写区；需要别处信息就写入自己的报告里作为"请求"
+5. **落盘即完成**：产出写进指定文件，最后在文件末尾加 `## 交接说明`（给主 Agent：完成了什么/未完成什么/下一步）
+6. **禁止**：把密钥/Cookie 原文写进报告；调用需要授权的接口
+
+exec
+/bin/bash -lc 'cat "/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/R2-fleet-eigh算法实现.md"' in /home/wzh/go/cannjudge/eigh
+ succeeded in 0ms:
+# P0b 调研 · R2 · eigh 算法实现级：并行 Jacobi / 三对角化 / 批量小矩阵 / 精度工程
+
+> 只读调研（R2 subagent，2026-10-08）· 服务对象：eigh 任务（实对称谱分解，n≤512、batch≤64、float32，Ascend 910B + Ascend C 自研）
+> 检索路径：NVIDIA cuSOLVER 官方文档全文 + 官方样例源码；rocSOLVER 开源源码逐行；MAGMA 主线源码；LAPACK/ScaLAPACK 源码与官方文档；arXiv + Semantic Scholar 论文检索；PyTorch 源码（批量 eigh 调度）；Bing 昇腾侧公开检索。
+> 可信度标注：★★★ = 官方文档 / 主仓源码级事实；★★ = 同行评审论文/经典教材；★ = arXiv 预印本或社区材料。检索失败/未证实的条目在本报告内明示。
+
+---
+
+## 0. 先行结论（给决策用的五条）
+
+1. **工业界对"批量小矩阵"的默认选择就是 Jacobi**：PyTorch CUDA 上 `linalg.eigh` 一律走 `cusolverDn(S/D)syevjBatched`（含 batch=1），参数为默认机器精度 tolerance + 100 sweeps 上限、强制升序排序——与我们首版 Jacobi 路线一致。
+2. **cuSOLVER syevj 的收敛判据是相对 Frobenius 判据** `‖E‖_F ≤ eps·‖A‖_F`（E=非对角残差），文档明示"观测 15 sweeps 足够达到机器精度、Jacobi 二次收敛、精度不与 sweeps 成正比、要保精度应只配 tolerance"。官方样例用 `tol=1e-7, max_sweeps=15`。
+3. **rocSOLVER 的 syevj 是完整可读的开源实现**（Brent–Luk 系两-sided Jacobi）：静态 top/bottom 配对表 + 每 sweep 轮转公式、LAPACK `lartg` 求 2×2 旋转、先列后行旋转并显式置零、每 sweep 重算非对角范数、O(n²) 选择排序；大 n 走**多 kernel 分块流水**（对角块分解→对角旋转→非对角块对分解→非对角旋转，device 端计数器同步）。这是本报告最有价值的"可抄工程骨架"（算法级参考，非代码级复制）。
+4. **精度余量核算成立**：判分门槛 `‖QᵀQ−I‖_F ≤ 1e-4`、重构 `≤1e-4‖A‖_F`，而 fp32 下 Jacobi 的正交漂移是每旋转 ~eps 级累积（O(sweeps·n·eps)，n=512、~10 sweeps 时约 1e-5 量级），**比 Householder 三对角化路线（Q 累积 n 次反射）明显更稳**；Demmel & Veselic 1992 的结论"Jacobi's method is more accurate than QR"是理论依据。三对角化路线若做性能二阶段，GPU 界现在是 **two-stage（Bischof–Sun–Lang）+ bulge chasing 并行化**，且 2024 年新论文（arXiv:2410.02170）给出了把"带宽 b 与块大小解耦"的 DBR 算法，但明确面向 5 万阶以上大矩阵——**n≤512 不适用，不作主力**。
+5. **批量场景的工程技巧有三级**：(a) 批量向量化 2×2 EVD（Novaković, arXiv:2202.08361，AVX-512 实测；收敛判定用 bitmask 跳过"已数值正交"的对）；(b) 分块 Gram + 内层小 eigh 的块 Jacobi（MAGMA 2.10 `zgesvj_batched`，含"内层精度随 sweep 逐步收紧"与"已收敛子问题 mask 跳过"两个可直接借用的机制）；(c) 把小矩阵 pack 成大矩阵对角块、关闭排序（cuSOLVER 官方文档明示的技巧，适合把 batch 摊到一个大 kernel 内）。
+
+---
+
+## 1. 路线 A：并行 Jacobi（实现级清单）
+
+### A1. cuSOLVER syevj / syevjBatched —— 官方算法与参数（★★★）
+
+- 链接：https://docs.nvidia.com/cuda/cusolver/index.html （章节 2.4.3.14 cusolverDn<t>syevj()、2.4.3.16 syevjBatched()、2.4.1.27~31 syevjInfo 系列、2.4.1.25 CreateSyevjInfo）
+- 官方样例源码：https://github.com/NVIDIA/CUDALibrarySamples/blob/master/cuSOLVER/syevj/cusolver_syevj_example.cu
+- **可借鉴点（本次从文档与样例中核实的一手事实）**：
+  - 迭代模型：`V^H A V = W + E`，W 对角、E 对称无对角；迭代中 `‖E‖_F` **单调下降**；停止条件 `‖E‖_F ≤ eps·‖A‖_F`（eps=用户 tolerance，默认机器精度）。
+  - 参数默认值：tolerance = machine accuracy；max_sweeps = **100**；"实验表明 **15 sweeps 足够**收敛到机器精度"；"Jacobi 是二次收敛，精度不与 sweeps 成正比，保精度应配置 tolerance 而非 sweeps"；不收敛时 `info = n+1`。
+  - `cusolverDnXsyevjGetResidual` 返回 `‖E‖_F`（文档写明 residual 是 E 的 Frobenius 范数，**不是单个特征值的精度**）；`GetSweeps` 返回实际执行 sweeps 数。
+  - `syevj` 总是升序排序；`syevjBatched` 默认升序，可用 `SetSortEig(0)` 关闭排序；batched 不支持 GetResidual/GetSweeps（文档原话：用户需自行计算残差）。
+  - 批量接口形态：所有矩阵同 n、packed 连续（`A_k(i,j)=A[i+lda*j+lda*n*k]`），W 连续 `W_k(j)=W[j+n*k]`，info 为长度 batch 的数组逐矩阵报状态。
+  - 文档明示的一个技巧：**"把若干小矩阵 pack 到某一大矩阵的对角块内、关闭排序，即可分离各小矩阵的谱"**——批量打包路线的官方背书。
+  - 官方样例参数与自检：`tol=1e-7`、`max_sweeps=15`、结束后核对 `info`、打印 `GetSweeps` 与 `GetResidual`，样例注释把 residual 写作 `|A − V·W·V**H|_F`（与比赛重构判据同构，可直接照抄自检流程）。
+- 可信度：官方文档 + 官方样例源码（★★★）。文档未公开 syevj 内部的 one-sided/two-sided 选择与配对细节（属实现秘密）。
+
+### A2. rocSOLVER syevj —— 开源、逐行可读的两-sided Jacobi（★★★ 源码级）
+
+- 链接（develop 分支）：https://github.com/ROCm/rocSOLVER/blob/develop/library/src/lapack/roclapack_syevj_heevj.hpp （95KB 单头文件，kernel+device 函数+host launcher 全在内）；薄 API 层见同目录 `roclapack_syevj_heevj.cpp`
+- 头注释自述：*"We use top/bottom pairs to obtain i's and j's that do not conflict, and cycle them to cover all off-diagonal indices"*——**并行配对策略的官方叙述**。
+- **可借鉴点（本次逐段核实）**：
+  1. **小矩阵路径（n ≤ SYEVJ_BLOCKED_SWITCH）**：单 kernel；`grid=(1,1,batch)`、block=`SYEVJ_BDIM=1024` 线程排成 `ddx×ddy` 二维；每线程负责一对旋转与一部分行列更新。
+  2. **配对轮转**：kernel 前置 kernel 初始化 top/bottom 数组（初始对 (0,1),(2,3),…）；每 sweep 外层 `k=0..even_n-2` 循环，内层并行 `count=ceil(half_n/ddx)` 对；旋转完成后按**固定公式**轮转配对（源码中形如 `top[kx] = i + ((i%2==0)? -2: 2)`、边界 i∈{2, even_n-1} 特判）——**配对序列可离线预计算成表**，这对 Ascend C 的静态调度非常友好。
+  3. **2×2 旋转求取**：`mag=|aij|`；守卫 `mag*mag < small_num → (c=1,s=0)`；否则 `g=2*mag`、`f=Re(a_jj−a_ii)+sign(f)*hypot(f,g)`，再调 LAPACK 稳定形式的 `lartg(f,g,c,s,r)`，`s1 = s*aij/mag`（复数相位并入 s）。即：**子问题构造 + LAPACK lartg 稳定公式**，是 fp32 下避免 c²+s²≠1 漂移的正确姿势。
+  4. **施加顺序**：一个旋转 = 先右乘 J（更新列 i/j，同时更新 Q 的对应两列）→ 再左乘 Jᵀ（更新行 i/j）→ **显式把 a_ij、a_ji 写 0**（"round aij and aji to zero"）。列/行更新内部按 2 列展开（y1,y2=y1+1）。
+  5. **收敛控制**：`while (sweeps<max_sweeps && local_res > tolerance)`，其中 `tolerance=(local_res+local_diag)*abstol*abstol`（即 `‖offdiag‖_F² ≤ abstol²·‖A‖_F²`）；`atol = (abstol<=0 ? eps : abstol)`；每 sweep 末**重算** off-diagonal 平方 Frobenius 范数（不滚动更新，防漂移）；`residual=sqrt(local_res)` 输出。
+  6. **排序**：finalize kernel 里用**单线程 O(n²) 选择排序** + 列交换（偶数特征值交换 W 并 swap A 的两列）。n≤512 时这个 O(n²) 串行循环值得在 Ascend 上替换为向量化排序。
+  7. **大 n 路径（blocked）**：把矩阵按 `nb_max=BS2` 分块，每 sweep 多个 kernel 流水：`init`（拷贝 Acpy、求初始范数、初始化块对 top/bottom）→ `diag_kernel`（各对角块内 Jacobi 分解）→ `diag_rotate`（把对角块旋转应用到全矩阵行/列 + 累积）→ `offd_kernel`（**非对角块对**的 2×2 块 Jacobi 分解，按 top/bottom 块对）→ `offd_rotate`（应用块间旋转）→ 循环；用 device 端 `completed` 计数器跨 sweep 判断"全 batch 收敛"以减少 host 同步；共享内存按需装 J 矩阵（2nb×2nb）或只装 A 块。**这是"块 Jacobi"完整工程蓝图的唯一开源参照**。
+  8. 头注释引用的理论来源：Golub & Van Loan《Matrix Computations》3rd ed. §8.4；Hari & Kovač (2019) *On the Convergence of Complex Jacobi Methods*（复 Jacobi 收敛性；我们只做实对称，可作旁证）。
+- 可信度：AMD 主线开源库源码（★★★）；实现细节与代码一致，可作为我们实现时的"对照答案"（注意合规：算法思路借鉴，代码自研）。
+
+### A3. MAGMA：gesvj 与 gesvj_batched（批量块 Jacobi 的工程范式）（★★★ 源码级）
+
+- 链接：源码 https://github.com/icl-utk-edu/magma/blob/master/src/zgesvj_batched.cpp （2.10.x，作者 Ahmad Abdelfattah，1627 行；同目录另有 `zgesvj_qr_batched.cpp`——**QR 预条件版**）；官网 https://icl.utk.edu/magma/
+- **可借鉴点（已核实）**：
+  1. 批量 one-sided Jacobi 的块化：列分块（nb），一次取块对 (j,k)，用 **GEMM 造 3 个 Gram 块**（`AjxAj, AjxAk, AkxAk`），把"块间旋转"化为**局部 Hermitian 特征问题**，直接调用 `heevj_batched`（内部 eigensolver）求解，再用 HERK/GEMM 更新——**把 Jacobi 的旋转求解外包给小型 eigh**，天然矩阵乘化（对 NPU 友好）。另加了 `heevj_max_sweeps`（内层 solver 的 sweep 上限）。
+  2. **内层精度动态收缩**：`heevj_tol[next]=max(heevj_tol[current]/heevj_tol_scal, heevj_tol_min)`——早期 sweep 内层用松容差（省算力），随外层收敛逐步收紧。
+  3. **逐子问题收敛掩码**：`ws_eig_mask`/`dnot_converged` 标记已收敛子问题，后续 kernel 直接跳过（配合 `flat_batchCount=sub_batch*×batchCount` 分片执行）。
+  4. `sub_batch` 参数化（把大 batch 切小批量在 stream 里滚动），`iter_per_sweep`（每 sweep 的块对内迭代数）等参数面。
+- 可信度：主线开源库源码与官方文档（★★★）。注意 gesvj 面向 SVD，但块化技术可直接映射到 eigh 的块 Jacobi。
+
+### A4. Brent & Luk 1985 —— 并行 Jacobi 的奠基论文（★★ 经典；正文获取受限）
+
+- 链接：https://doi.org/10.1137/0906007 （SIAM J. Sci. Stat. Comput. 6(1), 1985, "The Solution of Singular-Value and Symmetric Eigenvalue Problems on Multiprocessor Arrays"）
+- 说明：SIAM 正文付费；Cornell ecommons 有 OA 副本（https://ecommons.cornell.edu/... ）但被 AWS WAF 拦截（本次实测拿到的是人机验证页），Unpaywall 判定 closed；因此本报告的技术要点来自出处明确的二手（rocSOLVER 头注释、Novaković 论文对 Brent–Luk 策略的引用与比较、cuSOLVER 文档对 Jacobi 并行性的叙述）。
+- **已可确证的可借鉴点**：并行 Jacobi 的 **循环配对（cyclic / odd–even 轮转）** 与 one-sided SVD 的列对 Gram 处理；"每 sweep 内不相交配对可完全并行"是该家族所有实现的骨架（rocSOLVER 明确采用）。
+- 待办（可选）：通过机构/馆际渠道补齐 PDF 原文核对 2×2 旋转分组公式的原始写法。
+
+### A5. 混合精度预条件 Jacobi（Zhiyuan Zhang & Zheng-Jian Bai）（★ 预印本）
+
+- 链接：https://arxiv.org/abs/2211.03339 （The mixed precision preconditioned Jacobi method / v2 标题为 mixed precision Jacobi method）
+- **可借鉴点（已核实）**：
+  - Algorithm 4.1：(1) 低精度（υ）先算一次特征分解得近似特征向量矩阵 Z；(2) 用**高精度（ω≪υ）modified Gram–Schmidt 正交化** Z 得到高精度正交矩阵 Q；(3) 以 Q 为初值，令 T=QᵀAQ 做 Jacobi（充分条件成立时保持二次收敛）；含单步/单 sweep 舍入误差分析。
+  - 论文给出正定矩阵的替代收敛判据：`|a_ij| ≤ ν·sqrt(a_ii·a_jj)`（与条件数成比例的精度控制，Drmac–Veselic 家族）。
+  - 姊妹工作：Gao et al. 的混合精度 Jacobi SVD（x86 约 2× 加速）；对昇腾的启示是"低精度初值 + 高精度修正"原则上可用（910B 有 fp16 cube），但**首版不建议**（工程风险大）。
+- 可信度：arXiv 预印本（作者为数值代数活跃学者）。
+
+### A6. Novaković：批量 2×2 Hermitian EVD 的向量化（★ 预印本；含可直接套用的算法细节）
+
+- 链接：https://arxiv.org/abs/2202.08361 （Vectorization of a thread-parallel Jacobi SVD method，v4）
+- **可借鉴点（已核实）**：
+  1. 把成千上万个 **2×2 实/复对称子问题批量向量化求解**（AVX-512 实现 + 数据布局），并给出几乎所有分支的掩码/选择式写法（含符号、退化、守卫）——这正是 Ascend Vector 单元上"每 sweep 同时解 n/2 个 2×2 子问题"的最贴近参考。
+  2. **收敛判据的向量化**：`fl(|g_q* g_p|) < fl(ε√m)` 即"已数值正交则跳过该对"，结果编码为 **bitmask** 并统计需变换的对数（论文 Algorithm 5）——Ascend 上可等价用 mask/select + ReduceSum 实现。
+  3. **几乎精确缩放（almost exact scaling）**与无溢出设计（附录含"不溢出的 Frobenius 范数向量化计算"、补偿求和、向量化排序）——fp32 下防上/下溢的工程细节。
+  4. "无条件数值再现性"（顺序/线程数无关的确定性输出）——对比赛无关但利于调试。
+  5. 论文指出 LAPACK gesvj 的默认上限 `S=30 sweeps` 可能不够——**sweeps 上限不要小于 ~30，且应以收敛判据为主**。
+- 可信度：arXiv 预印本，作者为 GPU Jacobi 系列工作的主要作者。
+
+### A7. Novaković：层级分块 Jacobi SVD（pivot 策略家族）（★ 预印本）
+
+- 链接：https://arxiv.org/abs/1401.2720 （A hierarchically blocked Jacobi SVD algorithm for single and multiple GPUs）
+- **可借鉴点（已核实）**：
+  1. **分层分块结构对应内存层次**（寄存器/共享内存/全局）——Ascend 上对应 UB/（L1 若可用）/GM 的层级设计。
+  2. **并行 pivot 策略的形式化**：even n 时每 p-step 恰有 `t=⌊n/2⌋` 个不相交对、共 `s=n−1` 个 p-step；用"最大独立集(MIS)的字典序生成"来构造**最接近行/列循环序的 p-strategy**，实验显示这批新策略优于 Brent–Luk 与 modified modulus 策略（收敛速度/精度指标）。
+  3. 对 n≤512 的实务含义：**配对表不是随便定的**，可以按"接近行循环序"离线生成并固化成常量表。
+- 可信度：arXiv 预印本（作者系该系列作者，Zagreb 大学）。
+
+### A8. GPU 上的 hyperbolic SVD（对称不定问题的 Jacobi 家族）（★ 预印本）
+
+- 链接：https://arxiv.org/abs/1008.1371 （A GPU-based hyperbolic SVD algorithm, Novaković & Singer）
+- 价值定位：对称不定特征问题的最后阶段算法（此题用不到）；作为"GPU Jacobi 血统"的背景引用即可。
+
+### A9. 批量小矩阵工程的其余证据点
+
+- 批量 QR/SVD on GPUs（Boukaram, Turkiyyah, Ltaief, Keyes）：https://arxiv.org/abs/1707.05141 —— one-sided Jacobi 作为批量小矩阵 SVD 的 building block 的 kernel 级组织（★）。
+- 2026 最新批量 SVD 求解器（Abdelfattah & Fasi）：https://arxiv.org/abs/2601.17979 —— 批量场景的现代设计与浮点精度处理，值得在批量化调优阶段参考（★）。
+- PyTorch 调度源码（★★★）：https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/native/cuda/linalg/BatchLinearAlgebraLib.cpp —— `linalg_eigh_cusolver` 在非 ROCm 路径**统一调用 syevjBatched**（注释明确：默认 tolerance=机器精度、sweeps 上限 100，代码里 `SetSortEig(1)`）；ROCm 路径 batch>1 时走 `rocsolver_syevd_strided_batched`。这直接验证了"batch 场景用 Jacobi batched"是工业默认。
+
+---
+
+## 2. 路线 B：三对角化变体（可块化成矩阵乘的路线）
+
+### B1. LAPACK 经典链路（★★★，P0a 已列，补充两点）
+
+- 主链：`sytrd`（Householder 三对角化）→ `dsteqr`（隐式 QL/QR，迭代上限 30N，输出升序）→ `ormtr/orgtr`（回代 Q）。源码 https://raw.githubusercontent.com/Reference-LAPACK/lapack/master/SRC/dsteqr.f 。
+- 补充：LAPACK 3.12 起提供 `?syev_2stage/?syevd_2stage/?syevr_2stage` 系列框架接口（two-stage 化）；本团队若走此路线应直接对齐 two-stage 语义。
+
+### B2. ScaLAPACK pdsyev 系列（★★★ 源码级）
+
+- 官方页：https://www.netlib.org/scalapack/ ；源码 tarball：https://www.netlib.org/scalapack/scalapack-2.2.0.tgz （本次已下载核实）
+- **已核实的调用链**：`PDSYEVD` = `PDSYTRD`（三对角化）→ `PDSTEDC`（divide & conquer）→ `PDORMTR`（回代）；并对输入做 **`PDLASCL` 缩放保护**（SIGMA），防溢出/下溢——分布式实现里"先缩放再分解"的工程惯例值得我们照抄（对 ‖A‖ 量级敏感的 float32 尤其）。
+- `PDSYEV` 同构（QR 类 tri-solver），`PDSYEVD` 是"推荐序列"（文档原话："by calling the recommended sequence of ScaLAPACK routines"）。
+- 可借鉴点：pdsyevd 的**两级并行分解（2D block-cyclic）不是我们的形态**（单机单 NPU），但其"三对角化 = BLAS-3 化 + 缩放 + 分治"的三件套是路线 B 的标准坐标。
+
+### B3. ELPA / ELPA2（含 GPU 版）：two-stage 的工业级实现（★★★ 官网 + ★ 论文）
+
+- 官网：https://elpa.mpcdf.mpg.de/ ；GPU-ELPA2 论文：https://arxiv.org/abs/2002.10991 （Victor Wen-zhe Yu, Jonathan Moussa, Pavel Kůs, Andreas Marek, Peter Messmer, Mina Yoon, Hermann Lederer, Volker Blum）
+- **可借鉴点（已核实）**：
+  1. ELPA2 五步：full→band（BLAS-3，主力）→ band→tridiag（bulge chasing，Householder 向量长 b）→ 三对角特征解（D&C，可只算部分特征向量）→ 两次回代（tridiag→band→full）。**回代是 ELPA2 最耗时部分**（全部特征向量时）。
+  2. 回代 CUDA kernel 的组织：**一个 block 负责一个特征向量、一个 thread 管一个元素**，Householder 序列从右到左作用，逐次上移工作窗口（源码级描述在论文 §3.2/Fig.4）——这种"列并行 + 元素并行"映射可直译为 NPU 的向量化列处理。
+  3. 参数经验：semi-bandwidth 取 **32 的倍数**（避免 warp divergence；推荐 32/64/128）；block size 在 2–128 区间近优、超过 128 恶化（因未 GPU 化的 band→tridiag 成本随 b 增长）。
+  4. 结论性判断（对我们的意义）：two-stage 优势随矩阵规模增大才显现（数万阶），**n≤512 用 one-stage/直接法即可**；two-stage 的真正卖点是把 O(n³) 部分变为 GEMM。
+- 混合精度旁支：https://arxiv.org/abs/1806.01036 （ELPA-AEO/ESSEX-II 混合精度经验）——低精度用于不敏感阶段、迭代精化保精度，与本任务 fp32 单精度场景的"内部少量更高精度修正"思路同源（★）。
+
+### B4. Two-stage 的 2024 年加速器专攻：DBR（★ 预印本，含强工程细节）
+
+- 链接：https://arxiv.org/abs/2410.02170 （Hansheng Wang et al., *Extracting the Potential of Emerging Hardware Accelerators for Symmetric Eigenvalue Decomposition*）
+- **可借鉴点（已核实）**：
+  1. 现状诊断：H100 上 EVD 利用率 <3%，三对角化占端到端 >90% 时间；SBR 的瓶颈是把带宽 b 与块大小 nb 绑定（b=nb），导致 syr2k 数据强度不足（memory-bound）。MAGMA 默认 b=128/256，其测得 H100/A100 上 b=64 最好。
+  2. 提出的 **DBR（Detached Band Reduction）**：解耦 b 与 nb（如 b=32、nb=1024）→ trailing update 的 syr2k 更方、更强；再配更小的 b 降低后续 bulge chasing 复杂度。tridiagonalization 加速 10.1×/7.5×/2.3×（H100/A100/RTX4090 vs cuSOLVER），端到端 4.1×。
+  3. **反驳"bulge chasing 无法加速"的旧论断**：inter-kernel（sweep 间流水）与 intra-kernel（Householder 内）两个并行度可用，GPU 化后较 CPU 快 ~8×。
+  4. 对 n≤512 的适用性判断：论文明确面向 50K 级矩阵；其价值在"若二阶段冲性能，方向是把一切算术块化成 GEMM + 把小工作量的串行段（bulge chasing）交给同一硬件并行化"，而非直接照搬。
+- 可信度：arXiv 预印本（2024-10）。
+
+### B5. Two-stage 源头文献（★★）
+
+- C. Bischof, X. Sun, B. Lang, *Parallel tridiagonalization through two-step band reduction*（ELPA2 论文引用 [14]）；B. Lang, *A parallel algorithm for reducing symmetric banded matrices to tridiagonal form*, SIAM J. Sci. Comput. 14(6), 1993；Bischof–Lang–Sun *A framework for symmetric band reduction*, ACM TOMS 26(4), 2000。
+- 说明：具体 DOI 未在本次检索中逐一打开核对（时间预算），题录来自 ELPA2 论文参考文献（可信）；如需引用请再核。
+
+### B6. 精度理论基石：Demmel & Veselic 1992（★★）
+
+- 链接：https://doi.org/10.1137/0613074 （*Jacobi's Method is More Accurate than QR*, SIAM J. Matrix Anal. Appl. 13(4), 1992；Semantic Scholar 引用数 470+）
+- 要点（学界通识 + 本次来源核验）：Jacobi 对特征向量/特征值的**绝对误差**可达高相对精度的界（即使条件数大）；这是"正确性优先"路线选择 Jacobi 的文献根据。配合 Drmac–Veselic 的 gesvj 系列（LAPACK Working Note #169；本次未拿到可访问 PDF，标为待核）。
+
+---
+
+## 3. 路线 C：批量小矩阵（batch≤64、n≤512）的实现考虑
+
+### C1. 形态与技巧
+
+- cuSOLVER syevjBatched 形态（见 A1）：连续 packed、逐矩阵 info、可选排序；**pack 大对角块的技巧**（官方文档）。
+- MAGMA 的批量工程机制（见 A3）：`sub_batch` 分片、mask 跳过收敛项、内层 tol 动态。
+- 批量 2×2 子问题的向量化（见 A6）：bitmask 收敛判定是"批量跳过"的具体实现。
+
+### C2. 并行策略三选（结合 910B 工程现实）
+
+| 策略 | 描述 | 出处 | 适配度 |
+|---|---|---|---|
+| ① batch 并行 + 矩阵内配对并行 | 每 sweep：batch×⌊n/2⌋ 对旋转；GPU 上 grid.z=batch、block 内 ddx×ddy | rocSOLVER syevj_small | 高（但 NPU 核数少，需"核分片 batch、核内串行/流水矩阵"） |
+| ② 块 Jacobi（块内 Jacobi + 块间 2×2 块问题） | 对角块分解与块间块对交替；块间旋转=小块 eigh | rocSOLVER blocked；MAGMA gesvj_batched | 中（工程量大，作为二阶段） |
+| ③ pack 成大对角块 + 关排序 | 一次 kernel 处理多个小矩阵 | cuSOLVER 文档技巧 | 低-中（排序要补做；块间耦合若按块对处理反而退化） |
+
+### C3. 对 910B 的现实约束（基于公开硬件参数，供实现选型）
+
+- n=512 的 fp32 A 与 Q 各 1MB，超出单核 UB（百 KB 级）→ 必须**分块驻留或按行块切片**；batch=64 全量 A+Q=128MB，必须走 GM。
+- 核数（20 个 AI Core 级）远小于 GPU 的 SM 数 → **batch 维并行优先**（一个核处理 1~N 个矩阵），矩阵内部再用 UB 分块流水；不建议核间协作单矩阵（跨核同步成本高）。
+- 单核内建议流水：MTE2 搬运行块 → Vector 做行/列线性组合 → 双缓冲；旋转标量 c、s 算一次广播。
+
+---
+
+## 4. 路线 D：精度工程（判分导向）
+
+### D1. 收敛判据族（三档，均有出处）
+
+1. **相对 Frobenius**：`‖offdiag‖_F ≤ τ·‖A‖_F`（cuSOLVER 文档的停止条件；rocSOLVER 实现即 `local_res > (local_res+local_diag)·τ²` 时继续）。——首版即用这个，τ 内部取 1e-6~1e-5（比赛门槛 1e-4，留 10× 余量）。
+2. **相对元素判据**：`|a_ij| ≤ ν·sqrt(a_ii·a_jj)`（正定/半正定时与条件数成比例；arXiv:2211.03339 引 Drmac–Veselic）。——可作第二判据或自动 τ 调整的备选。
+3. **数值正交判定（one-sided）**：`fl(|g_q^* g_p|) < fl(ε√m)`（LAPACK gesvj 家族；arXiv:2202.08361 Algorithm 5 的向量化实现）。——two-sided 下不直接用，但其"跳过已收敛对"的 mask 思想可用。
+
+### D2. 残差与 sweeps 的可观测性
+
+- 自实现两个计数器：`residual=‖E‖_F`（sqrt of off-diag squared norm，每 sweep 末重算）与 `n_sweeps`；输出到 host 打印（对齐 cuSOLVER 的 GetResidual/GetSweeps 语义，样例注释把 residual 视为 `|A−VWV^H|_F`）。
+- 比赛判分是 `‖A−QΛQᵀ‖_F ≤ 1e-4‖A‖_F`：注意它与 `‖E‖_F` 的关系——当对角已对，`A−QΛQᵀ` 即非对角残差的旋转回推，量级同 `‖E‖_F`。所以**内部判据与判分判据同源**，可以用 `‖E‖_F` 作为停机代理，再在提交前跑一次精确重构自检。
+
+### D3. 排序
+
+- 输出必须升序（题面）+ Q 列同步置换。rocSOLVER 用 O(n²) 选择排序（串行）；Ascend 建议：n≤512 用**向量化 bitonic/归并排序 + 索引置换**，或"重复 ArgMax/ArgMin 提取 + 列交换"（O(n²) 但每一步是 reduce，天然向量化）。
+- 题面已保证特征值间隔 ≥1e-4·‖A‖₂，无重根病态；排序的比较扰动不构成风险。
+
+### D4. float32 正交性保持
+
+- 事实基础：每个 Jacobi 旋转的 c、s 若用稳定公式（lartg 型，`c=1/√(1+t²)`）计算，`c²+s²−1` 在 fp32 下 ~1 ulp 级；Q 的列是这些旋转的连乘，正交性漂移随(旋转次数)线性累积：**O(sweeps·n)次旋转 × 每次 ~1e-7 → n=512、10 sweeps 时 ~1e-5 量级**（数量级估算 + 文献支持；需在我们实现中实测确认）。
+- 对比：Householder 三对角化要累积 n 个反射，回代再乘，漂移更接近 O(n·eps)~O(n·eps·log n)（n=512 时也是 1e-5 级但常数更大、且依赖实现的中间归一化）；这是"判分以正交性考核"时 Jacobi 更稳的原因（呼应 Demmel–Veselic）。
+- 保险手段（按代价升序）：
+  1. 旋转参数永远由当前 A 的 2×2 子块**重新计算**（Jacobi 天然如此，禁止累乘复用的"递推旋转"）；
+  2. 用 lartg 稳定形式 + 小量守卫（rocSOLVER 有 `small_num` 守卫）；
+  3. 提交前自检 `‖QᵀQ−I‖_F`（一个 Gram 矩阵 kernel + 范数），超阈则报警而非静默；
+  4. 兜底：对 Q 做一次 MGS 再正交化（arXiv:2211 用法）——**注意**：这会改变 Q、破坏与 Λ 的配对一致性，只能作为调试手段/或正交化后重算 A 的表示再验重构，不建议进正式提交路径。
+
+### D5. 数值细节清单（实现时逐条打勾）
+
+- 2×2 旋转稳定公式（Golub & Van Loan 8.4.1：`τ=(a_qq−a_pp)/(2a_pq)`，`t=sign(τ)/(|τ|+√(1+τ²))`，`c=1/√(1+t²)`，`s=t·c`；或等价 lartg 形式）；
+- 溢出防护：a_pq 很小时 `τ` 溢出 → 用 hypot 形式；`g=2|a_pq|`、`f=a_qq−a_pp` + `hypot(f,g)`（rocSOLVER 方案）；
+- 次正规/零值守卫（`small_num`）；
+- 输入缩放：像 PDSYEVD 那样先做 `‖A‖` 均衡缩放（SIGMA→LASCL 思路），把动态范围摊平（防 ‖A‖ 极大/极小时 fp32 上溢/下溢），缩放不改变相对误差判分；
+- 每 sweep 重算范数（不滚动更新）；
+- 迭代上限+info 上报（防止死循环；15~30 合理，别低于 30 太狠——2202 论文提示 gesvj 默认 30 都可能不够）；
+- 确定性：更新顺序固定、避免并行归约的乱序敏感性（调试友好；Ascend 上主要是固定分块顺序）。
+
+### D6. 判分对照表
+
+| 判分项 | 门槛 | Jacobi 预期量级（n=512, fp32, ~10 sweeps） | 余量 |
+|---|---|---|---|
+| `‖QᵀQ−I‖_F` | ≤1e-4 | ~1e-5（估算，需实测） | ~10× |
+| `‖A−QΛQᵀ‖_F/‖A‖_F` | ≤1e-4 | ~sweeps·eps·常数 ≈1e-6~1e-5 | ~10-100× |
+| 特征值 atol/rtol 1e-4 | — | Jacobi 绝对误差 ~eps·‖A‖（Demmel–Veselic 高精度） | 大 |
+
+---
+
+## 5. 对 Ascend C 实现的迁移建议
+
+> 分级：【直采】= 首版直接照做；【备选】= 视进度启用；【进阶】= 性能二阶段/研究项。所有建议基于上文已核实来源，实现须全自研（合规红线见 P0a：禁调 `/aclnn` 分解类接口、禁现成实现、禁 CPU 回退）。
+
+### 5.1 算法骨架（首版）【直采】
+
+1. **two-sided Jacobi + 静态配对表**：按 rocSOLVER 思路，host 侧预计算 top/bottom 配对序（初始 (0,1),(2,3),…，每轮固定轮转公式；n≤512 → 半表 ≤256 项，用 int16/int32 常量表或 SmallVector 存 UB/GM），kernel 内按表驱动，无动态搜索。
+2. **每对旋转**：子块 (i,j) → 求 c、s（D5 稳定公式 + 守卫）→ 右乘更新列 i/j（含 Q）→ 左乘更新行 i/j → 显式置零 a_ij=a_ji。
+3. **收敛控制**：每 sweep 末向量化规约 `‖offdiag‖_F²`（UB ReduceSum），判据 `‖off‖_F ≤ τ·‖A‖_F`（τ=1e-6~1e-5），双保险：另加 `max|a_ij| ≤ τ2·√(a_ii a_jj)` 或固定 `max_sweeps=30` 上限 + info 上报。
+4. **排序**：收敛后向量化排序（bitonic 对 (λ, idx) 打包排序或逐次 ArgMin 提取 + 列交换），输出升序 λ 与按列 Q。
+5. **UPLO 语义**：只在读入阶段按 UPLO 补全 A_eff（对应下/上三角，另一三角不读），之后全程对称维护。
+
+### 5.2 Ascend 映射要点【直采/需实验】
+
+1. **2×2 子问题批量向量化**（A6 直译）：一个 tile 内对所有活跃对并行计算 f、g、hypot、c、s（Select 处理 sign/守卫/退化），产出 (c,s) 向量；然后按对施加更新。
+2. **更新计算的两种等价写法**（选一实现）：
+   - 写法一（rocSOLVER 式）：列更新 + 行更新两次遍历。行主序布局下，列更新=两行的线性组合（连续 512 长度向量，MTE2/Vector 友好）；行更新=两列元素（跨步）合并——**跨步访问是主要代价**，用"按行块搬运 + UB 内转置块"或"只维护对称三角"缓解。
+   - 写法二（rank-2 融合）：`(JᵀAJ)` 的非对角行/列可写为对 A 的 rank-2 更新 + 对角修正（数学等价），单次遍历完成，向量长度更好；浮点上与两次旋转有微小差异（可接受，但需实测正交性）。
+   - 建议首版用写法一保真（与 rocSOLVER/cuSOLVER 数值行为对齐），性能版再试写法二。
+3. **分块驻留（n=512 关键）**：【备选】
+   - 方案 a（简单）：行带切片。旋转对 (i,j) 的行/列更新需要整个矩阵，所以 kernel 组织为"外层对序、内层行带循环"，行带在 GM/UB 间流水（双缓冲），每次迭代一个旋转对全矩阵扫一遍。算术强度不高但逻辑简单、易正确。
+   - 方案 b（rocSOLVER blocked 简化版）：对角块 Jacobi（块内 n_b=128，UB 内放下 128×128 fp32=64KB）与块间 2×2 块旋转交替（块间问题用小 eigh/Gram 求解，MAGMA 风格）。工程量大，【进阶】。
+4. **并行划分**：【直采】batch 维优先（64 个矩阵 → 20 核级分片，每核 3~4 个矩阵轮转；若 grid dim 支持 batch 维就按核映射）；同一时刻每核独立处理一个矩阵（避免跨核同步），核内串行 sweep + UB 流水。
+5. **重排序=最后一步**：排序 kernel 独立于 Jacobi 主循环，只做一次（n≤512 成本可忽略）。
+6. **残差自检 kernel**（与判分同源）：`‖A−QΛQᵀ‖_F` 用分块累加（Q·diag(λ)·Qᵀ 不能显式成形，按行块算 R=A_rowblock − Σ_k q_k λ_k q_kᵀ 的分块形式），同时算 `‖QᵀQ−I‖_F`（Gram 块 + 范数）。【直采】用于开发期调试与提交前自检（CANNJudge 提交 skill 要求自检）。
+
+### 5.3 性能二阶段（如需冲榜）【进阶】
+
+1. **块 Jacobi**（rocSOLVER blocked / Magma gesvj_batched 路线）：块间旋转 = 小块 eigh（2nb×2nb）→ 全部化为 GEMM/向量 kernel；注意块间旋转的求取本身可用小规模 Jacobi 递归（"Jacobi on blocks"）。
+2. **fp16 预条件**（arXiv:2211）：910B 的 fp16 cube 上先算低精度特征向量 → fp32 MGS 正交化 → 作为初值；可显著减 sweeps（需研究 NPU 上低精度 eigh 的可行替代：如用 fp16 跑少量 Jacobi sweep 代替"低精度 eigh"）。
+3. **重排为 rank-2 更新 + 更大的向量长度**（5.2-2 写法二）+ 提高 UB 利用率的双缓冲/多缓冲。
+4. **多矩阵同时驻留**：batch 内多个小矩阵合并到一次 MTE2/Vector 调度（packing），减少固定开销（小 n 时固定开销占比高）。
+5. two-stage/DBR（路线 B）**不作为** n≤512 的选项（论文证据表明适用域是 1e4~1e5 阶），但可保留 `sytrd + steqr` 作为"泛化性验收"的备选知识储备。
+
+### 5.4 数值 debug 清单（照 D5 打勾）
+
+- [ ] 2×2 旋转：τ/hypot 溢出路径、`small_num` 守卫、`c²+s²=1` 自检（抽样断言）
+- [ ] 缩放：输入按 max|A| 或 Frobenius 缩放后处理（记录缩放因子并还原 λ）
+- [ ] Ω：每 sweep 打印/回读 `‖off‖_F` 单调性（cuSOLVER 文档称其单调下降，可作为调试断言）
+- [ ] sweeps 计数与 info；不收敛场景的行为（返回上一状态而非 NaN）
+- [ ] 判分三项自检：λ 对照（可用 numpy 离线生成期望值）、正交性、重构误差
+- [ ] UPLO='L' 下把上三角填垃圾大数的样例（题面明示不检查对称性、另一三角不得参与）
+
+---
+
+## 6. 附录：来源总表与检索备注
+
+**已核实直达（本次访问成功）**
+1. cuSOLVER 文档（syevj/syevjBatched/syevjInfo/样例链接）：https://docs.nvidia.com/cuda/cusolver/index.html
+2. cuSOLVER syevj 官方样例：https://github.com/NVIDIA/CUDALibrarySamples/blob/master/cuSOLVER/syevj/cusolver_syevj_example.cu
+3. rocSOLVER syevj 实现：https://github.com/ROCm/rocSOLVER/blob/develop/library/src/lapack/roclapack_syevj_heevj.hpp
+4. MAGMA zgesvj_batched：https://github.com/icl-utk-edu/magma/blob/master/src/zgesvj_batched.cpp ；MAGMA 官网：https://icl.utk.edu/magma/
+5. PyTorch eigh 调度：https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/native/cuda/linalg/BatchLinearAlgebraLib.cpp
+6. ScaLAPACK 源码/文档：https://www.netlib.org/scalapack/（pdsyevd.f 调用链已核）
+7. ELPA 官网：https://elpa.mpcdf.mpg.de/
+8. arXiv：2211.03339 / 2202.08361 / 1401.2720 / 1008.1371 / 1707.05141 / 2002.10991 / 2410.02170 / 1806.01036 / 2601.17979（链接见正文各处）
+9. DOI：Brent&Luk https://doi.org/10.1137/0906007 ；Demmel&Veselic https://doi.org/10.1137/0613074
+
+**检索失败/受限（记录备查）**
+- Brent & Luk 1985 正文 PDF：Cornell ecommons 副本被 AWS WAF 人机验证拦截；Unpaywall 显示 closed；要点以二手权威引用为准（已注明）。
+- LAPACK Working Note #169（Drmac–Veselic）PDF 直链 404；题录待补核。
+- Semantic Scholar 搜索 API 触发 429（限流）；单篇 DOI 查询可用。
+- rocsolver.readthedocs.io 直链失效（以 GitHub 源码为准）；grep.app / DuckDuckGo html 被验证墙拦截；Bing 查询"昇腾 eigh/Jacobi"无相关公开实现（与 P0a 结论一致：生态内无现成 eigh 可抄）。
+- `SYEVJ_BLOCKED_SWITCH` 具体数值未能从公开代码页定位（rocSOLVER 源码内定义；仅见代码注释 "may need re-tuning as it could be larger than 64 now"，暗示阈值数十~百量级）。
+
+**与 P0a 的衔接**：本报告全部结论服务于 P0a 已拍板路线（Jacobi 首版）；其中 A2（rocSOLVER 实现细节）、D1/D5（判据与数值细节）、5.1/5.2（迁移清单）可直接进入 P0b 目标卡的"实现规格"节。
+
+exec
+/bin/bash -lc 'cat "/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/_原始材料/aclsolverCheevj_task_doc.md"' in /home/wzh/go/cannjudge/eigh
+ succeeded in 0ms:
+# aclsolverCheevj 算子开发任务书（官方原文）
+
+> 来源：gitcode.com/cann/cann-ops-competitions `04_tasks/01_community-task-2026/docs/202605/aclsolverCheevj_task_doc.md`
+> 获取：2026-10-08 夜（raw 直链抓取，全文）；本文件为官方原文落盘（复核用）
+
+## 基础信息
+
+- **技术标签**：算子开发
+- **适配硬件**：Atlas A2 训练系列产品
+- **开源仓地址**：https://gitcode.com/cann/ops-solver
+- **CANN 版本**：算子开源仓指定版本
+- **开发语言**：Ascend C
+
+## 任务概述
+
+参考 cuSOLVER 库中的 `cusolverDnCheevj` 接口（https://docs.nvidia.com/cuda/cusolver/index.html#cuSOLVER-function-cheevj），在昇腾 NPU 上基于 Ascend C 编程语言实现功能一致的算子，完成算子设计、开发、测试全流程工作，验收通过后将算子提交至昇腾算子开源仓。
+
+## 算子定义
+
+### 接口定义
+
+```c
+void aclsolverCheevj(
+    const char *jobz,          // 'N': 仅计算特征值, 'V': 计算特征值和特征向量
+    const char *uplo,          // 'U': 上三角, 'L': 下三角
+    int n,                     // 矩阵 A 的阶数
+    cuComplex *a,              // Hermitian矩阵 A
+    int lda,                   // 矩阵 A 的前导维度
+    float *w,                  // 特征值数组，按升序排列
+    cuComplex *work,           // 工作空间数组
+    int lwork,                 // 工作空间大小
+    float *rwork,              // 实数工作空间数组
+    int *info,                 // 输出信息：0=成功, >0=未收敛, <0=参数错误
+    const syevjInfo_t params   // Jacobi算法参数配置（容忍度、最大扫描次数等）
+)
+```
+
+### 功能描述
+
+使用 Jacobi 方法计算 Hermitian 矩阵 A 的特征值和（可选）特征向量：`A * V = V * diag(w)`，其中 w 为按升序排列的特征值数组，V 的列为对应的特征向量。
+
+### 数据类型
+
+- 输入矩阵：单精度复数浮点数（complex64，即 cuComplex）
+- 特征值：单精度浮点数（float32）
+- 特征向量：单精度复数浮点数（complex64）
+- 数据格式：列主序（Column-Major）
+
+## 核心开发要求及验收标准
+
+### 功能实现要求
+
+1. 与 cuSOLVER `cusolverDnCheevj` 核心功能完全对齐，支持单精度复数数据类型。
+2. 必须支持仅计算特征值（jobz='N'）和计算特征值及特征向量（jobz='V'）两种模式。
+3. 必须支持上下三角模式（uplo='U'/'L'）。
+4. 特征值必须按升序排列。
+5. 必须实现算子泛化功能，满足各类合法输入场景的计算需求，验收阶段将采用泛化数据进行验收。
+
+### 测试标准
+
+测试用例覆盖**常规场景、边界场景**等所有功能场景；自验证报告完整、可复现，所有测试用例执行通过。
+
+### 性能要求
+
+算子整体性能需与 0.8 倍 GPU（A100）持平：
+
+| N | jobz | uplo | GPU A100耗时(ms) | GPU A100 GFLOPS |
+|---|------|------|-------------------|-----------------|
+| 512 | V | U | 21.130 | 16.9 |
+| 1024 | V | U | 87.717 | 32.6 |
+| 2048 | V | L | 483.208 | 47.4 |
+| 1024 | N | U | 8.293 | 172.6 |
+
+### 精度要求
+
+参考 https://gitcode.com/cann/ops-solver/tree/master/test/cgetri 编写测试用例，使得 Ascend C 算子结果和 python 实现结果一致。
+
+### 文档规范要求
+
+1. 算子设计文档按模板填写（[design_template.md](https://gitcode.com/cann/cann-competitions/blob/master/04_tasks/01_community-task-2026/resources/design_template.md)），内容完整、格式规范，且必须通过评审；
+2. 自验证报告覆盖所有功能场景，含测试用例执行日志/截图、整体测试通过截图、性能数据截图；
+3. README 文档内容完整、规范。
+
+## 验收规则与流程
+
+### 提交验收申请（三类交付件）
+
+1. 昇腾开源算子仓 fork 的个人代码仓链接（算子工程代码、README、多组 aclnn 调用测试代码）；
+2. 算子自验证报告；
+3. 华为评审通过的算子设计文档（按模板填写）。
+
+### 验收结果反馈
+
+验收以提交申请时代码为准，72 小时内反馈。
+
+### PR 申请合入
+
+验收通过后在昇腾算子开源仓提交 PR，合入 https://gitcode.com/cann/ops-solver/tree/master/experimental。
+
+## 参考资料
+
+1. 文档类：Ascend C 算子开发文档 / 算子开发接口文档（hiascend.com）
+2. 课程类：Ascend C 在线课程 / cuSOLVER Cheevj 参考（NVIDIA 文档）
+3. 代码样例：https://gitcode.com/cann/ops-solver/tree/master/experimental
+
+## 环境获取
+
+1. 开源仓提供 100 小时免费时长（及时关闭，耗前保存备份）
+2. hidevlab notebook 算力：https://hidevlab.huawei.com/online-develop-intro?from=hiascend
+3. 额外资源联系昇腾小助手
+
+## 特别注意事项
+
+1. 严格遵循 Ascend C 编程规范；
+2. 交付件提前完成自验证；
+3. 开发前阅读【社区任务】流程及注意事项 https://gitcode.com/org/cann/discussions/39
+
+---
+*（落盘复核结论：与 R4 转述一致——算法=Jacobi、复数 complex64、列主序、性能表数值无误、泛化验收明确。R4 所述"round-robin / MIX AIC 1:2 / strideN 参数"等内容属"设计文档"范畴——需从后续设计文档原文（或 CSDN 镜像）进一步核对，本任务书未含这些细节。）*
+
+codex
+R2 文件被截断了，我读取完整内容以及其余相关调研文件。
+exec
+/bin/bash -lc "wc -l \"/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/R2-fleet-eigh算法实现.md\"; echo \"---\"; sed -n '1,120p' \"/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/R2-fleet-eigh算法实现.md\"" in /home/wzh/go/cannjudge/eigh
+ succeeded in 0ms:
+292 /mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/R2-fleet-eigh算法实现.md
+---
+# P0b 调研 · R2 · eigh 算法实现级：并行 Jacobi / 三对角化 / 批量小矩阵 / 精度工程
+
+> 只读调研（R2 subagent，2026-10-08）· 服务对象：eigh 任务（实对称谱分解，n≤512、batch≤64、float32，Ascend 910B + Ascend C 自研）
+> 检索路径：NVIDIA cuSOLVER 官方文档全文 + 官方样例源码；rocSOLVER 开源源码逐行；MAGMA 主线源码；LAPACK/ScaLAPACK 源码与官方文档；arXiv + Semantic Scholar 论文检索；PyTorch 源码（批量 eigh 调度）；Bing 昇腾侧公开检索。
+> 可信度标注：★★★ = 官方文档 / 主仓源码级事实；★★ = 同行评审论文/经典教材；★ = arXiv 预印本或社区材料。检索失败/未证实的条目在本报告内明示。
+
+---
+
+## 0. 先行结论（给决策用的五条）
+
+1. **工业界对"批量小矩阵"的默认选择就是 Jacobi**：PyTorch CUDA 上 `linalg.eigh` 一律走 `cusolverDn(S/D)syevjBatched`（含 batch=1），参数为默认机器精度 tolerance + 100 sweeps 上限、强制升序排序——与我们首版 Jacobi 路线一致。
+2. **cuSOLVER syevj 的收敛判据是相对 Frobenius 判据** `‖E‖_F ≤ eps·‖A‖_F`（E=非对角残差），文档明示"观测 15 sweeps 足够达到机器精度、Jacobi 二次收敛、精度不与 sweeps 成正比、要保精度应只配 tolerance"。官方样例用 `tol=1e-7, max_sweeps=15`。
+3. **rocSOLVER 的 syevj 是完整可读的开源实现**（Brent–Luk 系两-sided Jacobi）：静态 top/bottom 配对表 + 每 sweep 轮转公式、LAPACK `lartg` 求 2×2 旋转、先列后行旋转并显式置零、每 sweep 重算非对角范数、O(n²) 选择排序；大 n 走**多 kernel 分块流水**（对角块分解→对角旋转→非对角块对分解→非对角旋转，device 端计数器同步）。这是本报告最有价值的"可抄工程骨架"（算法级参考，非代码级复制）。
+4. **精度余量核算成立**：判分门槛 `‖QᵀQ−I‖_F ≤ 1e-4`、重构 `≤1e-4‖A‖_F`，而 fp32 下 Jacobi 的正交漂移是每旋转 ~eps 级累积（O(sweeps·n·eps)，n=512、~10 sweeps 时约 1e-5 量级），**比 Householder 三对角化路线（Q 累积 n 次反射）明显更稳**；Demmel & Veselic 1992 的结论"Jacobi's method is more accurate than QR"是理论依据。三对角化路线若做性能二阶段，GPU 界现在是 **two-stage（Bischof–Sun–Lang）+ bulge chasing 并行化**，且 2024 年新论文（arXiv:2410.02170）给出了把"带宽 b 与块大小解耦"的 DBR 算法，但明确面向 5 万阶以上大矩阵——**n≤512 不适用，不作主力**。
+5. **批量场景的工程技巧有三级**：(a) 批量向量化 2×2 EVD（Novaković, arXiv:2202.08361，AVX-512 实测；收敛判定用 bitmask 跳过"已数值正交"的对）；(b) 分块 Gram + 内层小 eigh 的块 Jacobi（MAGMA 2.10 `zgesvj_batched`，含"内层精度随 sweep 逐步收紧"与"已收敛子问题 mask 跳过"两个可直接借用的机制）；(c) 把小矩阵 pack 成大矩阵对角块、关闭排序（cuSOLVER 官方文档明示的技巧，适合把 batch 摊到一个大 kernel 内）。
+
+---
+
+## 1. 路线 A：并行 Jacobi（实现级清单）
+
+### A1. cuSOLVER syevj / syevjBatched —— 官方算法与参数（★★★）
+
+- 链接：https://docs.nvidia.com/cuda/cusolver/index.html （章节 2.4.3.14 cusolverDn<t>syevj()、2.4.3.16 syevjBatched()、2.4.1.27~31 syevjInfo 系列、2.4.1.25 CreateSyevjInfo）
+- 官方样例源码：https://github.com/NVIDIA/CUDALibrarySamples/blob/master/cuSOLVER/syevj/cusolver_syevj_example.cu
+- **可借鉴点（本次从文档与样例中核实的一手事实）**：
+  - 迭代模型：`V^H A V = W + E`，W 对角、E 对称无对角；迭代中 `‖E‖_F` **单调下降**；停止条件 `‖E‖_F ≤ eps·‖A‖_F`（eps=用户 tolerance，默认机器精度）。
+  - 参数默认值：tolerance = machine accuracy；max_sweeps = **100**；"实验表明 **15 sweeps 足够**收敛到机器精度"；"Jacobi 是二次收敛，精度不与 sweeps 成正比，保精度应配置 tolerance 而非 sweeps"；不收敛时 `info = n+1`。
+  - `cusolverDnXsyevjGetResidual` 返回 `‖E‖_F`（文档写明 residual 是 E 的 Frobenius 范数，**不是单个特征值的精度**）；`GetSweeps` 返回实际执行 sweeps 数。
+  - `syevj` 总是升序排序；`syevjBatched` 默认升序，可用 `SetSortEig(0)` 关闭排序；batched 不支持 GetResidual/GetSweeps（文档原话：用户需自行计算残差）。
+  - 批量接口形态：所有矩阵同 n、packed 连续（`A_k(i,j)=A[i+lda*j+lda*n*k]`），W 连续 `W_k(j)=W[j+n*k]`，info 为长度 batch 的数组逐矩阵报状态。
+  - 文档明示的一个技巧：**"把若干小矩阵 pack 到某一大矩阵的对角块内、关闭排序，即可分离各小矩阵的谱"**——批量打包路线的官方背书。
+  - 官方样例参数与自检：`tol=1e-7`、`max_sweeps=15`、结束后核对 `info`、打印 `GetSweeps` 与 `GetResidual`，样例注释把 residual 写作 `|A − V·W·V**H|_F`（与比赛重构判据同构，可直接照抄自检流程）。
+- 可信度：官方文档 + 官方样例源码（★★★）。文档未公开 syevj 内部的 one-sided/two-sided 选择与配对细节（属实现秘密）。
+
+### A2. rocSOLVER syevj —— 开源、逐行可读的两-sided Jacobi（★★★ 源码级）
+
+- 链接（develop 分支）：https://github.com/ROCm/rocSOLVER/blob/develop/library/src/lapack/roclapack_syevj_heevj.hpp （95KB 单头文件，kernel+device 函数+host launcher 全在内）；薄 API 层见同目录 `roclapack_syevj_heevj.cpp`
+- 头注释自述：*"We use top/bottom pairs to obtain i's and j's that do not conflict, and cycle them to cover all off-diagonal indices"*——**并行配对策略的官方叙述**。
+- **可借鉴点（本次逐段核实）**：
+  1. **小矩阵路径（n ≤ SYEVJ_BLOCKED_SWITCH）**：单 kernel；`grid=(1,1,batch)`、block=`SYEVJ_BDIM=1024` 线程排成 `ddx×ddy` 二维；每线程负责一对旋转与一部分行列更新。
+  2. **配对轮转**：kernel 前置 kernel 初始化 top/bottom 数组（初始对 (0,1),(2,3),…）；每 sweep 外层 `k=0..even_n-2` 循环，内层并行 `count=ceil(half_n/ddx)` 对；旋转完成后按**固定公式**轮转配对（源码中形如 `top[kx] = i + ((i%2==0)? -2: 2)`、边界 i∈{2, even_n-1} 特判）——**配对序列可离线预计算成表**，这对 Ascend C 的静态调度非常友好。
+  3. **2×2 旋转求取**：`mag=|aij|`；守卫 `mag*mag < small_num → (c=1,s=0)`；否则 `g=2*mag`、`f=Re(a_jj−a_ii)+sign(f)*hypot(f,g)`，再调 LAPACK 稳定形式的 `lartg(f,g,c,s,r)`，`s1 = s*aij/mag`（复数相位并入 s）。即：**子问题构造 + LAPACK lartg 稳定公式**，是 fp32 下避免 c²+s²≠1 漂移的正确姿势。
+  4. **施加顺序**：一个旋转 = 先右乘 J（更新列 i/j，同时更新 Q 的对应两列）→ 再左乘 Jᵀ（更新行 i/j）→ **显式把 a_ij、a_ji 写 0**（"round aij and aji to zero"）。列/行更新内部按 2 列展开（y1,y2=y1+1）。
+  5. **收敛控制**：`while (sweeps<max_sweeps && local_res > tolerance)`，其中 `tolerance=(local_res+local_diag)*abstol*abstol`（即 `‖offdiag‖_F² ≤ abstol²·‖A‖_F²`）；`atol = (abstol<=0 ? eps : abstol)`；每 sweep 末**重算** off-diagonal 平方 Frobenius 范数（不滚动更新，防漂移）；`residual=sqrt(local_res)` 输出。
+  6. **排序**：finalize kernel 里用**单线程 O(n²) 选择排序** + 列交换（偶数特征值交换 W 并 swap A 的两列）。n≤512 时这个 O(n²) 串行循环值得在 Ascend 上替换为向量化排序。
+  7. **大 n 路径（blocked）**：把矩阵按 `nb_max=BS2` 分块，每 sweep 多个 kernel 流水：`init`（拷贝 Acpy、求初始范数、初始化块对 top/bottom）→ `diag_kernel`（各对角块内 Jacobi 分解）→ `diag_rotate`（把对角块旋转应用到全矩阵行/列 + 累积）→ `offd_kernel`（**非对角块对**的 2×2 块 Jacobi 分解，按 top/bottom 块对）→ `offd_rotate`（应用块间旋转）→ 循环；用 device 端 `completed` 计数器跨 sweep 判断"全 batch 收敛"以减少 host 同步；共享内存按需装 J 矩阵（2nb×2nb）或只装 A 块。**这是"块 Jacobi"完整工程蓝图的唯一开源参照**。
+  8. 头注释引用的理论来源：Golub & Van Loan《Matrix Computations》3rd ed. §8.4；Hari & Kovač (2019) *On the Convergence of Complex Jacobi Methods*（复 Jacobi 收敛性；我们只做实对称，可作旁证）。
+- 可信度：AMD 主线开源库源码（★★★）；实现细节与代码一致，可作为我们实现时的"对照答案"（注意合规：算法思路借鉴，代码自研）。
+
+### A3. MAGMA：gesvj 与 gesvj_batched（批量块 Jacobi 的工程范式）（★★★ 源码级）
+
+- 链接：源码 https://github.com/icl-utk-edu/magma/blob/master/src/zgesvj_batched.cpp （2.10.x，作者 Ahmad Abdelfattah，1627 行；同目录另有 `zgesvj_qr_batched.cpp`——**QR 预条件版**）；官网 https://icl.utk.edu/magma/
+- **可借鉴点（已核实）**：
+  1. 批量 one-sided Jacobi 的块化：列分块（nb），一次取块对 (j,k)，用 **GEMM 造 3 个 Gram 块**（`AjxAj, AjxAk, AkxAk`），把"块间旋转"化为**局部 Hermitian 特征问题**，直接调用 `heevj_batched`（内部 eigensolver）求解，再用 HERK/GEMM 更新——**把 Jacobi 的旋转求解外包给小型 eigh**，天然矩阵乘化（对 NPU 友好）。另加了 `heevj_max_sweeps`（内层 solver 的 sweep 上限）。
+  2. **内层精度动态收缩**：`heevj_tol[next]=max(heevj_tol[current]/heevj_tol_scal, heevj_tol_min)`——早期 sweep 内层用松容差（省算力），随外层收敛逐步收紧。
+  3. **逐子问题收敛掩码**：`ws_eig_mask`/`dnot_converged` 标记已收敛子问题，后续 kernel 直接跳过（配合 `flat_batchCount=sub_batch*×batchCount` 分片执行）。
+  4. `sub_batch` 参数化（把大 batch 切小批量在 stream 里滚动），`iter_per_sweep`（每 sweep 的块对内迭代数）等参数面。
+- 可信度：主线开源库源码与官方文档（★★★）。注意 gesvj 面向 SVD，但块化技术可直接映射到 eigh 的块 Jacobi。
+
+### A4. Brent & Luk 1985 —— 并行 Jacobi 的奠基论文（★★ 经典；正文获取受限）
+
+- 链接：https://doi.org/10.1137/0906007 （SIAM J. Sci. Stat. Comput. 6(1), 1985, "The Solution of Singular-Value and Symmetric Eigenvalue Problems on Multiprocessor Arrays"）
+- 说明：SIAM 正文付费；Cornell ecommons 有 OA 副本（https://ecommons.cornell.edu/... ）但被 AWS WAF 拦截（本次实测拿到的是人机验证页），Unpaywall 判定 closed；因此本报告的技术要点来自出处明确的二手（rocSOLVER 头注释、Novaković 论文对 Brent–Luk 策略的引用与比较、cuSOLVER 文档对 Jacobi 并行性的叙述）。
+- **已可确证的可借鉴点**：并行 Jacobi 的 **循环配对（cyclic / odd–even 轮转）** 与 one-sided SVD 的列对 Gram 处理；"每 sweep 内不相交配对可完全并行"是该家族所有实现的骨架（rocSOLVER 明确采用）。
+- 待办（可选）：通过机构/馆际渠道补齐 PDF 原文核对 2×2 旋转分组公式的原始写法。
+
+### A5. 混合精度预条件 Jacobi（Zhiyuan Zhang & Zheng-Jian Bai）（★ 预印本）
+
+- 链接：https://arxiv.org/abs/2211.03339 （The mixed precision preconditioned Jacobi method / v2 标题为 mixed precision Jacobi method）
+- **可借鉴点（已核实）**：
+  - Algorithm 4.1：(1) 低精度（υ）先算一次特征分解得近似特征向量矩阵 Z；(2) 用**高精度（ω≪υ）modified Gram–Schmidt 正交化** Z 得到高精度正交矩阵 Q；(3) 以 Q 为初值，令 T=QᵀAQ 做 Jacobi（充分条件成立时保持二次收敛）；含单步/单 sweep 舍入误差分析。
+  - 论文给出正定矩阵的替代收敛判据：`|a_ij| ≤ ν·sqrt(a_ii·a_jj)`（与条件数成比例的精度控制，Drmac–Veselic 家族）。
+  - 姊妹工作：Gao et al. 的混合精度 Jacobi SVD（x86 约 2× 加速）；对昇腾的启示是"低精度初值 + 高精度修正"原则上可用（910B 有 fp16 cube），但**首版不建议**（工程风险大）。
+- 可信度：arXiv 预印本（作者为数值代数活跃学者）。
+
+### A6. Novaković：批量 2×2 Hermitian EVD 的向量化（★ 预印本；含可直接套用的算法细节）
+
+- 链接：https://arxiv.org/abs/2202.08361 （Vectorization of a thread-parallel Jacobi SVD method，v4）
+- **可借鉴点（已核实）**：
+  1. 把成千上万个 **2×2 实/复对称子问题批量向量化求解**（AVX-512 实现 + 数据布局），并给出几乎所有分支的掩码/选择式写法（含符号、退化、守卫）——这正是 Ascend Vector 单元上"每 sweep 同时解 n/2 个 2×2 子问题"的最贴近参考。
+  2. **收敛判据的向量化**：`fl(|g_q* g_p|) < fl(ε√m)` 即"已数值正交则跳过该对"，结果编码为 **bitmask** 并统计需变换的对数（论文 Algorithm 5）——Ascend 上可等价用 mask/select + ReduceSum 实现。
+  3. **几乎精确缩放（almost exact scaling）**与无溢出设计（附录含"不溢出的 Frobenius 范数向量化计算"、补偿求和、向量化排序）——fp32 下防上/下溢的工程细节。
+  4. "无条件数值再现性"（顺序/线程数无关的确定性输出）——对比赛无关但利于调试。
+  5. 论文指出 LAPACK gesvj 的默认上限 `S=30 sweeps` 可能不够——**sweeps 上限不要小于 ~30，且应以收敛判据为主**。
+- 可信度：arXiv 预印本，作者为 GPU Jacobi 系列工作的主要作者。
+
+### A7. Novaković：层级分块 Jacobi SVD（pivot 策略家族）（★ 预印本）
+
+- 链接：https://arxiv.org/abs/1401.2720 （A hierarchically blocked Jacobi SVD algorithm for single and multiple GPUs）
+- **可借鉴点（已核实）**：
+  1. **分层分块结构对应内存层次**（寄存器/共享内存/全局）——Ascend 上对应 UB/（L1 若可用）/GM 的层级设计。
+  2. **并行 pivot 策略的形式化**：even n 时每 p-step 恰有 `t=⌊n/2⌋` 个不相交对、共 `s=n−1` 个 p-step；用"最大独立集(MIS)的字典序生成"来构造**最接近行/列循环序的 p-strategy**，实验显示这批新策略优于 Brent–Luk 与 modified modulus 策略（收敛速度/精度指标）。
+  3. 对 n≤512 的实务含义：**配对表不是随便定的**，可以按"接近行循环序"离线生成并固化成常量表。
+- 可信度：arXiv 预印本（作者系该系列作者，Zagreb 大学）。
+
+### A8. GPU 上的 hyperbolic SVD（对称不定问题的 Jacobi 家族）（★ 预印本）
+
+- 链接：https://arxiv.org/abs/1008.1371 （A GPU-based hyperbolic SVD algorithm, Novaković & Singer）
+- 价值定位：对称不定特征问题的最后阶段算法（此题用不到）；作为"GPU Jacobi 血统"的背景引用即可。
+
+### A9. 批量小矩阵工程的其余证据点
+
+- 批量 QR/SVD on GPUs（Boukaram, Turkiyyah, Ltaief, Keyes）：https://arxiv.org/abs/1707.05141 —— one-sided Jacobi 作为批量小矩阵 SVD 的 building block 的 kernel 级组织（★）。
+- 2026 最新批量 SVD 求解器（Abdelfattah & Fasi）：https://arxiv.org/abs/2601.17979 —— 批量场景的现代设计与浮点精度处理，值得在批量化调优阶段参考（★）。
+- PyTorch 调度源码（★★★）：https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/native/cuda/linalg/BatchLinearAlgebraLib.cpp —— `linalg_eigh_cusolver` 在非 ROCm 路径**统一调用 syevjBatched**（注释明确：默认 tolerance=机器精度、sweeps 上限 100，代码里 `SetSortEig(1)`）；ROCm 路径 batch>1 时走 `rocsolver_syevd_strided_batched`。这直接验证了"batch 场景用 Jacobi batched"是工业默认。
+
+---
+
+## 2. 路线 B：三对角化变体（可块化成矩阵乘的路线）
+
+### B1. LAPACK 经典链路（★★★，P0a 已列，补充两点）
+
+- 主链：`sytrd`（Householder 三对角化）→ `dsteqr`（隐式 QL/QR，迭代上限 30N，输出升序）→ `ormtr/orgtr`（回代 Q）。源码 https://raw.githubusercontent.com/Reference-LAPACK/lapack/master/SRC/dsteqr.f 。
+- 补充：LAPACK 3.12 起提供 `?syev_2stage/?syevd_2stage/?syevr_2stage` 系列框架接口（two-stage 化）；本团队若走此路线应直接对齐 two-stage 语义。
+
+### B2. ScaLAPACK pdsyev 系列（★★★ 源码级）
+
+- 官方页：https://www.netlib.org/scalapack/ ；源码 tarball：https://www.netlib.org/scalapack/scalapack-2.2.0.tgz （本次已下载核实）
+- **已核实的调用链**：`PDSYEVD` = `PDSYTRD`（三对角化）→ `PDSTEDC`（divide & conquer）→ `PDORMTR`（回代）；并对输入做 **`PDLASCL` 缩放保护**（SIGMA），防溢出/下溢——分布式实现里"先缩放再分解"的工程惯例值得我们照抄（对 ‖A‖ 量级敏感的 float32 尤其）。
+- `PDSYEV` 同构（QR 类 tri-solver），`PDSYEVD` 是"推荐序列"（文档原话："by calling the recommended sequence of ScaLAPACK routines"）。
+
+exec
+/bin/bash -lc 'ls -la "/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/" 2>/dev/null; echo "==="; ls -la "/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/_原始材料/" 2>/dev/null; echo "=== 目标卡 ==="; ls -la "/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-目标卡/" 2>/dev/null' in /home/wzh/go/cannjudge/eigh
+ succeeded in 0ms:
+total 156
+drwxrwxrwx 1 wzh wzh   512 Oct  8 20:02 .
+drwxrwxrwx 1 wzh wzh   512 Oct  8 19:49 ..
+-rwxrwxrwx 1 wzh wzh 35755 Oct  8 19:27 R1-fleet-github生态.md
+-rwxrwxrwx 1 wzh wzh 35545 Oct  8 19:29 R2-fleet-eigh算法实现.md
+-rwxrwxrwx 1 wzh wzh 15782 Oct  8 19:47 R3-codex-数学五连参考.md
+-rwxrwxrwx 1 wzh wzh 68047 Oct  8 19:39 R4-dsh-中文社区.md
+-rwxrwxrwx 1 wzh wzh   104 Oct  8 20:01 R5-其余题目参考.md
+drwxrwxrwx 1 wzh wzh   512 Oct  8 19:39 _scratch
+drwxrwxrwx 1 wzh wzh   512 Oct  8 19:35 _taskbooks
+drwxrwxrwx 1 wzh wzh   512 Oct  8 20:02 _原始材料
+===
+total 12
+drwxrwxrwx 1 wzh wzh  512 Oct  8 20:02 .
+drwxrwxrwx 1 wzh wzh  512 Oct  8 20:02 ..
+-rwxrwxrwx 1 wzh wzh 5285 Oct  8 20:02 aclsolverCheevj_task_doc.md
+-rwxrwxrwx 1 wzh wzh 2050 Oct  8 20:02 任务索引卡.md
+=== 目标卡 ===
+total 12
+drwxrwxrwx 1 wzh wzh  512 Oct  8 20:02 .
+drwxrwxrwx 1 wzh wzh  512 Oct  8 19:49 ..
+-rwxrwxrwx 1 wzh wzh 9915 Oct  8 20:02 目标卡-v1-草案.md
+
+exec
+/bin/bash -lc "sed -n '120,292p' \"/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/R2-fleet-eigh算法实现.md\"" in /home/wzh/go/cannjudge/eigh
+ succeeded in 0ms:
+- `PDSYEV` 同构（QR 类 tri-solver），`PDSYEVD` 是"推荐序列"（文档原话："by calling the recommended sequence of ScaLAPACK routines"）。
+- 可借鉴点：pdsyevd 的**两级并行分解（2D block-cyclic）不是我们的形态**（单机单 NPU），但其"三对角化 = BLAS-3 化 + 缩放 + 分治"的三件套是路线 B 的标准坐标。
+
+### B3. ELPA / ELPA2（含 GPU 版）：two-stage 的工业级实现（★★★ 官网 + ★ 论文）
+
+- 官网：https://elpa.mpcdf.mpg.de/ ；GPU-ELPA2 论文：https://arxiv.org/abs/2002.10991 （Victor Wen-zhe Yu, Jonathan Moussa, Pavel Kůs, Andreas Marek, Peter Messmer, Mina Yoon, Hermann Lederer, Volker Blum）
+- **可借鉴点（已核实）**：
+  1. ELPA2 五步：full→band（BLAS-3，主力）→ band→tridiag（bulge chasing，Householder 向量长 b）→ 三对角特征解（D&C，可只算部分特征向量）→ 两次回代（tridiag→band→full）。**回代是 ELPA2 最耗时部分**（全部特征向量时）。
+  2. 回代 CUDA kernel 的组织：**一个 block 负责一个特征向量、一个 thread 管一个元素**，Householder 序列从右到左作用，逐次上移工作窗口（源码级描述在论文 §3.2/Fig.4）——这种"列并行 + 元素并行"映射可直译为 NPU 的向量化列处理。
+  3. 参数经验：semi-bandwidth 取 **32 的倍数**（避免 warp divergence；推荐 32/64/128）；block size 在 2–128 区间近优、超过 128 恶化（因未 GPU 化的 band→tridiag 成本随 b 增长）。
+  4. 结论性判断（对我们的意义）：two-stage 优势随矩阵规模增大才显现（数万阶），**n≤512 用 one-stage/直接法即可**；two-stage 的真正卖点是把 O(n³) 部分变为 GEMM。
+- 混合精度旁支：https://arxiv.org/abs/1806.01036 （ELPA-AEO/ESSEX-II 混合精度经验）——低精度用于不敏感阶段、迭代精化保精度，与本任务 fp32 单精度场景的"内部少量更高精度修正"思路同源（★）。
+
+### B4. Two-stage 的 2024 年加速器专攻：DBR（★ 预印本，含强工程细节）
+
+- 链接：https://arxiv.org/abs/2410.02170 （Hansheng Wang et al., *Extracting the Potential of Emerging Hardware Accelerators for Symmetric Eigenvalue Decomposition*）
+- **可借鉴点（已核实）**：
+  1. 现状诊断：H100 上 EVD 利用率 <3%，三对角化占端到端 >90% 时间；SBR 的瓶颈是把带宽 b 与块大小 nb 绑定（b=nb），导致 syr2k 数据强度不足（memory-bound）。MAGMA 默认 b=128/256，其测得 H100/A100 上 b=64 最好。
+  2. 提出的 **DBR（Detached Band Reduction）**：解耦 b 与 nb（如 b=32、nb=1024）→ trailing update 的 syr2k 更方、更强；再配更小的 b 降低后续 bulge chasing 复杂度。tridiagonalization 加速 10.1×/7.5×/2.3×（H100/A100/RTX4090 vs cuSOLVER），端到端 4.1×。
+  3. **反驳"bulge chasing 无法加速"的旧论断**：inter-kernel（sweep 间流水）与 intra-kernel（Householder 内）两个并行度可用，GPU 化后较 CPU 快 ~8×。
+  4. 对 n≤512 的适用性判断：论文明确面向 50K 级矩阵；其价值在"若二阶段冲性能，方向是把一切算术块化成 GEMM + 把小工作量的串行段（bulge chasing）交给同一硬件并行化"，而非直接照搬。
+- 可信度：arXiv 预印本（2024-10）。
+
+### B5. Two-stage 源头文献（★★）
+
+- C. Bischof, X. Sun, B. Lang, *Parallel tridiagonalization through two-step band reduction*（ELPA2 论文引用 [14]）；B. Lang, *A parallel algorithm for reducing symmetric banded matrices to tridiagonal form*, SIAM J. Sci. Comput. 14(6), 1993；Bischof–Lang–Sun *A framework for symmetric band reduction*, ACM TOMS 26(4), 2000。
+- 说明：具体 DOI 未在本次检索中逐一打开核对（时间预算），题录来自 ELPA2 论文参考文献（可信）；如需引用请再核。
+
+### B6. 精度理论基石：Demmel & Veselic 1992（★★）
+
+- 链接：https://doi.org/10.1137/0613074 （*Jacobi's Method is More Accurate than QR*, SIAM J. Matrix Anal. Appl. 13(4), 1992；Semantic Scholar 引用数 470+）
+- 要点（学界通识 + 本次来源核验）：Jacobi 对特征向量/特征值的**绝对误差**可达高相对精度的界（即使条件数大）；这是"正确性优先"路线选择 Jacobi 的文献根据。配合 Drmac–Veselic 的 gesvj 系列（LAPACK Working Note #169；本次未拿到可访问 PDF，标为待核）。
+
+---
+
+## 3. 路线 C：批量小矩阵（batch≤64、n≤512）的实现考虑
+
+### C1. 形态与技巧
+
+- cuSOLVER syevjBatched 形态（见 A1）：连续 packed、逐矩阵 info、可选排序；**pack 大对角块的技巧**（官方文档）。
+- MAGMA 的批量工程机制（见 A3）：`sub_batch` 分片、mask 跳过收敛项、内层 tol 动态。
+- 批量 2×2 子问题的向量化（见 A6）：bitmask 收敛判定是"批量跳过"的具体实现。
+
+### C2. 并行策略三选（结合 910B 工程现实）
+
+| 策略 | 描述 | 出处 | 适配度 |
+|---|---|---|---|
+| ① batch 并行 + 矩阵内配对并行 | 每 sweep：batch×⌊n/2⌋ 对旋转；GPU 上 grid.z=batch、block 内 ddx×ddy | rocSOLVER syevj_small | 高（但 NPU 核数少，需"核分片 batch、核内串行/流水矩阵"） |
+| ② 块 Jacobi（块内 Jacobi + 块间 2×2 块问题） | 对角块分解与块间块对交替；块间旋转=小块 eigh | rocSOLVER blocked；MAGMA gesvj_batched | 中（工程量大，作为二阶段） |
+| ③ pack 成大对角块 + 关排序 | 一次 kernel 处理多个小矩阵 | cuSOLVER 文档技巧 | 低-中（排序要补做；块间耦合若按块对处理反而退化） |
+
+### C3. 对 910B 的现实约束（基于公开硬件参数，供实现选型）
+
+- n=512 的 fp32 A 与 Q 各 1MB，超出单核 UB（百 KB 级）→ 必须**分块驻留或按行块切片**；batch=64 全量 A+Q=128MB，必须走 GM。
+- 核数（20 个 AI Core 级）远小于 GPU 的 SM 数 → **batch 维并行优先**（一个核处理 1~N 个矩阵），矩阵内部再用 UB 分块流水；不建议核间协作单矩阵（跨核同步成本高）。
+- 单核内建议流水：MTE2 搬运行块 → Vector 做行/列线性组合 → 双缓冲；旋转标量 c、s 算一次广播。
+
+---
+
+## 4. 路线 D：精度工程（判分导向）
+
+### D1. 收敛判据族（三档，均有出处）
+
+1. **相对 Frobenius**：`‖offdiag‖_F ≤ τ·‖A‖_F`（cuSOLVER 文档的停止条件；rocSOLVER 实现即 `local_res > (local_res+local_diag)·τ²` 时继续）。——首版即用这个，τ 内部取 1e-6~1e-5（比赛门槛 1e-4，留 10× 余量）。
+2. **相对元素判据**：`|a_ij| ≤ ν·sqrt(a_ii·a_jj)`（正定/半正定时与条件数成比例；arXiv:2211.03339 引 Drmac–Veselic）。——可作第二判据或自动 τ 调整的备选。
+3. **数值正交判定（one-sided）**：`fl(|g_q^* g_p|) < fl(ε√m)`（LAPACK gesvj 家族；arXiv:2202.08361 Algorithm 5 的向量化实现）。——two-sided 下不直接用，但其"跳过已收敛对"的 mask 思想可用。
+
+### D2. 残差与 sweeps 的可观测性
+
+- 自实现两个计数器：`residual=‖E‖_F`（sqrt of off-diag squared norm，每 sweep 末重算）与 `n_sweeps`；输出到 host 打印（对齐 cuSOLVER 的 GetResidual/GetSweeps 语义，样例注释把 residual 视为 `|A−VWV^H|_F`）。
+- 比赛判分是 `‖A−QΛQᵀ‖_F ≤ 1e-4‖A‖_F`：注意它与 `‖E‖_F` 的关系——当对角已对，`A−QΛQᵀ` 即非对角残差的旋转回推，量级同 `‖E‖_F`。所以**内部判据与判分判据同源**，可以用 `‖E‖_F` 作为停机代理，再在提交前跑一次精确重构自检。
+
+### D3. 排序
+
+- 输出必须升序（题面）+ Q 列同步置换。rocSOLVER 用 O(n²) 选择排序（串行）；Ascend 建议：n≤512 用**向量化 bitonic/归并排序 + 索引置换**，或"重复 ArgMax/ArgMin 提取 + 列交换"（O(n²) 但每一步是 reduce，天然向量化）。
+- 题面已保证特征值间隔 ≥1e-4·‖A‖₂，无重根病态；排序的比较扰动不构成风险。
+
+### D4. float32 正交性保持
+
+- 事实基础：每个 Jacobi 旋转的 c、s 若用稳定公式（lartg 型，`c=1/√(1+t²)`）计算，`c²+s²−1` 在 fp32 下 ~1 ulp 级；Q 的列是这些旋转的连乘，正交性漂移随(旋转次数)线性累积：**O(sweeps·n)次旋转 × 每次 ~1e-7 → n=512、10 sweeps 时 ~1e-5 量级**（数量级估算 + 文献支持；需在我们实现中实测确认）。
+- 对比：Householder 三对角化要累积 n 个反射，回代再乘，漂移更接近 O(n·eps)~O(n·eps·log n)（n=512 时也是 1e-5 级但常数更大、且依赖实现的中间归一化）；这是"判分以正交性考核"时 Jacobi 更稳的原因（呼应 Demmel–Veselic）。
+- 保险手段（按代价升序）：
+  1. 旋转参数永远由当前 A 的 2×2 子块**重新计算**（Jacobi 天然如此，禁止累乘复用的"递推旋转"）；
+  2. 用 lartg 稳定形式 + 小量守卫（rocSOLVER 有 `small_num` 守卫）；
+  3. 提交前自检 `‖QᵀQ−I‖_F`（一个 Gram 矩阵 kernel + 范数），超阈则报警而非静默；
+  4. 兜底：对 Q 做一次 MGS 再正交化（arXiv:2211 用法）——**注意**：这会改变 Q、破坏与 Λ 的配对一致性，只能作为调试手段/或正交化后重算 A 的表示再验重构，不建议进正式提交路径。
+
+### D5. 数值细节清单（实现时逐条打勾）
+
+- 2×2 旋转稳定公式（Golub & Van Loan 8.4.1：`τ=(a_qq−a_pp)/(2a_pq)`，`t=sign(τ)/(|τ|+√(1+τ²))`，`c=1/√(1+t²)`，`s=t·c`；或等价 lartg 形式）；
+- 溢出防护：a_pq 很小时 `τ` 溢出 → 用 hypot 形式；`g=2|a_pq|`、`f=a_qq−a_pp` + `hypot(f,g)`（rocSOLVER 方案）；
+- 次正规/零值守卫（`small_num`）；
+- 输入缩放：像 PDSYEVD 那样先做 `‖A‖` 均衡缩放（SIGMA→LASCL 思路），把动态范围摊平（防 ‖A‖ 极大/极小时 fp32 上溢/下溢），缩放不改变相对误差判分；
+- 每 sweep 重算范数（不滚动更新）；
+- 迭代上限+info 上报（防止死循环；15~30 合理，别低于 30 太狠——2202 论文提示 gesvj 默认 30 都可能不够）；
+- 确定性：更新顺序固定、避免并行归约的乱序敏感性（调试友好；Ascend 上主要是固定分块顺序）。
+
+### D6. 判分对照表
+
+| 判分项 | 门槛 | Jacobi 预期量级（n=512, fp32, ~10 sweeps） | 余量 |
+|---|---|---|---|
+| `‖QᵀQ−I‖_F` | ≤1e-4 | ~1e-5（估算，需实测） | ~10× |
+| `‖A−QΛQᵀ‖_F/‖A‖_F` | ≤1e-4 | ~sweeps·eps·常数 ≈1e-6~1e-5 | ~10-100× |
+| 特征值 atol/rtol 1e-4 | — | Jacobi 绝对误差 ~eps·‖A‖（Demmel–Veselic 高精度） | 大 |
+
+---
+
+## 5. 对 Ascend C 实现的迁移建议
+
+> 分级：【直采】= 首版直接照做；【备选】= 视进度启用；【进阶】= 性能二阶段/研究项。所有建议基于上文已核实来源，实现须全自研（合规红线见 P0a：禁调 `/aclnn` 分解类接口、禁现成实现、禁 CPU 回退）。
+
+### 5.1 算法骨架（首版）【直采】
+
+1. **two-sided Jacobi + 静态配对表**：按 rocSOLVER 思路，host 侧预计算 top/bottom 配对序（初始 (0,1),(2,3),…，每轮固定轮转公式；n≤512 → 半表 ≤256 项，用 int16/int32 常量表或 SmallVector 存 UB/GM），kernel 内按表驱动，无动态搜索。
+2. **每对旋转**：子块 (i,j) → 求 c、s（D5 稳定公式 + 守卫）→ 右乘更新列 i/j（含 Q）→ 左乘更新行 i/j → 显式置零 a_ij=a_ji。
+3. **收敛控制**：每 sweep 末向量化规约 `‖offdiag‖_F²`（UB ReduceSum），判据 `‖off‖_F ≤ τ·‖A‖_F`（τ=1e-6~1e-5），双保险：另加 `max|a_ij| ≤ τ2·√(a_ii a_jj)` 或固定 `max_sweeps=30` 上限 + info 上报。
+4. **排序**：收敛后向量化排序（bitonic 对 (λ, idx) 打包排序或逐次 ArgMin 提取 + 列交换），输出升序 λ 与按列 Q。
+5. **UPLO 语义**：只在读入阶段按 UPLO 补全 A_eff（对应下/上三角，另一三角不读），之后全程对称维护。
+
+### 5.2 Ascend 映射要点【直采/需实验】
+
+1. **2×2 子问题批量向量化**（A6 直译）：一个 tile 内对所有活跃对并行计算 f、g、hypot、c、s（Select 处理 sign/守卫/退化），产出 (c,s) 向量；然后按对施加更新。
+2. **更新计算的两种等价写法**（选一实现）：
+   - 写法一（rocSOLVER 式）：列更新 + 行更新两次遍历。行主序布局下，列更新=两行的线性组合（连续 512 长度向量，MTE2/Vector 友好）；行更新=两列元素（跨步）合并——**跨步访问是主要代价**，用"按行块搬运 + UB 内转置块"或"只维护对称三角"缓解。
+   - 写法二（rank-2 融合）：`(JᵀAJ)` 的非对角行/列可写为对 A 的 rank-2 更新 + 对角修正（数学等价），单次遍历完成，向量长度更好；浮点上与两次旋转有微小差异（可接受，但需实测正交性）。
+   - 建议首版用写法一保真（与 rocSOLVER/cuSOLVER 数值行为对齐），性能版再试写法二。
+3. **分块驻留（n=512 关键）**：【备选】
+   - 方案 a（简单）：行带切片。旋转对 (i,j) 的行/列更新需要整个矩阵，所以 kernel 组织为"外层对序、内层行带循环"，行带在 GM/UB 间流水（双缓冲），每次迭代一个旋转对全矩阵扫一遍。算术强度不高但逻辑简单、易正确。
+   - 方案 b（rocSOLVER blocked 简化版）：对角块 Jacobi（块内 n_b=128，UB 内放下 128×128 fp32=64KB）与块间 2×2 块旋转交替（块间问题用小 eigh/Gram 求解，MAGMA 风格）。工程量大，【进阶】。
+4. **并行划分**：【直采】batch 维优先（64 个矩阵 → 20 核级分片，每核 3~4 个矩阵轮转；若 grid dim 支持 batch 维就按核映射）；同一时刻每核独立处理一个矩阵（避免跨核同步），核内串行 sweep + UB 流水。
+5. **重排序=最后一步**：排序 kernel 独立于 Jacobi 主循环，只做一次（n≤512 成本可忽略）。
+6. **残差自检 kernel**（与判分同源）：`‖A−QΛQᵀ‖_F` 用分块累加（Q·diag(λ)·Qᵀ 不能显式成形，按行块算 R=A_rowblock − Σ_k q_k λ_k q_kᵀ 的分块形式），同时算 `‖QᵀQ−I‖_F`（Gram 块 + 范数）。【直采】用于开发期调试与提交前自检（CANNJudge 提交 skill 要求自检）。
+
+### 5.3 性能二阶段（如需冲榜）【进阶】
+
+1. **块 Jacobi**（rocSOLVER blocked / Magma gesvj_batched 路线）：块间旋转 = 小块 eigh（2nb×2nb）→ 全部化为 GEMM/向量 kernel；注意块间旋转的求取本身可用小规模 Jacobi 递归（"Jacobi on blocks"）。
+2. **fp16 预条件**（arXiv:2211）：910B 的 fp16 cube 上先算低精度特征向量 → fp32 MGS 正交化 → 作为初值；可显著减 sweeps（需研究 NPU 上低精度 eigh 的可行替代：如用 fp16 跑少量 Jacobi sweep 代替"低精度 eigh"）。
+3. **重排为 rank-2 更新 + 更大的向量长度**（5.2-2 写法二）+ 提高 UB 利用率的双缓冲/多缓冲。
+4. **多矩阵同时驻留**：batch 内多个小矩阵合并到一次 MTE2/Vector 调度（packing），减少固定开销（小 n 时固定开销占比高）。
+5. two-stage/DBR（路线 B）**不作为** n≤512 的选项（论文证据表明适用域是 1e4~1e5 阶），但可保留 `sytrd + steqr` 作为"泛化性验收"的备选知识储备。
+
+### 5.4 数值 debug 清单（照 D5 打勾）
+
+- [ ] 2×2 旋转：τ/hypot 溢出路径、`small_num` 守卫、`c²+s²=1` 自检（抽样断言）
+- [ ] 缩放：输入按 max|A| 或 Frobenius 缩放后处理（记录缩放因子并还原 λ）
+- [ ] Ω：每 sweep 打印/回读 `‖off‖_F` 单调性（cuSOLVER 文档称其单调下降，可作为调试断言）
+- [ ] sweeps 计数与 info；不收敛场景的行为（返回上一状态而非 NaN）
+- [ ] 判分三项自检：λ 对照（可用 numpy 离线生成期望值）、正交性、重构误差
+- [ ] UPLO='L' 下把上三角填垃圾大数的样例（题面明示不检查对称性、另一三角不得参与）
+
+---
+
+## 6. 附录：来源总表与检索备注
+
+**已核实直达（本次访问成功）**
+1. cuSOLVER 文档（syevj/syevjBatched/syevjInfo/样例链接）：https://docs.nvidia.com/cuda/cusolver/index.html
+2. cuSOLVER syevj 官方样例：https://github.com/NVIDIA/CUDALibrarySamples/blob/master/cuSOLVER/syevj/cusolver_syevj_example.cu
+3. rocSOLVER syevj 实现：https://github.com/ROCm/rocSOLVER/blob/develop/library/src/lapack/roclapack_syevj_heevj.hpp
+4. MAGMA zgesvj_batched：https://github.com/icl-utk-edu/magma/blob/master/src/zgesvj_batched.cpp ；MAGMA 官网：https://icl.utk.edu/magma/
+5. PyTorch eigh 调度：https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/native/cuda/linalg/BatchLinearAlgebraLib.cpp
+6. ScaLAPACK 源码/文档：https://www.netlib.org/scalapack/（pdsyevd.f 调用链已核）
+7. ELPA 官网：https://elpa.mpcdf.mpg.de/
+8. arXiv：2211.03339 / 2202.08361 / 1401.2720 / 1008.1371 / 1707.05141 / 2002.10991 / 2410.02170 / 1806.01036 / 2601.17979（链接见正文各处）
+9. DOI：Brent&Luk https://doi.org/10.1137/0906007 ；Demmel&Veselic https://doi.org/10.1137/0613074
+
+**检索失败/受限（记录备查）**
+- Brent & Luk 1985 正文 PDF：Cornell ecommons 副本被 AWS WAF 人机验证拦截；Unpaywall 显示 closed；要点以二手权威引用为准（已注明）。
+- LAPACK Working Note #169（Drmac–Veselic）PDF 直链 404；题录待补核。
+- Semantic Scholar 搜索 API 触发 429（限流）；单篇 DOI 查询可用。
+- rocsolver.readthedocs.io 直链失效（以 GitHub 源码为准）；grep.app / DuckDuckGo html 被验证墙拦截；Bing 查询"昇腾 eigh/Jacobi"无相关公开实现（与 P0a 结论一致：生态内无现成 eigh 可抄）。
+- `SYEVJ_BLOCKED_SWITCH` 具体数值未能从公开代码页定位（rocSOLVER 源码内定义；仅见代码注释 "may need re-tuning as it could be larger than 64 now"，暗示阈值数十~百量级）。
+
+**与 P0a 的衔接**：本报告全部结论服务于 P0a 已拍板路线（Jacobi 首版）；其中 A2（rocSOLVER 实现细节）、D1/D5（判据与数值细节）、5.1/5.2（迁移清单）可直接进入 P0b 目标卡的"实现规格"节。
+
+exec
+/bin/bash -lc 'cat "/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-目标卡/目标卡-v1-草案.md"' in /home/wzh/go/cannjudge/eigh
+ succeeded in 0ms:
+# P0b 目标卡 v1（草案）· 待拍板
+
+> 2026-10-08 深夜 · 基于 P0a + R1-R4 四路调研 + 环境实装状态
+> 队伍：U-Illll 的队伍 · 主攻 eigh · 预赛截止 2026-11-06 12:00
+
+---
+
+## 0. 一句话目标与拍板点
+
+**目标**：把 eigh（实对称谱分解）做到"正确性达标 + 性能进入前三窗口（门槛 44.12 分，目标 50+）"，同时完成其余 9 题的合格版（Pass 级），全程产出教材。
+
+**拍板点（等你确认）**：
+1. 本目标卡 v1 的验收判据与时间表 → 拍板后进入 P1
+2. eigh 技术路线：**对齐官方 Cheevj 设计**（Jacobi + round-robin + VEC/CUBE MIX）→ 确认
+3. 9 题排期批次（见 §4）→ 确认或调整
+
+---
+
+## 1. eigh 验收判据（全套）
+
+### 1.1 题面硬判据（0/1 门禁——全过才计分）
+
+| 维度 | 判据 |
+|---|---|
+| 输入 | `A` [*, n, n] float32；n∈[1,512]；batch∈[1,64]；UPLO∈{'L','U'} |
+| UPLO 语义 | 单三角补全：L→A_eff=tril(A)+tril(A,-1)ᵀ；**另一三角可含垃圾值，不得读取** |
+| 输出 λ | [*, n] float32，**非降序**（λ₁≤…≤λₙ） |
+| 输出 Q | [*, n, n] float32，**按列存特征向量** |
+| 特征值精度 | 逐元素 atol≤1e-4 且 rtol≤1e-4 |
+| 正交性 | ‖QᵀQ−I‖_F ≤ 1e-4 |
+| 重构 | ‖A_eff − Q·diag(λ)·Qᵀ‖_F ≤ 1e-4·‖A_eff‖_F |
+| 数据假设 | 特征值互不相同（最小间隔≥1e-4·‖A‖₂）→ 无需处理重根 |
+| 禁止 | 现成完整特征分解实现（含 `/aclnn` 分解类接口）/ CPU 回退 / 只输出部分特征对 |
+
+### 1.2 判分机制（战术含义）
+
+- **全部用例通过才计分**（12 个 testcase，5 次迭代，latest 计榜）
+- 单用例得分 = 相对最优性能的**对数比值**；最终=均值 → **性能要"稳定优于基线"而非极限压榨**
+- **同分按提交时间先后** → **早提交有实际价值**
+- 泛化验收五维：**Shape / Dtype / 属性 / 对齐 / 边界**（赛后验收不变题面、只换数据）
+
+### 1.3 提交前自验清单（每次提交前跑）
+
+- [ ] scipy.linalg.eigh golden 对拍（误差 < 判据的 1/10 安全边际：目标内部阈值 1e-5 级）
+- [ ] 泛化矩阵覆盖：n=1 / n 奇偶 / n=512 / n 非 32B 对齐 / batch=1 / batch=64 / UPLO='L'/'U' / 垃圾三角注入
+- [ ] 正交性与重构误差**用判分同源公式**复算
+- [ ] 对齐扫描：mssanitizer（编译+链接都加 `-g --cce-enable-sanitizer`）
+- [ ] 平台编译（CANNJudge CLI/工具链）先在本地过一遍
+
+---
+
+## 2. eigh 技术路线（对齐官方设计 + 自研实现）
+
+### 2.1 算法骨架（【直采】官方 aclsolverCheevj 设计 + rocSOLVER 参照）
+
+- **Jacobi 旋转法（two-sided）+ round-robin tournament 配对**：每 step 处理 n/2 对，(p,q) 静态配对表离线预计算；n 为奇数 pad 到偶数
+- **旋转参数**：实数版简化 Givens（无复数 phase）：τ=(a_qq−a_pp)/(2·a_pq)，t=sign(τ)/(|τ|+√(1+τ²))，c=1/√(1+t²)，s=t·c + 防溢出守卫
+- **收敛判据**：‖offdiag‖_F ≤ tol·‖A‖_F；max_sweeps≥30（官方 Cheevj ≤100、cuSOLVER 默认 100 / 样例 15）；建议内部 tol 收紧到 1e-6~1e-5（对 1e-4 门槛留 10× 余量）
+- **特征值排序**：非降序 + 同步置换 Q 列（向量化排序/双调）
+
+### 2.2 算力分工（官方最值钱的设计）【直采】
+
+- **MIX AIC 1:2**：**VEC 核做 Jacobi 旋转 + Q 累积**；**CUBE 核做 V·Q GEMM**（规避列旋转跨步距访存低效）——对实对称版更简单（可用 Matmul 高层 API 行主序 GEMM）
+- CUBE 核间并行：GEMM 的 M 维分块
+
+### 2.3 Tiling 起点参数（任务书已复核 ✅ 2026-10-08 夜）
+
+- `strideN = ceil(n,128)`（128B 对齐）；`srcN = lda`；`numBlocks = GetCoreNumAic()`；`aN = ceil(n,8)`
+- ~~UB 192KB~~ **⚠️ 冲突待核实**：官方设计写 192KB，R1 另一来源记 910B UB=256KB → **以实测为准**（决定单次驻留行数）
+- TBufPool：4 行 + 2 tmp = 6 × aN × 4B
+- **对齐硬约束**（编码规范）：DataCopy 长度/UB 地址 32B 对齐；baseK 按 C0_size（float=8）；Tbuf 划分先排大块高对齐需求
+
+### 2.4 访存第一优化目标【直采】
+
+① 一次 DataCopy 多行→多做旋转（提高计算访存比）；② DataCopyPad 处理非 32B 对齐行宽；③ 双缓冲重叠 DMA 与计算；④ 多核按 n/2 旋转对均分
+
+### 2.5 二阶段（性能，若首版稳）
+
+三对角化+QL（可块化成矩阵乘）/ two-stage——**首版不做**
+
+---
+
+## 3. 环境与工具链状态
+
+| 项 | 状态 |
+|---|---|
+| **CANN 9.0.0** | ✅ **已装** `/home/wzh/go/ascend`（全组件+simulator；Ubuntu 26.04 原生装成功——超出社区预期，含 python3.13 适配） |
+| 环境激活 | `source /home/wzh/go/ascend/cann/set_env.sh`（ASCEND_TOOLKIT_HOME/set_env 正常；tikicpulib CPU 调试库路径就绪） |
+| 编译器 | ✅ bisheng（clang 15.0.5）可跑 |
+| msopgen / cannsim / ccec | ✅ 工具在场 |
+| **CPU 域孪生调试** | 🔜 待跑通 hello 算子（D1 动作：cmake `-DCMAKE_ASC_RUN_MODE=cpu`） |
+| 910B 云算力 | 🔜 赛事邮件已发（等审批）；备选：**hidevlab 100h 免费（官方任务书指定）** + CANNLab + 启智社区 |
+| python | 3.14.4 系统 + **3.13.16 备用**（`/home/wzh/go/python313`，已软链 `/usr/local/bin/python3.13`） |
+| scipy golden | 🔜 D1 建（系统 python 或 3.13 + numpy/scipy） |
+
+**CPU 域三件套脚本**（D1-W1 建）：
+- 编译：`cmake -B build -DCMAKE_ASC_RUN_MODE=cpu -DCMAKE_ASC_ARCHITECTURES=dav-2201`
+- 调试：gdb `set follow-fork-mode child`（单核）/ 多进程模式（多核）
+- 内存扫描：mssanitizer
+
+---
+
+## 4. 其余 9 题"合格"路线与排期
+
+**批次设计**（每完成一批 → 教材相应章节 + 提交验证）：
+
+| 批次 | 题目 | 理由 | 目标 |
+|---|---|---|---|
+| B1 线代同族 | pinv → det → solve → lstsq | 与 eigh 共享分解知识（SVD/LU/QR），迁移成本最低 | Pass（正确+基础性能） |
+| B2 信号/序列 | splineconv → treeline | 卷积/序列类，工程模式相近 | Pass |
+| B3 DL 算子 | swiglu | 现成题面参考（xingtwo 仓库可对标） | Pass |
+| B4 仿真/检测 | firecand → safetybelt | 语义最远，放最后 | Pass |
+
+（顺序可在 P1 微调；"全部用例通过才计分"对合格版同样适用——合格=全用例通过）
+
+---
+
+## 5. 时间表（10-09 → 11-06）
+
+| 时段 | 主任务 | 交付 |
+|---|---|---|
+| **D1（10-09）** | CANN hello 算子 CPU 模式跑通 + scipy 环境 + **回追 Cheevj 仓库原文**（复核 Tiling/UB 数字） | 环境验收报告 |
+| **W1（10-10~15）** | eigh 数学原型（numpy/scipy 流程验证）+ CPU 参考实现 + CPU 三件套脚本化 + 泛化用例集 | 数学原型 + 教材模块 3.1 |
+| **W2（10-16~22）** | eigh Ascend C v1（正确性版，先跑通小 n）→ 全用例自测 → **首次提交** | 首个 Pass 级提交 |
+| **W3（10-23~29）** | eigh 性能循环（访存优化/多核/CUBE 累积）+ B1 批线代题 | 性能分冲刺 + B1 交付 |
+| **W4（10-30~11-05）** | 冲榜 + 盯榜 + B2/B3/B4 推进 + **11-06 12:00 前锁榜**（留安全边际，最新提交计榜） | 最终提交 + 教材成稿 |
+| 11-15 | 决赛（如进前三，广州） | — |
+
+**节奏原则**：eigh 相关一切 > 其他；每周五复盘（heatmap + 榜单刷新）；教材线穿插产出。
+
+---
+
+## 6. 批评者池与裁决（已就绪）
+
+- 通道：网页DS（串行）+ go×2 key + zen×2 key + **CC/haiku（CH7）** + 裁决 **zen gpt-6.1-sol**
+- 工具：`mode3/tools/critic_run.py` 多通道执行器 + `claude-zen-haiku.sh` 入口
+- **修复记录**：桥已改走 7890 代理（长请求稳定 5/5）；codex/claude 入口已修 NO_PROXY 豁免（防本地桥被代理 502）
+- P2 接线：把通道配置进 critic_run.py（critic 轮次启动时做）
+
+## 7. 风险与止损
+
+| 风险 | 对策 |
+|---|---|
+| Ubuntu 26.04 非官方支持（CANN 已装成功但可能有隐性坑） | D1-W1 快速全链验证（hello 算子→eigh 骨架）；备选 Docker 容器（24.04） |
+| 多核 Jacobi 访存效率（最大技术风险） | 对齐官方 VEC/CUBE 分工；访存四板斧；mssanitizer 扫对齐 |
+| UB 容量口径冲突（192/256KB） | 实测确认（写最小 kernel 查 UB 可用量） |
+| 算力审批未到 | hidevlab/CANNLab/启智 三备选 |
+| 12/9 用例平台侧意外 | 本地泛化用例集 + 每次提交前全量自验 |
+| 群友/强队后期进场抢 eigh 窗口 | 力争 W2 末首提交（抢早提交价值） |
+
+## 8. 即刻行动清单（D1）
+
+1. [ ] hello 算子 CPU 模式跑通（编译+运行+改功能验证）
+2. [ ] scipy.linalg.eigh golden 环境（pip install numpy scipy）
+3. [x] ~~回追 gitcode cann-ops-competitions 的 aclsolverCheevj 原文~~ ✅ **已完成（10-08 夜）**：任务书全文落盘 `P0b-调研/_原始材料/aclsolverCheevj_task_doc.md`（数字全部复核无误）；⚠️ design 细节（round-robin/MIX 参数）待从设计文档原文补核
+4. [ ] 建 eigh 工程目录（`~/go/cannjudge/eigh/`）+ 泛化用例生成脚本
+5. [ ] 教材模块 3.1（特征值分解与 Jacobi）开篇
+
+---
+
+## 附录：调研报告索引（P0b-调研/）
+
+| 报告 | 大小 | 核心价值 |
+|---|---|---|
+| R1-fleet-github生态.md | 35.7KB | 125 条生态精选（同题仓库/历届题解/工具链/无卡开发资产） |
+| R2-fleet-eigh算法实现.md | 35.5KB | Jacobi 路线全套 + rocSOLVER 对照 + 迁移建议 |
+| R3-codex-数学五连参考.md | 15.8KB | 五算子参考实现 + Ascend C 映射建议 |
+| R4-dsh-中文社区.md | 68KB | **官方 Cheevj 答案 + 判分规则 + 14 条建议**（最重要） |
+| R5-其余题目参考.md | 待产出（兜底子代理跑中） | 其余五题参考 |
+
+**原始材料**（`P0b-调研/_原始材料/`）：aclsolverCheevj_task_doc.md（官方任务书全文）+ 任务索引卡.md |
+
+exec
+/bin/bash -lc "grep -n \"strideN\\|srcN\\|aN\\|numBlocks\\|GetCoreNumAic\\|TBufPool\\|TbufPool\\|192\\|256\\|UB\\|MIX\\|round-robin\\|round robin\\|轮转\\|配对\\|DataCopy\\|驻留\\|ceil\" \"/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/R4-dsh-中文社区.md\" | head -80" in /home/wzh/go/cannjudge/eigh
+ succeeded in 0ms:
+102:| 13 | CANN 复旦校内赛个人提交（**基于 Ascend 910B**：Addcmul/ClipByValue/Lerp，多核并行、UB 双缓冲、DMA 访存优化、精度对齐、Tiling、**AIV 核专用优化**） | https://blog.csdn.net/gitblog_00406/article/details/153678500 | 个人 |
+107:| 18 | CANN 算子挑战赛参赛作品（Addcmul/ClipByValue/Lerp 技术方案：多核并行调度、Tiling、广播、多精度、UB 容量适配、溢出防护、动态核数分配） | https://blog.csdn.net/npu推理加速技术/article/details/153677907 † | 社区 |
+114:2. **最强实操洞察（天梯赛 Sobel/Slice 复盘原文）**：**"性能瓶颈主要在于数据搬运而非计算，核心优化路径是降低访存次数、重叠 DMA 与计算、合理切分数据以适配 AI Core"**。→ 对 eigh 意味着：**Jacobi 旋转的算力不是瓶颈，把矩阵块搬进搬出 UB 的访存是瓶颈**；设计时应优先保证"**每搬入一次数据做尽可能多的旋转**"。
+158:- **经典定界样例（官方）**：`InitBuffer` 传入长度错误 → `Assertion 'false && "check vadd instr failed"'`；gdb `f 5` + `p TILE_LENGTH`（=128）对比 `p xLocal`（dataLen=128 字节 = 64 个 half）→ 立刻定位到 buffer 长度不匹配。**这套"断言 → 回去查 InitBuffer 长度/对齐"的反射，对 eigh 的自研 UB 划分会反复用到。**
+209:- **官方真实案例（对 eigh 极有警示）**：Tbuf 划分时先划 4B 给 `reduceSumLocal`，再划 32B 给 `labelOneHotLocal` → **localTensor 地址 = 164，非 32B 对齐 → AiCore Error**；msSanitizer 直接报「UB 非对齐，发生在 0 核、1 核，代码第 109 行」。→ **eigh 里 UB 要同时放矩阵块、旋转参数、累加器，Tbuf 划分顺序/对齐是头号踩坑点。**
+214:- **日志开关**：`export ASCEND_GLOBAL_LOG_LEVEL=1`、`export ASCEND_SLOG_PRINT_TO_STDOUT=1`；日志中搜 `MatmulTiling` 可打印全部 `TCubeTiling` 字段（M/N/Ka/Kb/singleCoreM/N/K/baseM/N/K/depthA1/depthB1/stepM/stepN/usedL1Size/usedL0CSize/usedUBSize…）。
+215:- **Buffer 硬约束（自研 UB/L0/L1 分配时的边界）**：`usedCoreNum <= aiCoreCnt`；`baseM*baseK*sizeof(A)*dbL0A < l0a_size`；`baseN*baseK*sizeof(B)*dbL0B < l0b_size`；`baseM*baseN*4*dbL0C < l0c_size`；`baseN*sizeof(Bias) < biasT_size`；`depthA1=stepM*stepKa*db`、`depthB1=stepN*stepKb*db`（`db=1` 关 L1 双缓冲，`2` 开）。**baseM/baseN 按 16 元素对齐；baseK 按 C0_size 对齐（half/bf16=16、float=8、int8=32、int4=64）。**
+239:| 5 | **如何高效处理 Ascend C 非对齐数据？优化技巧全解析**（DataCopyPad） | https://www.hiascend.com/developer/techArticles/20250627-1 | **官方** |
+240:| 6 | 非对齐场景减少无效数据的搬运（`PaddingMode::Compact`，192B→160B；**仅 Atlas 350**） | https://www.hiascend.com/document/detail/zh/canncommercial/latest/programug/Ascendcopdevg/atlas_ascendc_best_practices_10_00017.html | **官方** |
+247:| 13 | Ascend C 算子开发中的内存优化：**UB Buffer 融合**提升性能 | https://blog.csdn.net/qq_38334677/article/details/142502746 | 社区 |
+254:4. **对齐硬约束**：`DataCopy` 搬运长度与 UB 起始地址必须 **32B 对齐**；Vector 计算起始地址通常也要 32B 对齐。ND+float 输出时搬出偏移为 `baseN*4` 字节，需满足 **512B 对齐**（故 baseN 取 128 或 256）。UB 数据块单位 `dataBlock = 32B`。
+255:5. **L2 Cache 切分**：数据总量 > L2（案例 192MB）时启用；L2 纯读带宽约为 GM 的 **3~4 倍**；判据 `GetTotalSize(...) <= L2_TILE_THRESHOLD`；配合**拖尾最小化**与**错位分核**（沿对角线分配，减少多核同地址冲突）。收益 -7.1% 总时间 / -10.7% MTE2。
+258:8. **非对齐（910B 可用 DataCopyPad）**：官方明确 **Atlas A2 训练系列（即 910B）支持 `DataCopyPad`**（不支持的是 Atlas 推理系列/Atlas 训练系列）。`DataCopyExtParams.blockLen` 单位 **Byte**，`srcStride/dstStride` 在 GM 侧单位 **Byte**、在 VECIN/VECOUT 侧单位 **dataBlock(32B)**；`DataCopyPadExtParams<T>` 的 `leftPadding/rightPadding` 单位**元素个数**。L→G 搬出无需 ExtParams（blockLen=47 时框架自动补 17B 假数据并在落 GM 时丢弃）。**若不能用 DataCopyPad**：搬入冗余参与计算 / mask 掩掉 / `Duplicate` 逐行清零 / 高阶 API `Pad`；搬出用 `UnPad`（需传 tiling）/ `GatherMask` / 带冗余搬出 + `SetAtomicAdd`…`DisableDmaAtomic()`。目的地址重叠须 `PipeBarrier<PIPE_MTE3>()`。
+288:- **并行策略**：**并行 Jacobi 迭代（round-robin tournament）**，每 step 处理 **n/2 对**，均分到各核；n 为奇数时 **tournament pad 到偶数**。
+289:- **算力分工：MIX AIC 1:2 模式** → **VEC 核做 Jacobi 旋转 + Q 累积，CUBE 核做 `V*Q` GEMM**。← 这是"**用 Cube 单元承担特征向量累积的矩阵乘**"的关键设计，正是把 eigh 从纯 Vector 变成 VEC+CUBE 协同的核心思路。
+290:- **CUBE 核间并行**：GEMM 的 **M 维度分块**。
+291:- **Tiling 参数（原文表格）**：`strideN = ceil(n, 128)`（**128 字节对齐**）；`srcN = lda`；`numBlocks = GetCoreNumAic()`（MIX 模式用全部 AIC 核）；`aN = ceil(n, 8)`（向量操作对齐）。
+292:- **UB 使用**：**UB 192KB**；`TBufPool` 分配 **4 行 + 2 tmp = 6 个 aN × 4B**。
+293:- **行主序适配难点（原文，极有参考价值）**：V 和 Q 在 Jacobi 迭代中涉及**列旋转**，直接跨步距（Strided）访存会降低 VEC 效率；解决办法是**加载 V/Q 的 p、q 列进 UB 时用 DataCopy 连续传输 + UB 内转置**，或**改用 CUBE 做行主序 GEMM 规避标量化访存**。
+304:- **内存需求**：约 `10 · n · strideN · 4` 字节 GM。
+305:- **特性交叉覆盖表**（原文）：`jobz='N'` 跳过 V/Q/GEMM/MergeRealImag；`jobz='V'` 完整 VEC+CUBE；`uplo='U'/'L'` 走 `FillHermitian` 上/下三角分支；`n=1` 走 Host 快速路径；n 为奇数 tournament pad；`lda > n` 时 `SplitRealImag srcN=lda`；大矩阵走多核并行+CUBE。
+309:> 2. 本题是 **Hermitian（复数）**，本队 eigh 是 **实对称**。**实数版是复数版的特例**（虚部恒为 0）：Jacobi 公式、round-robin 配对、strideN 对齐、VEC+CUBE 分工、性能目标量级**全部可迁移**；但复数版需要 `SplitRealImag/MergeRealImag/CMatmulCustom`，实数版可以省掉，**实现复杂度反而更低**。
+310:> 3. 任务书说"列主序"，设计文档说"统一行主序（Row-Major）以兼容 CANN 其他算子"——**两处口径不一致**，说明这块在官方内部也有调整。本队应以**自己的题面**为准，并优先选**行主序**（与 CANN 生态一致，能用 CUBE 做 GEMM）。
+326:| 10 | Ascend C **SIMD 转置 API**（NZ/ND 间 **16 种**排布变换；`TransDataTo5HD`、`DataCopy` 底层实现） | https://blog.csdn.net/gitblog_00986/article/details/151517888 | 官方内容 |
+340:- **eigh / 特征值 / 谱分解：中文社区公开的"完整可抄实现"仍为零**（与 R1 结论一致）。**但官方任务书 + 设计文档已经给出了算法选型（Jacobi）、并行策略（round-robin tournament）、算力分工（VEC+CUBE / MIX AIC 1:2）、Tiling 参数（strideN=ceil(n,128)）、性能目标（0.8× A100）与精度标准（对齐 scipy.linalg.eigh）**——这比 R1 的判断（"生态无现成可抄"）要乐观一档：**路线图是有的，代码没有**。
+408:| eigh 算法选型 | Jacobi（自研推断） | **官方任务书即选 Jacobi**，且给出 Givens 公式、round-robin 配对、n/2 对/step | **↑ 印证** |
+409:| 算力分工 | 未定 | **官方设计：MIX AIC 1:2（VEC 做旋转+Q 累积，CUBE 做 V*Q GEMM）** | **↑ 新增关键设计** |
+410:| Tiling 参数 | 无 | **strideN=ceil(n,128)、aN=ceil(n,8)、UB 192KB、TBufPool 4行+2tmp=6aN·4B** | **↑ 新增关键参数** |
+420:1. **回追 `gitcode.com/cann/cann-ops-competitions` 仓内 `aclsolverCheevj` 原文**（`04_tasks/01_community-task-2026/` 下 `docs/`、`tasklist/`）。本报告引用的设计文档来自 CSDN 镜像且带 AI 生成声明，**数字（strideN、UB 192KB、性能表）必须用仓库原文复核后才能写进自己的设计文档**。同样核对 `aclblasCtrsmBatched`（同批社区任务）的任务书格式——**"社区任务"的任务书结构，与本赛题面结构很可能同源**。
+434:9. **首版算法路线确认：Jacobi 旋转 + round-robin tournament 并行**（官方任务书即此路线，且 R1 的独立判断也是 Jacobi——两条独立来源一致，**不要再花时间纠结三对角+QL**，把它留作性能二阶段）。
+435:10. **Tiling 直接采用官方设计参数起步**：`strideN = ceil(n,128)`（128B 对齐）、`aN = ceil(n,8)`、`numBlocks = GetCoreNumAic()`、**UB 192KB 按 `TBufPool` 分 4 行 + 2 tmp = 6 个 aN×4B**。⚠️ 注意 R1 从 `Luan-Qi/CANN-operator-challenge-2026` 记录到 910B 的 **UB 是 256KB**，而本设计文档写 **192KB**——**两者冲突，必须回原始文档/实测确认真实可用 UB 容量**，这直接决定单次能驻留几行。
+436:11. **认真设计"Q 累积"的分工**：官方思路是 **CUBE 核做 `V*Q` GEMM**，从而避开"列旋转跨步距访存"的低效。**对实对称版，这条路更简单**（无虚部，可用 `Matmul` 高层 API 直接做行主序 GEMM）。**建议首版就用"VEC 做旋转 + CUBE 做累积"的 MIX 模式**，而不是纯 Vector 硬扛——这是官方设计里最值钱的一条。
+437:12. **把"访存"当第一优化目标**（两条独立来源印证："性能瓶颈在搬运不在计算"、"60% 以上性能问题源于内存子系统"）。具体动作：① 一次 `DataCopy` 搬入尽量多的行/列，做尽可能多的旋转（**提高计算访存比**）；② 用 **910B 可用的 `DataCopyPad`** 处理非 32B 对齐的行宽（`n` 非 32 倍数时必然遇到）；③ 双缓冲（TQue/`db`）重叠 DMA 与计算；④ 多核按 **n/2 旋转对**均分，注意 **n 为奇数时 pad 到偶数**。
+438:13. **对齐硬约束清单（写进编码规范）**：`DataCopy` 长度与 UB 起始地址 **32B 对齐**；Vector 操作数起始地址 **32B 对齐**；UB 数据块 = 32B；`baseK` 按 C0_size 对齐（float=8、half=16）；ND+float 输出搬出偏移需 **512B 对齐**。**Tbuf 划分时先把大块、对齐要求高的排前面**（官方案例：先划 4B 导致后续 tensor 地址 = 164 非对齐 → AiCore Error）。
+452:> 中文社区里**没有 eigh 的可抄代码**，但**官方社区任务 `aclsolverCheevj` 的任务书 + 设计文档已经把"Jacobi + round-robin 并行 + VEC/CUBE 协同 + strideN 对齐 + 0.8× A100 目标 + scipy.eigh 精度标准"整套答案摊开了**——本队的 eigh 路线因此从"自研推断"升级为"**对齐官方设计后自研实现**"，最大的剩余风险不在算法，而在 **(a) Ubuntu 26.04 上把 CANN 9.0.0 装起来** 与 **(b) 多核 Jacobi 的访存效率**。
+
+exec
+/bin/bash -lc "sed -n '275,345p' \"/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/R4-dsh-中文社区.md\"" in /home/wzh/go/cannjudge/eigh
+ succeeded in 0ms:
+
+**任务书要点**：
+
+- 参考 **cuSOLVER 的 `cusolverDnCheevj`**，在昇腾 NPU 上用 Ascend C 实现**功能一致的 Hermitian 矩阵特征值分解算子**，走完设计 → 开发 → 测试全流程并提交至**昇腾算子开源仓**（`experimental` 目录）。
+- 接口：`jobz`（'N' 仅特征值 / 'V' 特征值+特征向量）、`uplo`（'U'/'L'）、`n`、`a`（complex64 Hermitian，**任务书写列主序 Column-Major**）、`lda`、`w`（float32 特征值，**升序**）、`work`/`lwork`、`rwork`、`info`、`syevjInfo_t`（容忍度、最大扫描次数）。
+- 功能硬要求：**必须实现泛化**，验收阶段用**泛化数据**验收；测试覆盖常规+边界场景；自验证报告完整可复现。
+- **验收交付三类件**：fork 的个人代码仓（算子工程 + README + 多组 aclnn 调用测试）、自验证报告、**华为评审通过的算子设计文档**。验收以提交申请时代码为准，**72 小时内反馈**。
+- 环境：**开源仓提供 100 小时免费时长**；建议用 **hidevlab notebook** 算力 https://hidevlab.huawei.com/online-develop-intro?from=hiascend
+
+**设计文档要点（对 eigh 直接可复用）**：
+
+- **算法**：**Jacobi 迭代法**，通过正交相似变换（**Givens 旋转**）逐步对角化；每次选 (p,q) 对，构造旋转矩阵 G 使 `A' = G^H A G` 的 `A'[p][q] = 0`。
+  - 复数 Hermitian 旋转参数公式（原文）：`|A[p][q]| = sqrt(re²+im²)`；`phase = A[p][q]/|A[p][q]|`；`tau = (A[q][q]-A[p][p])/(2·|A[p][q]|)`；`t = sign(tau)/(|tau|+sqrt(1+tau²))`；`c = 1/sqrt(1+t²)`，`s = t·c`。
+- **并行策略**：**并行 Jacobi 迭代（round-robin tournament）**，每 step 处理 **n/2 对**，均分到各核；n 为奇数时 **tournament pad 到偶数**。
+- **算力分工：MIX AIC 1:2 模式** → **VEC 核做 Jacobi 旋转 + Q 累积，CUBE 核做 `V*Q` GEMM**。← 这是"**用 Cube 单元承担特征向量累积的矩阵乘**"的关键设计，正是把 eigh 从纯 Vector 变成 VEC+CUBE 协同的核心思路。
+- **CUBE 核间并行**：GEMM 的 **M 维度分块**。
+- **Tiling 参数（原文表格）**：`strideN = ceil(n, 128)`（**128 字节对齐**）；`srcN = lda`；`numBlocks = GetCoreNumAic()`（MIX 模式用全部 AIC 核）；`aN = ceil(n, 8)`（向量操作对齐）。
+- **UB 使用**：**UB 192KB**；`TBufPool` 分配 **4 行 + 2 tmp = 6 个 aN × 4B**。
+- **行主序适配难点（原文，极有参考价值）**：V 和 Q 在 Jacobi 迭代中涉及**列旋转**，直接跨步距（Strided）访存会降低 VEC 效率；解决办法是**加载 V/Q 的 p、q 列进 UB 时用 DataCopy 连续传输 + UB 内转置**，或**改用 CUBE 做行主序 GEMM 规避标量化访存**。
+- **外部依赖**：`ops-solver/utils` 的 **`SplitRealImag`、`MergeRealImag`、`CMatmulCustom`**。
+- **性能目标（0.8× GPU A100）**：
+
+  | N | jobz | uplo | A100 耗时 | 目标上限 | A100 GFLOPS |
+  |---|---|---|---|---|---|
+  | 512 | V | U | 21.130 ms | **≤ 26.4 ms** | 16.9 |
+  | 1024 | V | U | 87.717 ms | **≤ 109.6 ms** | 32.6 |
+  | 2048 | V | L | 483.208 ms | **≤ 604.0 ms** | 47.4 |
+  | 1024 | N | U | 8.293 ms | **≤ 10.4 ms** | 172.6 |
+- **精度标准**：与 **Python `scipy.linalg.eigh`** 结果一致；满足 **AscendOpTest 工具默认阈值**。
+- **内存需求**：约 `10 · n · strideN · 4` 字节 GM。
+- **特性交叉覆盖表**（原文）：`jobz='N'` 跳过 V/Q/GEMM/MergeRealImag；`jobz='V'` 完整 VEC+CUBE；`uplo='U'/'L'` 走 `FillHermitian` 上/下三角分支；`n=1` 走 Host 快速路径；n 为奇数 tournament pad；`lda > n` 时 `SplitRealImag srcN=lda`；大矩阵走多核并行+CUBE。
+
+> ⚠️ **重要提醒（避免误判）**：
+> 1. 这是 **官方"社区任务"的任务书 + 设计文档**，不是**已完成的实现**。它给出的是"**怎么做**"的官方参考答案，而不是可抄的代码。
+> 2. 本题是 **Hermitian（复数）**，本队 eigh 是 **实对称**。**实数版是复数版的特例**（虚部恒为 0）：Jacobi 公式、round-robin 配对、strideN 对齐、VEC+CUBE 分工、性能目标量级**全部可迁移**；但复数版需要 `SplitRealImag/MergeRealImag/CMatmulCustom`，实数版可以省掉，**实现复杂度反而更低**。
+> 3. 任务书说"列主序"，设计文档说"统一行主序（Row-Major）以兼容 CANN 其他算子"——**两处口径不一致**，说明这块在官方内部也有调整。本队应以**自己的题面**为准，并优先选**行主序**（与 CANN 生态一致，能用 CUBE 做 GEMM）。
+> 4. 该 CSDN 页面带 AI 生成声明，**在报告中引用其数字前，应回追 `gitcode.com/cann/cann-ops-competitions` 仓内原文**（本轮已确认仓库存在且目录结构一致，`04_tasks/01_community-task-2026/` 下有 `tasklist/`、`docs/`、`resources/`；`tasklist` 首项即为 `01d4a25d88fb40e2a79f60bcc9255042-aclblasCtrsmBatched-A2A3`，属同类 BLAS 社区任务）。
+
+### 3.2 其它矩阵/数值计算类算子的公开实现经验
+
+| # | 标题 | 链接 | 可信度 |
+|---|---|---|---|
+| 1 | **CANN ops-math `Slogdet` 算子深度解析：基于 AscendC 带部分主元 LU 分解的原生实现** | https://blog.csdn.net/未知分类/article/details/136755774 † | 社区（**LU 分解在 Ascend C 上的完整实现剖析**） |
+| 2 | **CANN/ops-blas `rotg` 算子**（构造 **Givens 旋转**参数 a,b → r,z,c,s，**支撑 QR 分解**；含防溢出缩放；支持 Ascend 950 系列） | https://blog.csdn.net/gitblog_00228/article/details/154857937 | **官方内容**（官方仓镜像） |
+| 3 | **ops-blas 核心解读：线性代数算子的 NPU 加速之路，从 GEMM 到矩阵分解**（GEMM、**LU/QR/Cholesky/SVD**、BLAS L1/L2/L3；1024×1024 GEMM 相对 scipy.linalg **32.9×**） | https://blog.csdn.net/2301_79516858/article/details/155522246 | 社区 |
+| 4 | CANN **sip 信号处理加速库**深度解析（FFT radix-4、FIR、BLAS 小矩阵整体加载、**矩阵分解：SVD 分治算法、Cholesky 增量更新**、混合精度、多核并行；5–8× 加速） | https://blog.csdn.net/qq_17776737/article/details/157699943 | 社区 |
+| 5 | **5 分钟快速上手：如何在昇腾 NPU 上使用 CANN ops-solver 进行矩阵计算**（矩阵分解/求逆/特征值求解；`cmatinv_batched`；**CANNLab 云环境 5 分钟**） | https://blog.csdn.net/gitblog_00068/article/details/157240854 | **官方内容**（官方仓镜像） |
+| 6 | **CANN/asc-devkit 内置数据类型**（含 **complex32 / complex64** 及 fp4x2/fp8/half/bfloat16；位宽与特殊值编码） | https://blog.csdn.net/gitblog_00838/article/details/157046442 | **官方内容** |
+| 7 | CATLASS 社区生态：如何参与昇腾算子模板库的贡献指南（StreamK 等） | https://blog.csdn.net/gitblog_00099/article/details/151539241 | 社区 |
+| 8 | **CANN Ascend C 高阶 API（Libraries API）端到端样例指南：Matmul、激活函数与数学库直调实践**（12 类 80+ 可编译样例；Kernel 侧对象化五步法、Tiling 自动生成、多核切分、混合精度、**AIC/AIV 融合**） | https://blog.csdn.net/npu推理加速技术/article/details/156705255 † | 社区 |
+| 9 | 昇腾 C **归约算子**样例指南 | https://blog.csdn.net/gitblog_00041/article/details/152392213 | 官方内容 |
+| 10 | Ascend C **SIMD 转置 API**（NZ/ND 间 **16 种**排布变换；`TransDataTo5HD`、`DataCopy` 底层实现） | https://blog.csdn.net/gitblog_00986/article/details/151517888 | 官方内容 |
+| 11 | CANN Ascend C `SetBType` 矩阵 API / 矩阵 B 参数配置 | https://blog.csdn.net/gitblog_00842/article/details/151947816 | 官方内容 |
+| 12 | `asc_pair_reduce_sum` 向量归约求和（**输入输出地址需 32 字节对齐**，流水 `PIPE_V`） | https://blog.csdn.net/gitblog_00161/article/details/157118729 | 官方内容 |
+| 13 | 超越 Pow - Ascend C 实现复杂算子（Reduce、MatMul）的策略（多级并行、分块计算、动态负载均衡） | https://blog.csdn.net/manong1ge/article/details/155469087 | 社区 |
+| 14 | ops-math `Tile` 算子 Ascend C 实现详解：从 TBE 移植到多路径调度优化（维度合并、周期复用、5 种 TilingKey 调度、最高 **423%** 性能提升） | https://blog.csdn.net/硬件资源映射与调度优化技术/article/details/153227146 † | 社区 |
+| 15 | CANN ops-math 原子级数学运算优化（INT8/INT4 低精度、**Exp/Log 在 FP16/INT8 下的误差控制与查表法**） | https://blog.csdn.net/2202_76097976/article/details/157840122 | 社区 |
+
+**要点**：
+
+- **Ascend C 原生支持 `complex32` / `complex64` 数据类型**（第 6 条），且 ops-solver 提供 `SplitRealImag` / `MergeRealImag` 等复数辅助工具——**复数路径是官方支持的一等公民**，这对 eigh 的泛化（如果题面含 Hermitian 变体）是利好。
+- **LU / QR / Cholesky / SVD 在 CANN 生态都有对应实现或设计**（ops-blas 提供 LU/QR/Cholesky/SVD；ops-math 的 Slogdet 提供**带部分主元的 LU 原生实现**；sip 提供 SVD 分治与 Cholesky 增量更新）。→ **"矩阵分解在昇腾上不可实现"的判断是错误的；官方内部已有同类工程经验，只是没有公开源码。**
+- **`rotg`（Givens 旋转）是 ops-blas 里的正式算子**——这正是 Jacobi 旋转的标量核心。→ **本队可在设计文档里引用 `rotg` 作为"Givens 旋转在 Ascend C 上有官方先例"的论据。**
+- **CATLASS 不能用于 eigh**：上下两轮调研（本队 R1 的 CATLASS Symm/Trmm 观察 + 本轮官方文档核实）一致结论——CATLASS 定位是 **GEMM 及融合类**（样例为 Matmul/FA/Conv/MLA/GEMV），五层分层为 Device/Kernel/Block/Tile/Basic；官方文档**未涉及任何非 GEMM 数值分解算子的模板或扩展方式**。**只能借工程结构**（Tile 层"搬入—计算—搬出"、`TileCopy`/`ubStages=2` 双缓冲、`GemmIdentityBlockSwizzle` 分核排布、Device 层 `CanImplement/GetWorkspaceSize/Initialize/op` 调用范式）。
+- **矩阵类算子的性能数字参考**：1024×1024 GEMM 相对 scipy.linalg **32.9×**（ops-blas）；`Transpose` 迭代达 **82% 峰值算力利用率**（个人博客，Vector 类算子的可达上限参考）。
+- **eigh / 特征值 / 谱分解：中文社区公开的"完整可抄实现"仍为零**（与 R1 结论一致）。**但官方任务书 + 设计文档已经给出了算法选型（Jacobi）、并行策略（round-robin tournament）、算力分工（VEC+CUBE / MIX AIC 1:2）、Tiling 参数（strideN=ceil(n,128)）、性能目标（0.8× A100）与精度标准（对齐 scipy.linalg.eigh）**——这比 R1 的判断（"生态无现成可抄"）要乐观一档：**路线图是有的，代码没有**。
+
+---
+
+## 4. 第 4 类：CANN 9.0.0 安装、910B 使用与 CANNLab 云环境
+
+
+exec
+/bin/bash -lc 'cd /home/wzh/go/cannjudge/eigh && ls -la && echo "=== docs ===" && ls -la docs/ 2>/dev/null && echo "=== git ===" && git log --oneline -5 2>/dev/null' in /home/wzh/go/cannjudge/eigh
+ exited 128 in 0ms:
+total 60
+drwxr-xr-x 10 wzh wzh 4096 Oct 10 11:22 .
+drwxr-xr-x  3 wzh wzh 4096 Oct 10 11:19 ..
+dr-xr-xr-x  2 wzh wzh   40 Oct 10 11:22 .agents
+dr-xr-xr-x  2 wzh wzh   40 Oct 10 11:22 .aws
+dr-xr-xr-x  2 wzh wzh   40 Oct 10 11:22 .codex
+dr-xr-xr-x  2 wzh wzh   40 Oct 10 11:22 .git
+-rw-r--r--  1 wzh wzh 5446 Oct 10 11:19 TASK-BRIEF.md
+drwxr-xr-x  2 wzh wzh 4096 Oct 10 11:19 docs
+drwxr-xr-x  2 wzh wzh 4096 Oct 10 11:21 logs
+drwxr-xr-x  2 wzh wzh 4096 Oct 10 11:21 ref
+-rwxr-xr-x  1 wzh wzh  421 Oct 10 11:21 run-cc.sh
+-rwxr-xr-x  1 wzh wzh  325 Oct 10 11:21 run-codex.sh
+-rwxr-xr-x  1 wzh wzh  400 Oct 10 11:21 run-pi.sh
+drwxr-xr-x  2 wzh wzh 4096 Oct 10 11:19 src
+-rw-r--r--  1 wzh wzh 3254 Oct 10 11:20 tasks-cc.md
+-rw-r--r--  1 wzh wzh 2481 Oct 10 11:20 tasks-codex.md
+-rw-r--r--  1 wzh wzh 2382 Oct 10 11:20 tasks-dsh.md
+-rw-r--r--  1 wzh wzh 2574 Oct 10 11:20 tasks-pi.md
+=== docs ===
+total 8
+drwxr-xr-x  2 wzh wzh 4096 Oct 10 11:19 .
+drwxr-xr-x 10 wzh wzh 4096 Oct 10 11:22 ..
+=== git ===
+
+exec
+/bin/bash -lc "sed -n '1,90p' \"/mnt/c/Users/汪子恒/Desktop/cannjudge-项目/P0b-调研/R3-codex-数学五连参考.md\"" in /home/wzh/go/cannjudge/eigh
+ succeeded in 0ms:
+# P0b 调研 · R3 · 数学五算子算法实现级参考
+
+> 调研日期：2026-10-08；目标：CANN 9.0.0 / Ascend 910B / Ascend C；参赛算子 eigh、det、pinv、lstsq、solve。优先选择官方文档、公开源码和面向加速器的工程实现。源码链接以公开主分支为准，阅读时应同时看调用者、被调子程序及工作区说明。
+
+## 1. eigh：实对称特征值分解
+
+| 名称与链接 | 内容与可借鉴点 | 可信度 |
+|---|---|---|
+| LAPACK `SSYEV` / `SSYTRD` / `SSTEQR`：[`ssyev.f`](https://github.com/Reference-LAPACK/lapack/blob/master/SRC/ssyev.f)、[`ssytrd.f`](https://github.com/Reference-LAPACK/lapack/blob/master/SRC/ssytrd.f)、[`ssteqr.f`](https://github.com/Reference-LAPACK/lapack/blob/master/SRC/ssteqr.f) | 标准 Householder 路线。`SSYEV` 先用 `SSYTRD` 将 A 化为三对角 T（`A=Q T Qᵀ`）；只求值时走 `SSTERF`，求向量时走 `SSTEQR`，再把三对角特征向量回乘 Householder Q。`SSYTRD` 含分块反射子更新；`SSTEQR` 对 T 作隐式 QL/QR，旋转同时作用于特征向量。可作为清晰的分阶段正确性基线及误差比较对象。 | 【官方实现】Reference LAPACK |
+| Eigen `SelfAdjointEigenSolver`：[solver](https://github.com/eigenteam/eigen-git-mirror/blob/master/Eigen/src/Eigenvalues/SelfAdjointEigenSolver.h)、[三对角化实现目录](https://github.com/eigenteam/eigen-git-mirror/tree/master/Eigen/src/Eigenvalues) | CPU 向量化模板库；实现同样将对称矩阵规约为三对角，再对三对角问题迭代并回变换特征向量。适合作为较易阅读的 C++ 算法对照、输入三角区约定和输出排序语义参照；其 CPU cache/SIMD 调度不能直接当作 NPU kernel 设计。 | 【知名开源】Eigen |
+| NVIDIA cuSOLVER `syevj` / `syevjBatched` / `syevd`：[cuSOLVER 文档](https://docs.nvidia.com/cuda/cusolver/index.html)、[官方 syevj 示例](https://github.com/NVIDIA/CUDALibrarySamples/tree/master/cuSOLVER/syevj) | `syevj` 是 Jacobi 迭代；batched 版本针对同阶小矩阵、连续 batch 输入。文档公开 tolerance、sweep 上限、排序与逐矩阵 `info` 等控制。`syevd` 是 divide-and-conquer 路线，可参照大矩阵分治/工作区取舍。对于 n≤512、batch≤64，应优先研究 batched Jacobi，不应把单个大矩阵的分治 GPU 路线照搬成首版。 | 【官方文档/样例】NVIDIA |
+| MAGMA 对称/Hermitian EVD：[`dsyevd_gpu.cpp`](https://github.com/icl-utk-edu/magma/blob/master/src/dsyevd_gpu.cpp)、[`zheevdx_2stage.cpp`](https://github.com/icl-utk-edu/magma/blob/master/src/zheevdx_2stage.cpp)、[项目主页](https://icl.utk.edu/magma/) | GPU/异构数值库；可看 GPU 与 CPU 工作分工、设备工作区、特征值范围选择及 two-stage 三对角化如何降低全矩阵规约的通信量。源码含不同精度/域的对应版本；此处列出的例子并非与本题 float32 完全同型。 | 【知名开源】MAGMA |
+
+### LAPACK 隐式 QL/QR 分步
+
+1. `SSYTRD` 用 Householder 反射子把实对称稠密矩阵变成对称三对角矩阵 T；分块路径以 panel 形成反射子，再用矩阵乘型更新推进，未分块路径用于尾部/小规模处理。
+2. `SSTEQR` 逐段处理 T 的对角 `d` 与次对角 `e`，根据小次对角元素做 deflation，把矩阵切成互不相关的小子问题；每个子问题按端点大小选择隐式 QL 或 QR 方向，用 shift 和 Givens 旋转迭代。若求特征向量，旋转同步累积到 Z。
+3. `SSTEQR` 文档给出总迭代上限 `30*N` 与 `INFO` 失败语义；具体退出以实现的浮点阈值测试为准。移植时不要只看 sweep 数：将 `e_i` 相对相邻对角规模和机器精度的 deflation 条件作为收敛控制，另设上限并回报未收敛状态。
+
+### eigh 工程观察
+
+- **并行 Jacobi**：每轮用 round-robin/cyclic 配对，使一轮内每个 index 最多出现一次，旋转对可并行；逐轮覆盖全部配对。用稳定的 `hypot`/`lartg` 型 2×2 旋转公式、微小非对角元保护、相对 Frobenius 残差 `||offdiag(A)||F ≤ τ||A||F`，而不是固定轮数直接宣称收敛。每个矩阵独立状态（残差、迭代数、info），收敛矩阵用 mask 跳过。
+- **分块与 batch**：910B 上将不同矩阵映射到不同核/核组，矩阵内配对或块对映射为向量工作；批量不满时应合并小矩阵工作量但保留每矩阵收敛状态。块 Jacobi 可把块间更新写成小型矩阵问题和矩阵乘，但同步/搬运成本高，作为性能二阶段。此前 R2 对 `rocSOLVER syevj` 的多 kernel 块 Jacobi、MAGMA `gesvj_batched` 的收敛 mask/分批参数及 cuSOLVER 的 batch 语义已有源码级梳理，可结合阅读：[R2 报告](R2-fleet-eigh算法实现.md)。
+- **精度**：每次旋转同步更新 A 的两行/列及特征向量 Q；避免只更新一侧导致对称性破坏。对角线与向量归一化、残差检查应使用 float 累加；终止阈值应严于赛题容差留足余量。特征值排序必须同步置换 Q 的列。Householder+QL/QR 的规约/回代带较长依赖链和全矩阵读写，在小矩阵 batch 上通常不如 Jacobi 易并行；divide-and-conquer 具有较大工作区和递归/合并开销，也不应视为小批量默认选择。
+
+## 2. det：LU 行列式
+
+| 名称与链接 | 内容与可借鉴点 | 可信度 |
+|---|---|---|
+| LAPACK `SGETRF`：[源码](https://github.com/Reference-LAPACK/lapack/blob/master/SRC/sgetrf.f) | 部分主元 LU：逐列/面板取最大绝对值主元，交换行，形成 L/U；分块实现以 panel LU、行交换、三角求解和 trailing-matrix 更新构成，后两步可调用 Level-3 BLAS。`IPIV` 与 `INFO` 给出行置换和零主元状态。 | 【官方实现】Reference LAPACK |
+| Eigen `PartialPivLU`：[源码](https://github.com/eigenteam/eigen-git-mirror/blob/master/Eigen/src/LU/PartialPivLU.h) | 部分主元 LU，适合查看置换矩阵、L/U 暂存和 factorization/solve 的对象接口；文档定位为方阵分解，不是秩揭示分解。 | 【知名开源】Eigen |
+| NVIDIA cuBLAS batched LU：[文档](https://docs.nvidia.com/cuda/cublas/index.html) | `getrfBatched` / `getrsBatched` 面向同阶小矩阵 batch，矩阵指针数组、逐矩阵 pivot/info 与批量 launch 可对照实现；配合 cuSOLVER 非批量分解 API 查看大矩阵路径。 | 【官方文档】NVIDIA |
+
+**实现提示**：若 `P A=L U`，则 `det(A)=(-1)^s ∏Uᵢᵢ`，s 为有效行交换次数的奇偶性。对角乘积可能上溢/下溢，若题目要求完整数值范围可用 mantissa/exponent 分段累乘；判定奇异应依题目约定，不能任意把“小主元”视作精确零。小矩阵 batch 可一核一矩阵或多矩阵/核；块内 pivot 需要 reduction 找绝对值最大值、行交换后继续，分块 GEMM 型 trailing update 只有矩阵足够大才值得。
+
+## 3. pinv：截断 SVD 伪逆
+
+| 名称与链接 | 内容与可借鉴点 | 可信度 |
+|---|---|---|
+| LAPACK `SGESDD` / `SGESVD`：[gesdd](https://github.com/Reference-LAPACK/lapack/blob/master/SRC/sgesdd.f)、[gesvd](https://github.com/Reference-LAPACK/lapack/blob/master/SRC/sgesvd.f) | 两者先经 Householder 双对角化，再分别用 divide-and-conquer（`GESDD`）或 QR 迭代类路径（`GESVD`）求奇异值/向量；按 tall/wide、是否需要左右奇异向量选择转置/工作区路径。对照经济型 U/V 与 workspace query 很有价值。 | 【官方实现】Reference LAPACK |
+| Eigen `BDCSVD` / `JacobiSVD`：[BDCSVD](https://github.com/eigenteam/eigen-git-mirror/blob/master/Eigen/src/SVD/BDCSVD.h)、[JacobiSVD](https://github.com/eigenteam/eigen-git-mirror/blob/master/Eigen/src/SVD/JacobiSVD.h) | `BDCSVD` 用于较大矩阵的双对角分治，内部小问题可走 Jacobi 路径；`JacobiSVD` 面向小/中尺寸并以精度和稳健性为重点。可借其按规模分路、只计算所需 U/V 部分的设计；切换阈值是库实现细节，不是普适常数。 | 【知名开源】Eigen |
+| NVIDIA cuSOLVER Jacobi SVD：[cuSOLVER 文档](https://docs.nvidia.com/cuda/cusolver/index.html) | `gesvdj` / `gesvdjBatched` 的 Jacobi SVD 与小矩阵 batch API，提供 tolerance、迭代上限和 info。适合作为 NPU 上将 SVD 工作按矩阵批处理、保留逐样本收敛诊断的参考；伪逆截断仍需在 SVD 后单独实现。 | 【官方文档】NVIDIA |
+
+**截断语义**：由 `A=UΣVᵀ` 得 `A⁺=VΣ⁺Uᵀ`，仅当 `σᵢ > rcond·σmax` 时令 `Σ⁺ᵢᵢ=1/σᵢ`，其余置零。常见默认阈值为 `max(m,n)·ε·σmax`，但应以本题 JSON/判分约定中的 `rcond` 为准。先用 `σmax` 归一化或防护倒数，避免微小奇异值倒数溢出；重构伪逆宜分块 GEMM 累加，避免构造完整对角矩阵。float32 的阈值与残差累加精度应分开设计。
+
+## 4. lstsq：最小二乘
+
+| 名称与链接 | 内容与可借鉴点 | 可信度 |
+|---|---|---|
+| LAPACK `SGELS` / `SGELSY`：[gels](https://github.com/Reference-LAPACK/lapack/blob/master/SRC/sgels.f)、[gelsy](https://github.com/Reference-LAPACK/lapack/blob/master/SRC/sgelsy.f) | `GELS` 对 m≥n 用 QR、m<n 用 LQ，变换 RHS 后解三角系统；它假设矩阵满秩。秩可能亏缺时看 `GELSY` 的列主元 QR/完全正交分解与 rank 判定；切勿把 `GELS` 当 rank-revealing 算法。 | 【官方实现】Reference LAPACK |
+| Eigen `ColPivHouseholderQR`：[源码](https://github.com/eigenteam/eigen-git-mirror/blob/master/Eigen/src/QR/ColPivHouseholderQR.h)、[Householder QR](https://github.com/eigenteam/eigen-git-mirror/blob/master/Eigen/src/QR/HouseholderQR.h) | 列主元 QR 给出 rank estimate 与置换，Householder 反射子紧凑存储于矩阵下三角/系数；可参照 reflector apply 和按列范数 pivot 的更新方式，区分满秩解与秩亏处理。 | 【知名开源】Eigen |
+| NVIDIA cuSOLVER QR building blocks：[文档](https://docs.nvidia.com/cuda/cusolver/index.html) | `geqrf` 生成 Householder QR，`ormqr` 将 Qᵀ 作用到 RHS，再用三角求解得到 x；这是一条可组合的 accelerator QR 最小二乘链路，不等于 cuSOLVER 提供所有 rank-deficient `gelsy` 语义。 | 【官方文档】NVIDIA |
+
+**实现提示**：对 m≥n，先 `Qᵀb`，再解 `R x = (Qᵀb)[:n]`；残差范数来自尾部行。多 RHS 应共用 QR 并把 RHS 当作窄矩阵批量更新。Householder reflector 更新可按 UB tile 搬入后做矩阵向量/矩阵矩阵运算；按列 pivot 的范数重算较贵，可用稳定的范数递推并周期性精确重算。若赛题含秩亏输入，优先明确 rank threshold 和输出最小范数/基本解定义，必要时 SVD 而非裸 `GELS`。
+
+## 5. solve：线性求解
+
+| 名称与链接 | 内容与可借鉴点 | 可信度 |
+|---|---|---|
+| LAPACK `SGETRF` / `SGETRS`：[getrf](https://github.com/Reference-LAPACK/lapack/blob/master/SRC/sgetrf.f)、[getrs](https://github.com/Reference-LAPACK/lapack/blob/master/SRC/sgetrs.f) | 标准方阵 LU solve：GETRF 保存 L/U、pivot、info；GETRS 先按 pivot 对 RHS 置换，再做前代和回代。多个 RHS 或重复求解同一 A 时只分解一次、复用因子。 | 【官方实现】Reference LAPACK |
+| Eigen `PartialPivLU` / `ColPivHouseholderQR`：[LU](https://github.com/eigenteam/eigen-git-mirror/blob/master/Eigen/src/LU/PartialPivLU.h)、[QR](https://github.com/eigenteam/eigen-git-mirror/blob/master/Eigen/src/QR/ColPivHouseholderQR.h) | LU 适用于方阵常规求解；列主元 QR 可处理矩形/更弱秩条件并暴露 rank estimate。可借鉴“分解对象复用”和因子化/solve 分开的生命周期。 | 【知名开源】Eigen |
+| NVIDIA cuSOLVER / cuBLAS：[cuSOLVER 文档](https://docs.nvidia.com/cuda/cusolver/index.html)、[cuBLAS 文档](https://docs.nvidia.com/cuda/cublas/index.html) | 单矩阵 LU 可用 `getrf` + `getrs`；小矩阵 batch 可看 cuBLAS batched LU。QR 可用 `geqrf` + `ormqr` + 三角求解。每个调用均需消费 `info`，检查 workspace/leading dimension 与 pivot 语义。 | 【官方文档】NVIDIA |
+| MAGMA batched LU：[`zgetrf_batched.cpp`](https://github.com/icl-utk-edu/magma/blob/master/src/zgetrf_batched.cpp)、[`zgetrs_batched.cpp`](https://github.com/icl-utk-edu/magma/blob/master/src/zgetrs_batched.cpp) | 可读的 GPU 批量 LU 与求解驱动，能参考 batch 分片、指针数组、逐矩阵状态及 host/device 调度。示例为 complex double，借鉴控制流与内存组织，不应直接移植其复数算术。 | 【知名开源】MAGMA |
+
+**实现提示**：solve 应把分解和 RHS solve 分开；同一 A 多 RHS 时复用 LU，避免重复 O(n³) 工作。每个 RHS tile 共享因子，三角前/回代的依赖按行推进，行内/多 RHS 向量化。对 batch 小矩阵，让不同矩阵并行比单矩阵内大量线程更自然；矩阵变大后再采用分块 LU、panel pivot 和矩阵乘更新。若条件数风险或题目要求更严格残差，可额外做一次残差 `r=b-Ax` 与迭代精化，但先确认赛题输出/时间预算。
+
+## 综述：对 Ascend C 实现的映射建议
+
+| 算子/路线 | 适合 UB 分块与 SIMD 的部分 | 不适合直接照搬的部分 / 原因 |
+|---|---|---|
+| eigh：Jacobi | 一个矩阵或一个块组在 UB 常驻；轮转配对表静态化；一轮内不相交旋转并行；批次映射多核；残差与已收敛矩阵用 mask；排序用向量化 reduce/置换。 | 全局逐旋转同步和反复整矩阵读写会放大带宽成本；必须先设计轮次/块内融合。 Householder→QL/QR 的串行 bulge/迭代链难以充分填满小 batch NPU。 |
+| det / solve：LU | 小矩阵 batch 分核；pivot 搜索用向量化 max+index reduce；行交换与 RHS 更新在 UB tile 内融合；中大矩阵用分块 trailing update 映射 Cube/矩阵乘。 | 标量逐列消元导致低并行度；pivot 跨 UB/GM 的同步和行交换成本不能忽略。过大的分块/矩阵乘 tile 可能引入过多临时存储。 |
+| pinv：SVD | batch 小矩阵走 Jacobi；只需要必要的 U/V；按阈值在向量域过滤奇异值，分块计算 `VΣ⁺Uᵀ`。 | LAPACK `GESDD` 递归分治及其复杂 workspace 不适合直接搬成 Ascend C kernel；双对角 QR 的顺序依赖也不利于小矩阵并行。需先验证 pinv 对误差和耗时的实际约束。 |
+| lstsq：QR | Householder 更新按行块/列块搬到 UB，多个 RHS 合并为矩阵操作；批量独立问题映射多核；列范数更新使用向量归约。 | rank-revealing pivot 需要全列范数/动态列交换，控制流比无 pivot QR 复杂；`GELS` 满秩假设不可忽视。 |
+
+**建议顺序**：先读取题目 JSON 确定 dtype、维数、batch、rank-deficient 行为、阈值和误差定义；实现统一的 per-matrix status/workspace 管理。首版以 batch 级并行和 UB 内小矩阵路径保正确性；再按热点引入 LU/QR 分块矩阵更新及 eigh 块 Jacobi。测试不仅比最终输出，还应记录每矩阵收敛/奇异状态、相对残差、正交性、置换与边界维数。LAPACK/Eigen 用作数值基线，CUDA/MAGMA 只借算法组织与加速器调度，不把其 CUDA/HIP API 或硬件常量照搬到 Ascend C。
+
+## 参考可信度说明
+
+- 【官方实现/文档】：LAPACK、NVIDIA cuSOLVER/cuBLAS 的官方项目源码或厂商 API 文档，适合核对语义、参数、info 和工作区；GPU 文档通常不公开 kernel 内部细节。
+- 【知名开源】：Eigen、MAGMA 的可读实现，适合学习分解结构、批处理及异构调度；需留意所链接例程的数据类型和目标规模。
+- R2 eigh 报告额外核验了 rocSOLVER 的两侧 Jacobi 源码及 MAGMA batched Jacobi 技巧，作为本报告的 eigh 工程补充；本报告没有将其误当作 cuSOLVER 内部实现。
+
+codex
+我已完整读取任务书与全部相关调研材料（TASK-BRIEF、R2、R3、R4、目标卡、官方 Cheevj 任务书）。现在开始撰写技术选型报告。
+2026-10-10T03:29:04.642298Z ERROR codex_core::tools::router: error=unsupported call: Write
+codex
+Write 工具不可用，改用 shell heredoc 落盘。
+exec
+/bin/bash -lc "mkdir -p /home/wzh/go/cannjudge/eigh/docs && cat > /home/wzh/go/cannjudge/eigh/docs/技术选型-v1.md <<'DOC_EOF'
+# eigh 技术选型报告 v1（算法裁定 · 精度策略 · 分核 Tiling · 性能路径）
+
+> 执行体：codex · 写区："'`docs/技术选型-v1.md`（本文件唯一）
+> 生成：2026-10-10 · 服务对象：Claude Code 骨架落地（`src/**`）与 pi 参考实现（`ref/**`）
+> 上游依据（只读）：`TASK-BRIEF.md`、`P0b-调研/R2-fleet-eigh算法实现.md`、`P0b-调研/R3-codex-数学五连参考.md`、`P0b-调研/R4-dsh-中文社区.md`、`P0b-目标卡/目标卡-v1-草案.md`、`P0b-调研/_原始材料/aclsolverCheevj_task_doc.md`
+> 约定：本文所有「待实测」「待核实」处为**必须由后续执行体用命令回填**的空位；所有「取值」均给出出处。
+
+---
+
+## 0. 结论速览（决策层直接看这 8 条）
+
+1. **首版算法 = 实数两-sided Jacobi（round-robin 配对）**，不做 Householder 三对角 + 隐式 QL、不做 two-stage。理由：判分口径是「正交性 ‖QᵀQ−I‖_F ≤1e-4 + 重构 ≤1e-4‖A‖_F，不逐元素比对特征向量」，Jacobi 每步精确正交、残差直接可控且逐 sweep 单调下降，正确性门槛最稳。
+2. **二阶段（仅性能、若首版稳）** = Householder two-stage（band reduction + bulge chasing）语义，或 `sytrd+steqr` 作泛化性备选；n≤512 证据表明收益不显著，只留知识储备，不进首版。
+3. **内部收敛 tol = 1e-6（相对 Frobenius）**，对 1e-4 门槛留 ~100× 余量（重构/特征值），正交性现实量级 ~1e-5（~10× 余量）。max_sweeps = 100（对齐 cuSOLVER 与官方 Cheevj）。
+4. **旋转参数用 stable Givens 式**（hypot 防溢出 + zero/small 守卫），缩放输入防上/下溢。
+5. **排序 = 双调排序（bitonic）+ 索引随行 + 向量化列置换**；特征值互异（间隔≥1e-4‖A‖₂）故无需平局处理。
+6. **算力分工 = 官方 MIX AIC 1:2**：AIV(Vector) 做旋转 + Q 就地累积，AIC(Cube) 做 `V·Q` GEMM 规避列旋转跨步访存；实对称版无虚部，比复数 Cheevj 更简单。
+7. **Tiling 起点参数**：`strideN=ceil(n,128)`、`aN=ceil(n,8)`、`srcN=lda`、`numBlocks=GetCoreNumAic()`、`TBufPool=4行+2tmp`；UB 容量 192KB/256KB 两案并标**待实测**。
+8. **首版性能预算**：batch=1,n=512 ≤ ~80ms（约 4×A100），batch=64,n=512 ≤ ~1s；官方 0.8×A100（n=512→26.4ms）为冲刺目标。先过 12 testcase 正确性门禁（0/1），再压性能。
+
+---
+
+## 1. 算法裁定
+
+### 1.1 三条路线对比与裁定
+
+| 维度 | Jacobi two-sided（round-robin） | Householder 三对角 + 隐式 QL（one-stage） | two-stage（band+bulge chasing+D&C） |
+|---|---|---|---|
+| 正交性来源 | 每步精确正交变换，Q=∏Jᵢ，漂移 O(n·eps) 级 | Q 累积 n−1 次反射，漂移随 n 增长 | 两次回代 + bulge，最复杂 |
+| 残差可控性 | ‖E‖_F=‖offdiag‖_F 逐 sweep 单调下降、可直接测 | 无直接残差控制，靠 deflation 阈值 | 同上，间接 |
+| 工程 bug 面 | 最小（旋转+两行两列更新） | 中（反射子+deflation+隐式迭代串行） | 大（band 宽/bulge 并行调度） |
+| 并行友好度（batch≤64,n≤512） | n/2 对可并行、batch 可并行 | 隐式 QL 串行，小批量难填满 | 适用域 n≥1e4，n≤512 不适用 |
+| 证据 | cuSOLVER syevj（★★★）、rocSOLVER syevj（★★★）、Demmel&Veselic 1992 | LAPACK ssyev/ssytrd/ssteqr（★★★） | ELPA2/DBR（★★，n≥50K） |
+
+**裁定**：首版采用 **实数 two-sided Jacobi + round-robin 配对**；二阶段才考虑 Householder 系。判据详见 §1.2。
+
+### 1.2 裁定理由（三条硬理由）
+
+1. **判分口径只认正交性 + 重构，不认特征向量元素**。重构误差到一阶即 `‖A−QΛQᵀ‖_F ≈ ‖E‖_F`（E=收敛后非对角残差），Jacobi 直接以 `‖E‖_F ≤ tol·‖A‖_F` 为停止条件，把两个判分门（重构、以及间接的特征值精度 `‖λ̂ᵢ−λᵢ‖≤‖E‖₂≤‖E‖_F`）一次性锁死。Householder 无此直接可控量。
+2. **Jacobi 正交性更稳**（Demmel & Veselic 1992《Jacobi'"'s Method is More Accurate than QR》）：Q 由正交阵连乘构成，每步误差只 ~eps 级且不按 n 反射数累积；Householder 的 Q 由 n 个反射子累积，漂移按 n 增长，n=512 时余量更薄。
+3. **工程 bug 面最小 + 官方背书**：官方 "'`aclsolverCheevj` 任务书即选 Jacobi（R4 已核），cuSOLVER 工业默认对批量小矩阵走 `syevjBatched`（R2 已核 PyTorch 调度源码），两条独立来源一致 → 不再纠结路线，直接对齐官方设计自研实现。
+
+### 1.3 float32 正交性误差量级估算（分层，待实测复核）
+
+- 机器精度 `eps = 2''^-24 ≈ 5.96e-8`（float32）。
+- 单次 2×2 旋转（§2.2 稳定式）：`‖JᵀJ−I‖₂ ≤ ~2·eps ≈ 1.2e-7`。
+- Q = ∏Jᵢ，旋转总数 `k = sweeps·n(n−1)/2`；n=512、10 sweeps 时 `k≈1.31e6`。
+  - **最坏线性界**（纯上限、严重高估，仅作安全顶）：`‖QᵀQ−I‖₂ ≤ k·2eps ≈ 0.156`——显然不反映现实，仅用于证明「不能只靠 sweep 数」。
+  - **现实界**（Demmel–Veselic 结论 + cuSOLVER 文档「15 sweeps 达机器精度」口径）：正交漂移 **不随 k 线性累积**，现实量级 `‖QᵀQ−I‖_F ~ 1e-5`（n=512 档）。
+- **结论**：n=512 下正交性现实 ~1e-5，对 1e-4 门槛留 ~10× 余量；n 越小余量越大。n=1..128 时余量 >100×。
+- **动作**：开发期用 §5.4 的残差自检 kernel **实测**该值作为提交前门禁（不得只靠估算）。
+
+### 1.4 二阶段路线（仅备查，不进首版）
+
+- 若首版正确性稳定、需冲性能分：采用 **Householder two-stage** 语义（`syevd_2stage` 系），把 O(n³) 三对角化块化为 GEMM；保留 `sytrd + ssteqr` 作为泛化验收备选。
+- 依据：R2/B4 明确 two-stage/DBR 适用域 n≥1e4，n≤512 无收益；故**首版不投入**。
+
+---
+
+## 2. 精度策略
+
+### 2.1 收敛判据
+
+- **主判据（相对 Frobenius，对齐 cuSOLVER）**：
+  ```
+  ‖E‖_F ≤ tol·‖A‖_F ， E = offdiag(A)（当前对角化中的非对角残差）
+  ```
+  每 sweep 结束重算一次 ‖E‖_F（O(n²)，相对每 sweep 的 O(n³) 可忽略）。
+- **辅判据（max offdiag，防御性）**：`max_{i≠j}|a_ij| ≤ tol·‖A‖_F`。由 `max|a_ij| ≤ ‖E‖_F` 恒成立，主判据已蕴含之；保留作 sanity 断言（打印诊断）。
+- **tol 取值与余量**（问题 2.1 的定量答案）：
+  - 重构门 `≤1e-4·‖A‖_F`、特征值门 `atol/rtol ≤1e-4` 均被 `‖E‖_F ≤ tol·‖A‖_F` 支配 → `tol=1e-5` 即对门槛留 **10×** 余量。
+  - **裁定 tol=1e-6**（留 ~100×）：二次收敛下从 1e-5 收紧到 1e-6 只多 ~1 sweep，成本极低，换更大的安全边际（同时覆盖 ‖A‖_F 大、相对项接近 atol 的边界）。
+  - 小矩阵（n≤8）兜底：`‖A‖_F≈0` 时判据退化，加绝对项 `‖E‖_F ≤ tol·max(‖A‖_F, 1.0f)` 防除零/下溢死循环。
+- **出处**：cuSOLVER 文档「`‖E‖_F ≤ eps·‖A‖_F` 单调下降 + tolerance 控制精度而非 sweeps」；tol 数值 1e-6 为本文裁定（**待实测**确认 12 case 余量）。
+
+### 2.2 旋转参数数值稳定式（τ, t, c, s）
+
+实数对称 Jacobi 旋转（zero `a_pq`）：
+```
+τ  = (a_qq − a_pp) / (2·a_pq)
+t  = sign(τ) / ( |τ| + hypot(1, τ) )      // 防溢出：等价 1/(|τ|+√(1+τ²))
+c  = 1 / hypot(1, t)                        // = 1/√(1+t²)
+s  = t · c
+```
+**边界处理（逐条）**：
+- **a_pq == 0（或 |a_pq| ≤ small_num）**：`c=1, s=0`，跳过该对（已数值正交）。`small_num = 0.0f` 起步；若需加速用相对阈值 `|a_pq| ≤ 1e-7·(|a_pp|+|a_qq|)` 跳过（**待实测**是否影响收敛）。
+- **τ 溢出**：`hypot(1,τ)` 本身不溢出（|τ| 达 1.8e19 时 √(1+τ²) 才可能溢出；实际输入先缩放，见 §2.4，|τ| 被限制在安全区）。防御写法：`|τ| > 1e10f` 时退化为 `t = sign(τ)/(2|τ|), c=1, s=t·c`。
+- **c/s 下溢**：|τ| 极大 → t→0 → c→1, s→t→0，无下溢风险（s 渐进 1/(2τ)）。
+- **自检**：抽样断言 `|c²+s²−1| ≤ 4·eps`。
+- **出处**：公式=官方 Cheevj 设计文档实数退化（R4 原文复数式去掉 phase）；hypot 形式=LAPACK `lartg` 惯例（R2/A2）；边界=本文补充。
+
+**两-sided 更新（A 与 Q 同步，保持对称）**：
+```
+// 行更新（p,q 两行，行主序连续）
+A_pj'"' = c·A_pj − s·A_qj ;  A_qj' = s·A_pj + c·A_qj   (j=0..n−1)
+// 列更新（p,q 两列，跨步）
+A_ip' = c·A_ip − s·A_iq ;  A_iq' = s·A_ip + c·A_iq   (i=0..n−1)
+// 对角显式置零（消除舍入残留）：A_pq = A_qp = 0
+// Q 累积（右乘）：Q_ip' = c·Q_ip − s·Q_iq ; Q_iq' = s·Q_ip + c·Q_iq
+"'```
+- 注意：行/列更新后**显式置零** `A_pq`（rocSOLVER 同款做法，R2/A2），避免对称破坏累积。
+
+### 2.3 特征值排序 + Q 列同步置换
+
+- **算法 = 双调排序（bitonic sort）**，n 补到 2 的幂（n≤512 → 最大 512）。
+  - 理由：数据无关（data-oblivious）、无分支、比较-交换网络天然映射 Ascend C Vector 的 `min/max/select`；`O(n·log²n)`，n=512 时 45 个 compare-exchange 阶段，每阶段 n/2 对向量化。
+  - 备选：odd-even transposition（并行冒泡，n 阶段 × n/2 对，实现更简但 O(n²)）；仅 n≤64 时可作首版简化（**待实测** n 阈值）。
+- **索引随行**：排序时 (key=λᵢ, payload=index i) 一起走比较-交换网络，产出置换 `perm[]`。
+- **Q 列置换**：按 `perm[]` 对 Q 的列做向量化 gather/permute（列在行主序下即列索引步进），或把 Q 列交换直接并进 bitonic 网络做 data-oblivious swap（**待实测**两种谁快；功能等价）。
+- **平局**：题面保证特征值互异（最小间隔 ≥1e-4·‖A_eff‖₂），无需稳定排序/平局处理。
+- **出处**：bitonic=GPU 通用排序基元；Q 列置换=本文映射建议；互异假设=TASK-BRIEF §1.1。
+
+### 2.4 输入缩放（防上/下溢，对齐 ScaLAPACK `PDLASCL`）
+
+- `scale = 1/max(‖A‖_F, FLT_MIN)`，A ← scale·A 后分解，λ ← λ/scale 还原（Q 不变）。
+- **出处**：ScaLAPACK `pdsyevd` 调用链 `PDLASCL` 缩放保护（R2/B2，★★★）。
+- 目的：把 |a| 拉回 O(1)，保证 §2.2 的 τ/c/s 稳定式在其安全区运行。
+
+### 2.5 最大 sweep 数
+
+- **max_sweeps = 100**（对齐 cuSOLVER 默认 100、官方 Cheevj ≤100）；收敛即早退（二次收敛，典型 8~15 sweep）。
+- **未收敛**（100 sweep 仍 `‖E‖_F > tol·‖A‖_F`）：返回 `info = n+1`（对齐 cuSOLVER 语义），并保留「上一状态」而非 NaN（R2/D5）。
+- **出处**：cuSOLVER 文档默认 100 / 样例 `tol=1e-7, max_sweeps=15`；LAPACK `gesvj` 默认 S=30、Novaković 建议 ≥30（R2/A6）；本文取 100 作安全上限。**典型 sweep 数待实测**（预期 ~10-15）。
+
+---
+
+## 3. 分核与 Tiling 方案（可直接写进 kernel 的常量与公式）
+
+### 3.1 MIX AIC 1:2 分工（官方最值钱设计，R4 已核）
+
+- **语义**：算子级融合，AIV(Vector 单元) 做 Jacobi 旋转 + Q 就地累积；AIC(Cube 单元) 做 `V·Q` 的 GEMM，用 Cube 的高吞吐矩阵乘规避「列旋转跨步距访存」这一 Vector 低效点。
+- **配比 1:2**：cube:vector 核数比 1:2（GEMM 吞吐远高于向量逐元素，故 cube 配更少）。**精确枚举/API（如 matmul MIX 模板参数字段）待核实**——CANN 9.0.0 头文件与 `MatmulTiling` 日志字段核对后回填（R4/214）。
+- **Cube 核间并行**：GEMM 的 M 维分块（官方设计）。
+- **实对称 vs 复数**：实对称无 `SplitRealImag/MergeRealImag/CMatmulCustom`，Q 累积直接用 `Matmul` 高层 API 行主序 GEMM（R4/311）。
+- **首版落地建议**：先「纯 Vector 正确版」（单核/多核按矩阵，Q 也用 Vector 累积，跑通 12 case）→ 再上「VEC+CUBE 性能版」。两版接口对齐，性能版只是把 Q 累积一段替换成 GEMM。
+
+### 3.2 Tiling 常量（官方设计文档，R4/288-290，数值出处已核）
+
+```
+strideN    = ceil(n, 128)      // 行宽，128B=32 float 对齐（DataCopy 对齐单元）
+srcN       = lda               // 源前导维
+aN         = ceil(n, 8)        // 向量操作对齐（8 float = 32B = Vector 数据块）
+numBlocks  = GetCoreNumAic()   // MIX 模式用全部 AIC 核
+TBufPool   = 4 行 + 2 tmp = 6 × aN × 4B   // 官方口径（复数版语义，实版沿用并待实测）
+GM 需求    ≈ 10 · n · strideN · 4 字节    // 官方口径
+```
+- **对齐硬约束（写进编码规范，R4/254、438）**：`DataCopy` 长度与 UB 起始地址 32B 对齐；Vector 操作数起始 32B；UB 数据块=32B；`baseK` 按 C0_size 对齐（float=8）；ND+float 搬出偏移需 512B（故 baseN 取 128/256）。Tbuf 划分先排大块、高对齐需求（官方案例：先划 4B 导致后续 164 非对齐 → AiCore Error，R4/209）。
+
+### 3.3 UB 驻留行数（两案，待实测）
+
+- **口径冲突**（R4/435）：官方设计文档写 **192KB**，R1 从 `Luan-Qi/CANN-operator-challenge-2026` 记 **910B UB=256KB** → **必须实测**（写最小 kernel 读 UB 可用量，或查 `GetUBSize`/tiling 日志）。
+- **驻留行数公式**（n=512、strideN=512、4B/float）：
+  ```
+  rowsUB = floor( UB_usable_bytes / (strideN · 4B · f) )   // f = 并发缓冲份数
+  UB=192KB → 可用~184KB → 单份约 92 行（A 块）；A+Q 双份各 ~45 行
+  UB=256KB → 可用~248KB → 单份约 121 行；A+Q 双份各 ~60 行
+  ```
+- **最小工作集**（正确性，非性能）：4 列（A_p,A_q,Q_p,Q_q）= 4·strideN·4B ≤ 8KB（n=512），UB 远非瓶颈——瓶颈在**跨步列访问**，故用 §3.1 的 CUBE GEMM 或 §4 的块常驻化解。
+- **全矩阵常驻阈值**：`n_resident = floor(sqrt(UB_usable/4))` → 192KB≈210、256KB≈243。n ≤ n_resident 走「整矩阵进 UB、sweep 全程不落地」路径（§3.4 Tier1）。
+- **全部「待实测」**：UB 真实可用量、f 的取值、rowsUB 对吞吐的敏感曲线。
+
+### 3.4 batch≤64 与 n≤512 两档策略
+
+| 档位 | 判据 | 策略 |
+|---|---|---|
+| **Tier1 · 小矩阵 UB 常驻** | `n ≤ n_resident`（≈210/243） | 整矩阵 + Q 一次性 `DataCopy` 进 UB，全部 sweep 在 UB 内完成，收尾一次搬出；每核驻留 1 个矩阵（batch 分核并行）。无循环内 DMA，访存比最高。 |
+| **Tier2 · 大矩阵块流式** | `n_resident < n ≤ 512` | 块行常驻 + 列 gather（§4-②）或 CUBE GEMM（§3.1）；循环内 DMA + 双缓冲；跨核按 n/2 旋转对均分。 |
+| **batch 并行** | 全档 | batch 维优先映射到核（64 矩阵 → ~24 核各 2~3 个轮转）；单核内串行 sweep。批不满时按 `batch` 缩放分配（R2/C2）。 |
+| **n=1 快速路径** | `n==1` | Host 直返 `λ=a[0], Q=[1]`，不进 kernel（官方特性表，R4/311）。 |
+| **n 奇数** | `n%2==1` | round-robin 配对 `pad` 到偶数（官方设计）；pad 行/列不参与输出。 |
+
+---
+
+## 4. 访存优化四板斧（落地顺序 + 收益量级）
+
+> 两条独立来源同源结论：「性能瓶颈在数据搬运而非计算」（R4/114）、「60%+ 性能问题源于内存子系统」（R4/437）。故按官方「第一优化目标」顺序落地。
+
+| 序 | 手段 | 落地要点 | 收益量级（估算，待实测） |
+|---|---|---|---|
+| ① | **一次 DataCopy 搬多行、多做旋转** | 把 B 行常驻 UB，一轮配对里落在 B 行内的 (p,q) 尽量多算再搬出；提高计算/访存比 | **2~5×**（最大杠杆，eigh 为访存瓶颈） |
+| ② | **DataCopyPad 非 32B 对齐** | `n` 非 32 倍数时（泛化验收必现），`DataCopyPad` 处理行宽；910B 官方确认支持（R4/258）；blockLen 单位 Byte、stride GM 侧 Byte / VEC 侧 32B、pad 单位元素 | 非对齐 n 上 **10~20%** + 保证正确性（否则冗余搬运/掩码） |
+| ③ | **双缓冲（TQue/db=2）** | 重叠 DMA 与计算，隐藏搬入搬出延迟 | **1.5~2×**（在 ① 基础上叠加） |
+| ④ | **多核按 n/2 旋转对均分** | 每 step 的 n/2 个 (p,q) 对独立 → 均分到核；n 奇数 pad 偶数 | **~numBlocks×**（受 Amdahl/同步上限约束） |
+
+- **落地顺序裁定**：实现顺序 ①→②→③→④，但 **④ 是架构性（首版骨架就留出分核接口）**，非事后补丁；② 是泛化正确性必做（W2 前完成），不是纯优化。
+- **注意**：②/③ 与 UB 预算（§3.3）耦合——行数 B 与双缓冲份数 f 要在同一套 tiling 公式里解。
+
+---
+
+## 5. 性能目标与验收
+
+### 5.1 官方性能锚点（R4 已核）
+
+| N | jobz | A100 耗时 | 0.8×A100 上限 |
+|---|---|---|---|
+| 512 | V | 21.130 ms | **≤ 26.4 ms** |
+
+> 注：官方表是**单矩阵**口径（Cheevj 单发）；本题是 batch≤64。折算见 §5.2。
+
+### 5.2 折算到 batch≤64 的首版耗时量级
+
+- **正确性门禁（0/1，最优先）**：12 testcase 全过（λ atol/rtol≤1e-4、正交 ≤1e-4、重构 ≤1e-4‖A‖_F）。不过门 = 零分。
+- **首版可接受性能预算（本文裁定，待实测回填）**：
+  - `batch=1, n=512`：**≤ ~80 ms**（≈4×A100，给首版正确性留量；判分为对最优的对数比值，非对 A100 的绝对比，故「略慢但正确」仍得分）。
+  - `batch=64, n=512`：**≤ ~1 s**（batch 并行摊到 ~24 核，非 64×80ms；理想 ~64/24×80≈213ms，加尾部/同步 ~0.5–1s）。
+- **冲刺目标**：batch=1,n=512 → **≤26.4ms（0.8×A100）**，靠 MIX CUBE GEMM + 四板斧 + batch 并行逼近。
+- **待核实**：910B AI Core 数（`GetCoreNumAic()` 运行时读）、Vector fp32 峰值、GM 带宽——用于把 §5.2 预算转成可执行 roofline（**下一步**：CPU 域先测单核 Jacobi 的 n=512 单 sweep 耗时，反推真实预算）。
+
+### 5.3 验收清单（每次提交前，TASK-BRIEF §1.3）
+
+- [ ] scipy.linalg.eigh golden 对拍，误差 < 判据 1/10（目标内部 1e-5）
+- [ ] 泛化矩阵：n=1 / 奇偶 / 512 / 非 32B 对齐 / batch=1 / 64 / UPLO L/U / 垃圾三角注入
+- [ ] 正交性 + 重构用判分同源公式复算（§5.4 kernel）
+- [ ] 每 sweep offdiag 单调性打印（cuSOLVER 文档口径，R2/D5）
+- [ ] mssanitizer 对齐扫描（编译+链接 `-g --cce-enable-sanitizer`）
+- [ ] 平台编译（CANNJudge CLI）先本地过一遍
+
+### 5.4 残差自检 kernel（与判分同源，开发期 + 提交前）
+
+```
+∥QᵀQ−I∥_F²   = Σ_ij (Gram_ij − δ_ij)² ，Gram = QᵀQ（分块累加，勿显式成 n×n×n）
+∥A−QΛQᵀ∥_F² = ∥A∥_F² + Σ_k λ_k² − 2·Σ_k λ_k·(q_kᵀ A q_k)   // 用 Rayleigh 商，O(n²) 展开
+```
+- 用分块累加 + 补偿求和（Kahan）降舍入；`∥A−QΛQᵀ∥_F ≤ 1e-4·∥A∥_F` 即重构门。
+
+---
+
+## 6. 风险清单（Top 5 + 止损）
+
+| # | 风险 | 止损 |
+|---|---|---|
+| 1 | **多核 Jacobi 访存效率**（跨步列访问，最大技术风险） | 对齐官方 VEC/CUBE 分工：CUBE GEMM 做 Q 累积；先纯 Vector 单核正确版，再逐级加并行；UB 内转置列访问 |
+| 2 | **UB 容量口径冲突（192/256KB）** | 最小 kernel 实测 UB 可用量；tiling 用 `UB_SIZE` 可配置宏，两案预算都能编译 |
+| 3 | **数值精度余量踩线**（正交/重构贴 1e-4） | tol=1e-6；残差自检 kernel 提交前必跑；scipy 对拍 <1e-5；输入缩放 |
+| 4 | **收敛不稳/未收敛**（sweeps 超限） | max_sweeps=100 + info=n+1；缩放改善条件；每 sweep 打印 offdiag 验证二次收敛 |
+| 5 | **平台/工具链**（Ubuntu 26.04 非官方、CPU 域编译、算力审批） | CPU 域孪生先验（`-DCMAKE_ASC_RUN_MODE=cpu`）；Docker 24.04 备选；hidevlab/CANNLab/启智三备选；本地先编译过 |
+
+---
+
+## 7. 首版实现的函数级结构（供 Claude Code 骨架直接落地）
+
+### 7.1 Host 侧 tiling（`op_host`）
+
+```cpp
+// tiling 参数块（host 算好 → 下发 kernel）
+struct EighTiling {
+  int32_t n;           // 原始阶数
+  int32_t nPad;        // pad 后偶数阶（round-robin 用）
+  int32_t strideN;     // = ceil(n,128)
+  int32_t aN;          // = ceil(n,8)
+  int32_t srcN;        // = lda
+  int32_t numBlocks;   // = GetCoreNumAic()
+  int32_t ubSize;      // 实测 UB 字节（192KB/256KB 二选一）
+  int32_t rowsUB;      // UB 驻留行数（§3.3 公式）
+  int32_t residentMax; // Tier1/Tier2 切换阈值（§3.4）
+  int32_t maxSweeps;   // = 100
+  float   tol;         // = 1e-6
+  int32_t batch;       // batch 数
+  int32_t sortPow2;    // bitonic 补齐 2 幂
+};
+
+// 签名（Ascend C op_host 侧）
+EighTiling ComputeTiling(int n, int lda, int batch, int jobz, int uplo,
+                         int ubSize);            // host 端算好，落地到 tiling buffer
+void EighInit(...);   // InitBuffer：按 rowsUB/strideN 分 Tbuf（大块高对齐优先）
+void EighProcess(...);// kernel 入口，见 §7.2
+```
+
+### 7.2 Kernel 主循环（伪码，Ascend C 风格）
+
+```cpp
+__global__ __aicore__ void EighKernel(EighTiling t, GM_A& A, GM_W& W, GM_Q& Q) {
+  // 0) batch 维 → 核映射：blockIdx 决定处理哪几个矩阵（每核 1~3 个轮转）
+  for (int b = blockIdx; b < t.batch; b += t.numBlocks) {
+    // 1) 输入缩放 + UPLO 补全（只读选中三角，另一三角不得读取）
+    ScaleAndFillTriangle(A[b]);          // tril/triu 补全 + scale=1/max(‖A‖_F,FLT_MIN)
+
+    // 2) 主循环：sweep
+    int info = 0;
+    for (int sweep = 0; sweep < t.maxSweeps; ++sweep) {
+      // round-robin 配对表：每 step n/2 个 (p,q)，n 奇数 pad 偶数
+      for (int step = 0; step < t.nPad - 1; ++step) {
+        PairList pairs = RoundRobinPairs(t.nPad, step);  // 离线 const 表
+        // Tier1: 整矩阵在 UB，n/2 对串行旋转；Tier2: 块行常驻 + 列 gather
+        for (auto [p, q] : pairs) {
+          if (p >= t.n || q >= t.n) continue;    // pad 行跳过
+          JacobiRotate(A[b], Q[b], p, q);         // §2.2 两-sided + Q 累积
+        }
+      }
+      float off = OffdiagFrobenius(A[b]);        // §2.1 主判据
+      if (off <= t.tol * max(NormF(A[b]), 1.0f)) { info = 0; break; }
+    }
+    if (info != 0) info = t.n + 1;               // 未收敛，保留上一状态
+
+    // 3) 特征值排序（bitonic）+ Q 列置换
+    BitonicSortWithIndex(diag(A[b]), perm, t.sortPow2);   // §2.3
+    PermuteColumns(Q[b], perm);                          // Q 列同步
+
+    // 4) 还原缩放 + 写出 W/Q（非降序 λ，Q 按列）
+    UnscaleAndWrite(W[b], Q[b], scale);
+  }
+}
+```
+
+### 7.3 旋转核心（`JacobiRotate`，§2.2 稳定式落地）
+
+```cpp
+inline void JacobiRotate(GM_A& A, GM_Q& Q, int p, int q) {
+  float app = A(p,p), aqq = A(q,q), apq = A(p,q);
+  if (apq == 0.0f) return;                       // 已正交
+  float tau = (aqq - app) / (2.0f * apq);
+  float t   = copysignf(1.0f, tau) / (fabsf(tau) + Hypot(1.0f, tau));
+  float c   = 1.0f / Hypot(1.0f, t);
+  float s   = t * c;
+  // 两行（连续）+ 两列（跨步）+ 对角置零 + Q 两列（§2.2）
+  ...
+}
+```
+
+### 7.4 round-robin 配对表（离线 const，R2/A7「配对表静态化」）
+
+```
+// 偶阶 m：固定 0 号，其余 1..m-1 环排；step k 配对：
+//   (0, ring[0]), (ring[1], ring[m-2]), (ring[2], ring[m-3]), ..., (ring[m/2-1], ring[m/2])
+//   然后 ring 循环左移 1。共 m-1 步、每步 m/2 对、共 m(m-1)/2 对（每对恰一次）。
+```
+
+---
+
+## 8. 交接说明
+
+**已完成**
+- 六项裁定全部给出（算法/精度/排序/sweep/分核 tiling/性能预算），每条含「裁定 + 理由 + 定量依据」。
+- 关键常量与公式落地（`strideN/aN/srcN/numBlocks/TBufPool`、tol、max_sweeps、UB 驻留公式、round-robin 配对、双调排序、stable 旋转式）。
+- 首版函数级结构（`EighTiling` 结构 + `EighKernel` 主循环 + `JacobiRotate` + 配对表），可直接供 Claude Code 生成 `src/**` 骨架。
+
+**未完成 / 请求回填（给主 Agent 与后续执行体）**
+1. **UB 真实可用量**（192 vs 256KB）——最小 kernel 实测，回填 §3.3。
+2. **MIX AIC 1:2 的精确 API 枚举/模板参数**——核对 CANN 9.0.0 头文件 + `MatmulTiling` 日志（R4/214）。
+3. **910B AI Core 数、Vector fp32 峰值、GM 带宽**——运行时读 + 手册，把 §5.2 预算转 roofline。
+4. **输入 layout（行/列主序）边界**——平台测试 harness 确认；内部统一行主序（便于 CUBE GEMM），边界转换点待定。
+5. **典型 sweep 数、orthogonality 实测值、非对齐 DataCopyPad 收益**——CPU 域先验后回填。
+
+**下一步**：`src/**` 骨架（Claude Code，按 §7 签名落地）→ `ref/**` CPU 参考（pi，scipy golden 对拍）→ CPU 域编译跑通 n 小样本 → 实测回填本报告空位。
+
+**建议记忆**：eigh 首版路线 = 实数两-sided Jacobi + round-robin + MIX VEC/CUBE；内部 tol=1e-6、max_sweeps=100；UB 192/256KB 待实测；tiling 常量 strideN=ceil(n,128)/aN=ceil(n,8)。
+DOC_EOF
+echo "写入完成"; wc -l /home/wzh/go/cannjudge/eigh/docs/技术选型-v1.md' in /home/wzh/go/cannjudge/eigh
+ succeeded in 0ms:
+写入完成
+346 /home/wzh/go/cannjudge/eigh/docs/技术选型-v1.md
+
+codex
+报告已写入。验证最终产物。
+
+
+exec
+/bin/bash -lc 'cd /home/wzh/go/cannjudge/eigh && echo "=== 行数与大小 ===" && wc -l docs/技术选型-v1.md && du -h docs/技术选型-v1.md && echo "=== 首尾各 5 行 ===" && head -5 docs/技术选型-v1.md && echo "..." && tail -5 docs/技术选型-v1.md && echo "=== 交接说明存在性 ===" && grep -n "## 交接说明" docs/技术选型-v1.md && echo "=== 六项必答问题覆盖检查 ===" && grep -nE "''^## [0-9]" docs/技术选型-v1.md' in /home/wzh/go/cannjudge/eigh
+ exited 1 in 0ms:
+=== 行数与大小 ===
+346 docs/技术选型-v1.md
+28K	docs/技术选型-v1.md
+=== 首尾各 5 行 ===
+# eigh 技术选型报告 v1（算法裁定 · 精度策略 · 分核 Tiling · 性能路径）
+
+> 执行体：codex · 写区：`docs/技术选型-v1.md`（本文件唯一）
+> 生成：2026-10-10 · 服务对象：Claude Code 骨架落地（`src/**`）与 pi 参考实现（`ref/**`）
+> 上游依据（只读）：`TASK-BRIEF.md`、`P0b-调研/R2-fleet-eigh算法实现.md`、`P0b-调研/R3-codex-数学五连参考.md`、`P0b-调研/R4-dsh-中文社区.md`、`P0b-目标卡/目标卡-v1-草案.md`、`P0b-调研/_原始材料/aclsolverCheevj_task_doc.md`
+...
+5. **典型 sweep 数、orthogonality 实测值、非对齐 DataCopyPad 收益**——CPU 域先验后回填。
+
+**下一步**：`src/**` 骨架（Claude Code，按 §7 签名落地）→ `ref/**` CPU 参考（pi，scipy golden 对拍）→ CPU 域编译跑通 n 小样本 → 实测回填本报告空位。
+
+**建议记忆**：eigh 首版路线 = 实数两-sided Jacobi + round-robin + MIX VEC/CUBE；内部 tol=1e-6、max_sweeps=100；UB 192/256KB 待实测；tiling 常量 strideN=ceil(n,128)/aN=ceil(n,8)。
+=== 交接说明存在性 ===
+
+codex
+标题编号与任务书要求的字面 `## 交接说明` 不一致，修正为精确标题。
+
+
+exec
+/bin/bash -lc "cd /home/wzh/go/cannjudge/eigh && sed -i 's/"'^## 8'"\\. 交接说明"'$/## 交接说明/'"' docs/技术选型-v1.md && echo \"=== 修正后校验 ===\" && grep -n \""'^## 交接说明" docs/技术选型-v1.md && echo "=== 章节结构 ===" && grep -nE "''^## " docs/技术选型-v1.md' in /home/wzh/go/cannjudge/eigh
+ succeeded in 0ms:
+=== 修正后校验 ===
+330:## 交接说明
+=== 章节结构 ===
+10:## 0. 结论速览（决策层直接看这 8 条）
+23:## 1. 算法裁定
+60:## 2. 精度策略
+127:## 3. 分核与 Tiling 方案（可直接写进 kernel 的常量与公式）
+174:## 4. 访存优化四板斧（落地顺序 + 收益量级）
+190:## 5. 性能目标与验收
+228:## 6. 风险清单（Top 5 + 止损）
+240:## 7. 首版实现的函数级结构（供 Claude Code 骨架直接落地）
+330:## 交接说明
+
+codex
+完成。技术选型报告已落盘至 `docs/技术选型-v1.md`（346 行，28KB）。
+
+## 交付结果
+
+严格按 `tasks-codex.md` 六项必答问题，每条给出「裁定 + 理由 + 定量依据」：
+
+**六个裁定**
+- **算法**：实数 two-sided Jacobi + round-robin 配对（§1），弃 Householder 与 two-stage；float32 正交性现实量级 ~1e-5（n=512），对 1e-4 门槛留 ~10× 余量。
+- **精度**（§2）：内部 tol=1e-6（~100× 余量）、max_sweeps=100；stable Givens 旋转式（hypot 防溢出 + 边界守卫）；双调排序 + 索引随行 + 向量化 Q 列置换；输入缩放对齐 ScaLAPACK `PDLASCL`。
+- **分核 Tiling**（§3）：MIX AIC 1:2 分工，`strideN=ceil(n,128)/aN=ceil(n,8)/srcN=lda/numBlocks=GetCoreNumAic()/TBufPool=4+2tmp`；UB 192KB/256KB 两案驻留公式并标待实测；batch/n 两档策略。
+- **访存四板斧**（§4）：落地顺序 ①搬多行多做旋转(2~5×)→②DataCopyPad(10~20%)→③双缓冲(1.5~2×)→④多核均分(~核数×)。
+- **性能目标**（§5）：首版 batch=1,n=512 ≤80ms、batch=64 ≤1s；0.8×A100(26.4ms)为冲刺目标。
+- **风险 Top5**（§6）：访存效率、UB 容量冲突、精度踩线、收敛不稳、平台工具链，各配止损。
+
+**附加交付**（任务书硬要求）
+- §7 函数级结构：`EighTiling` 结构、`EighKernel` 主循环、`JacobiRotate`、round-robin 配对表，可直接供 Claude Code 生成 `src/**` 骨架。
+- 末尾 `## 交接说明`，含「已完成 / 5 项待实测回填 / 下一步 / 建议记忆」。
+
+所有取自官方的数字均标注出处（R4/214、R4/288-290 等），估算项均标「待实测」而非冒充实证。
+tokens used
+2,297,928
+完成。技术选型报告已落盘至 `docs/技术选型-v1.md`（346 行，28KB）。
+
+## 交付结果
+
+严格按 `tasks-codex.md` 六项必答问题，每条给出「裁定 + 理由 + 定量依据」：
+
+**六个裁定**
+- **算法**：实数 two-sided Jacobi + round-robin 配对（§1），弃 Householder 与 two-stage；float32 正交性现实量级 ~1e-5（n=512），对 1e-4 门槛留 ~10× 余量。
+- **精度**（§2）：内部 tol=1e-6（~100× 余量）、max_sweeps=100；stable Givens 旋转式（hypot 防溢出 + 边界守卫）；双调排序 + 索引随行 + 向量化 Q 列置换；输入缩放对齐 ScaLAPACK `PDLASCL`。
+- **分核 Tiling**（§3）：MIX AIC 1:2 分工，`strideN=ceil(n,128)/aN=ceil(n,8)/srcN=lda/numBlocks=GetCoreNumAic()/TBufPool=4+2tmp`；UB 192KB/256KB 两案驻留公式并标待实测；batch/n 两档策略。
+- **访存四板斧**（§4）：落地顺序 ①搬多行多做旋转(2~5×)→②DataCopyPad(10~20%)→③双缓冲(1.5~2×)→④多核均分(~核数×)。
+- **性能目标**（§5）：首版 batch=1,n=512 ≤80ms、batch=64 ≤1s；0.8×A100(26.4ms)为冲刺目标。
+- **风险 Top5**（§6）：访存效率、UB 容量冲突、精度踩线、收敛不稳、平台工具链，各配止损。
+
+**附加交付**（任务书硬要求）
+- §7 函数级结构：`EighTiling` 结构、`EighKernel` 主循环、`JacobiRotate`、round-robin 配对表，可直接供 Claude Code 生成 `src/**` 骨架。
+- 末尾 `## 交接说明`，含「已完成 / 5 项待实测回填 / 下一步 / 建议记忆」。
+
+所有取自官方的数字均标注出处（R4/214、R4/288-290 等），估算项均标「待实测」而非冒充实证。

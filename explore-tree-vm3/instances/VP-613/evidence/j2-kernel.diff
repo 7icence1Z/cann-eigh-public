@@ -1,0 +1,57 @@
+--- W24-V608-nlargen/op_kernel/linalg_eigh.cpp	2026-10-20 15:04:42.406709299 +0800
++++ m4-compute-apply-20261016/cannlab-kit/variants/W25-V613-n256tile/op_kernel/linalg_eigh.cpp	2026-10-20 15:41:49.435059062 +0800
+@@ -2868,8 +2868,11 @@
+     //   n=200：Q 160000B + A 块 8·200·4=6400B + tw 800B + tM1 32B + tI 4992B ≈ 172KB < 188416 ✓
+     //   n=256：Q 262144B 单项即超 UB ⇒ 仍在守护处 return（与平台拒大 n 真跑的现状一致）。
+     // [W24-VP608] n>128 的 A 搬入/Q 回写行数由 8 提到 32（DMA 次数 25→7 @n=200）。
+-    const int64_t aRows = (n <= 50) ? n : ((n <= 128) ? 16 : 32);
+-    const int64_t iFloats = (n <= 200) ? (6 * (n + 8)) : 8;
++    // [VP-613] n>128 行块 R 取 48：核算见 instances/VP-613/evidence/j1-ub-budget.txt
++    //   n=256, R=48, iFloats=6(n+8)=1584 ⇒ ubFloats 45032 floats = 180128B ≤ 188416B
++    const int64_t aRows = (n <= 50) ? n : ((n <= 128) ? 16 : 48);
++    // [VP-613] iFloats 档位由 n≤200 放开到 n≤256（n=256 的 dstedc 分治需 6(n+8)=1584 int32）
++    const int64_t iFloats = (n <= 256) ? (6 * (n + 8)) : 8;
+     // [N200OPT] 小段镜像：12n+80 个 TwoFloat（仅 n>128 用）
+     const int64_t smallFloats = (n > 128) ? (2 * (12 * n + 80)) : 4;
+     // [N200OPT-20261020] n>128 的回溯分块缓冲：16 列 × n 个 TwoFloat + 1 行 VB
+@@ -2886,6 +2889,7 @@
+         blkRows = (availB > 0) ? (availB / (n * 2 * 4)) : 0;
+         if (blkRows > n) blkRows = n;
+         blkRows = blkRows / 8 * 8;
++        if (blkRows > aRows) blkRows = aRows;   // [VP-613] 行块上限 = aRows（n>128 时 48）
+         const int64_t blkFloats = blkRows * n * 2;
+         if (blkFloats > tBktFloats) tBktFloats = blkFloats;
+     }
+@@ -2901,7 +2905,9 @@
+     }
+     // [N200GM-20261020] 显式封顶：与 host 的 workspace 申请条件一致（n>200 不走 GM，
+     //   而 n>200 的 Jacobi 回退需要整块 tA=n²，本版 tA 已降为分块 ⇒ 必须在此挡掉）。
+-    if (n > 200) {
++    // [VP-613] 放开 n=256：n≤256 走 GM 分块路径（Q 已移 GM、A 按 R=48 行块搬入），
++    //   仅 n>256 保持 return（不再有整块 tA=n² 的 Jacobi 回退）。
++    if (n > 256) {
+         return;
+     }
+     (void)stride;
+@@ -2924,7 +2930,11 @@
+         return;
+     }
+ #endif
+-    const int64_t wsSlots = (n > 50) ? (8 * n * n + 16 * n + 256) : 0;
++    // [VP-613] n>200 的 GM 段按实际布局核算：最远槽 = QB + 2n² = 13n² + 24n + 208
++    //   （QB = 2*sEnd = 2*(6n² + 12n + 104)）。旧式 8n²+16n+256 对 n>200 短 62% ⇒ 核间切片互相踩。
++    const int64_t wsSlots = (n <= 50) ? 0
++                          : (n <= 200) ? (8 * n * n + 16 * n + 256)
++                                       : (13 * n * n + 24 * n + 208);
+     __gm__ float* const ws = reinterpret_cast<__gm__ float*>(workspace_)
+                              + static_cast<int64_t>(blkIdx) * wsSlots * 2;
+     const int64_t batchStride = blkNum;
+@@ -3081,7 +3091,7 @@
+                       SC1, SC2, SC3, IW, IQ, IX, IC, IP, CT, W, Q);
+             // [R12-20261015] dstedc 段末列谱污染修复（25<n≤50，UB 路径）
+             PostMGSAndNormalizeCols(Q, n);
+-        } else if (n <= 200) {
++        } else if (n <= 256) {   // [VP-613] 放开到 256（原 200）
+             // [A2-20261014] n>50：段整体驻 GM workspace（每核私有），dstedc 分治链在 GM 上跑。
+             // [N200GM-20261020] 上限 128 → 200：n=200 的 Q 占 160KB UB（+分块 A + tI ≈ 172KB），
+             //   与 n=128 同一条 GM 代码路径，数值逻辑零改动（单变量 = 只放开 n 档）。

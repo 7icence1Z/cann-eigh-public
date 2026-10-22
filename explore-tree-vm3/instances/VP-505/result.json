@@ -1,0 +1,42 @@
+{
+  "vp": "VP-505",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 diff：`diff -u work/W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp work/W23-V505-probe-half/code/op_kernel/linalg_lstsq.cpp` → 仅 @@ -334,7 +334,7 @@ 内 1 行：`ubSol.SetValue(mN*mK-1u, ubSol.GetValue(mN*mK-1u) * 0.5f);`（evidence/diff.patch）",
+    "J1 probe-double 同为唯一 1 行 `* 2.0f`；`diff -rq` 整树只报 op_kernel/linalg_lstsq.cpp；kernel md5 base=9bc6c9bbe9a8c5cebe7b99206bc5a031 half=738f5fd2912583d9a46c7606999d5ec0 double=a72a7d142ce85ded307c9cebd3e34625",
+    "J3 编译：`bash /home/wzh/go/verimode3/tools/build_variant.sh <V>/code VP-505 --build-only` 对 half、double 均 rc=0（evidence/sim.log §2 `[compile-ok]`）",
+    "J3 逐元素 A（m=128 n=64 k=4 batch=1）：solution 256 floats 里 255 个逐位一致，唯一不同 idx=255=n*k-1（v228=0.0 / half=-26.610307693481445 / double=-106.44123077392578，P2/P1=4.0 精确）",
+    "J3 逐元素 B（m=64 n=32 k=3 batch=2）：192 floats 里 191 个逐位一致，唯一不同 idx=191（=最后 batch 的 nk-1）；batch0 完全未受影响 ⇒ `b+1u==mBatch` 条件保持",
+    "J3 原值语义：local-only「不置零」天然值变体给出 o，实测 P1==0.5*o、P2==2.0*o bit 精确（shape A o=-53.22061538696289，shape B o=-65.304931640625；evidence/sim.log §5）",
+    "J3 耦合（如实记录）：residuals 由 ubSol 算（kernel line 366），改 nk-1 必然连带改最后 batch 的 residual[k-1]（本地 margin V228 245.9 → P1 91.9 → P2 2.33）；solution 侧仍只有 1 元素变，且该耦合与 V228 置零同源，已纳入判读表 §3",
+    "J2 evidence/verdict_table.md：判定式 |k*o-g| <= 1e-4+1e-4|g| ⇒ r=g/o ∈ [(k-a)/(1+R),(k+a)/(1-R)]，a=1e-4/|o|；三分支表 total=+1 / total-1=0 / total-2=-1 逐支判读 + 与 V228 基线（c0,c6=63/64 c1,c7=511/512 c2=3042/3072 c3,c9=44/45 c4,c10=299/300 c5,c11=2399/2400 c8=3071/3072）交叉核对 + c2 dirty 规则 + 门禁 pr=0 附加支 + P1xP2 联合表",
+    "J4 目录可提交：work/W23-V505-probe-{half,double}/code 各含 4 个必需文件；`python3 tools/compliance_check.py <dir>` 规则1/2/3 全 0 命中 rc=0（evidence/compliance.log）",
+    "J4 命令：evidence/submit_cmds.md 给出 `python3 submit/enqueue.py --vp VP-505 --payload-file instances/VP-505/evidence/payload_probe_double.json --predicted-pr ...` + `python3 submit/worker.py --once --sink platform`（唯一写者）；零信息闸门自检 `tools/result_fp.py check --pr ...` → seen:false rc=1（可入队）",
+    "未提交：本实例未调用 submit_gate_lstsq.sh / enqueue.py / worker.py；`md5sum submit/code/op_kernel/linalg_lstsq.cpp` = ef23678c78bb0d7e0d8643c78b452812（未动）"
+  ],
+  "artifacts": [
+    "instances/VP-505/result.json",
+    "instances/VP-505/notes.md",
+    "instances/VP-505/evidence/diff.patch",
+    "instances/VP-505/evidence/sim.log",
+    "instances/VP-505/evidence/verdict_table.md",
+    "instances/VP-505/evidence/submit_cmds.md",
+    "instances/VP-505/evidence/compliance.log",
+    "instances/VP-505/evidence/repro.sh",
+    "instances/VP-505/evidence/payload_probe_half.json",
+    "instances/VP-505/evidence/payload_probe_double.json",
+    "/home/wzh/go/cannjudge/lstsq/work/W23-V505-probe-half/code",
+    "/home/wzh/go/cannjudge/lstsq/work/W23-V505-probe-double/code",
+    "/home/wzh/go/cannjudge/lstsq/notes/W23-VP505-probe-plan.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "J1-J4 全部满足判 PASS。要点：(1) 两变体相对 V228 各只改 1 行，原值取自 ubSol[nk-1]（回代+反缩放已写入，line 328-338），P1=0.5x、P2=2x，且仅作用最后一个 batch；(2) 判读表的容差不按纯相对 1e-4，而按文档口径 atol+rtol*|golden|（notes/goal-card.md:20、cpu_sim_main.cpp:35-36），故 r 窗改写为 [(k-a)/(1+R),(k+a)/(1-R)]，a=1e-4/|o|；(3) 已知限制：改 nk-1 会连带改 residual[k-1]（定义决定，V228 同样如此），单行改动无法消除；判据 J3 按「pr 分子所在的 solution 集合」判定为只差 nk-1 一个元素，若要求「任何其它数值都不得变」则该条不可能在单行改动下成立（可选跟进：写 solution 后立刻还原 ubSol 再算 residual 的 3 行变体，多花 1 发）；(4) 建议首发 P2（residual margin 2.33 最干净、离天然值最远），max 2 发可联合判读 r。(5) 未执行任何提交。",
+  "exploration": {
+    "node_id": "g05-probe-design",
+    "parent": "n-lastslot-trigger",
+    "status": "dead_end",
+    "summary": "真机探针 V505-double（solution[nk-1]×2.0）与 V228 置 0 的 12 case pr 逐位相同（c2=3042、c11=2399、c1=511、其余 total-1）⇒ 缩放探针零信息；golden[nk-1] 与 0、2×our 均超容差 ｜死因：值搜索窗口极窄（VP-509 估算 |r-1|≳1e-4），0.9/1.1 只在偏差≈10% 时命中；4 档全不命中先验高",
+    "card": "explore/lstsq/g05-probe-design.md"
+  },
+  "node_id": "g05-probe-design"
+}

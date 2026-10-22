@@ -1,0 +1,33 @@
+{
+  "vp": "C-08",
+  "verdict": "PASS",
+  "evidence": [
+    "grep -c \"PRINTF\" /tmp/vm3-C-08-lane/variant/code/op_kernel/linalg_lstsq.cpp -> 7 (>=7；P0/P1/P9/P2/P3/P4/P5 一行未删)",
+    "diff -u work/v13-mixguard/code/op_kernel/linalg_lstsq.cpp /tmp/vm3-C-08-lane/variant/code/op_kernel/linalg_lstsq.cpp -> 仅 Process() 的 UB 尺寸段，43 行 diff（+17/-10，含头），数值算法 tsum_add/alpha/beta/回代/residuals 零改动",
+    "grep -n rtA/rtN/rtK -> 定义 L62-64；使用 L69/L70/L74/L75（tRow/tT 保留 max 逻辑）、L78-L81（tCol/tC/tV/tX）、L82（tSol=(rtN*rtK+7)/8*32+32）",
+    "cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py /tmp/vm3-C-08-lane/variant/code -> EXIT=0；汇总『提交红线（规则1+规则2）0 违规，可提交』（规则1/2/3 均 0）",
+    "bash /tmp/vm3-lane/build_and_check.sh /tmp/vm3-C-08-lane/variant c08 -> [c08/b4] rc=0 attempt=1 wall_ms=197.0 sol_worst_rel=2.119e-06 bad_sol=0 res_worst_rel=2.408e-07 bad_res=0 => PASS",
+    "同上 -> [c08/b3] rc=0 attempt=1 wall_ms=397.4 sol_worst_rel=2.086e-05 bad_sol=0 res_worst_rel=1.718e-07 bad_res=0 => PASS",
+    "两档日志均打印 P0->P1->P2->P3->P4->P5->P9 且每 batch 成对，无 507035/VECTOR_CORE_EXCEPTION（evidence/c08-b4.log、c08-b3.log）",
+    "g++ -O2 -S fold_probe.cpp 对照：baseline 的尺寸表达式本身就是 leal/imull 运行时计算（无常量折叠），variant 仅新增 cmpl $2147483647 + cmovne/cmove -> 折叠因果在通用编译器上未观测到，阻断效果需真机/IR 信号（evidence/fold_probe_*.asm）"
+  ],
+  "artifacts": [
+    "instances/C-08/result.json",
+    "instances/C-08/notes.md",
+    "instances/C-08/evidence/diff.patch",
+    "instances/C-08/evidence/compliance.log",
+    "instances/C-08/evidence/build_and_check.log",
+    "instances/C-08/evidence/c08-b4.log",
+    "instances/C-08/evidence/c08-b3.log",
+    "instances/C-08/evidence/CHANGELOG.md",
+    "instances/C-08/evidence/fold_probe.cpp",
+    "instances/C-08/evidence/fold_probe.s",
+    "instances/C-08/evidence/fold_probe_baseline.asm",
+    "instances/C-08/evidence/fold_probe_variant.asm",
+    "/tmp/vm3-C-08-lane/variant/CHANGELOG.md",
+    "/tmp/vm3-C-08-lane/variant/code/op_kernel/linalg_lstsq.cpp",
+    "/tmp/vm3-C-08-lane/apply.py"
+  ],
+  "cost_tokens_est": 14000,
+  "notes": "判据 1/1b/2/3/4/5 全部满足，机械判定 PASS。诚实边界：本地 CPU 仿真每核只执行一次 Process()，无法复现『第二次进入』的失效路径；-O2 汇编探针显示基线尺寸本来就是运行时计算、并不存在被折叠的常量，因此『阻断折叠带来收益』这一因果未获证，本次仅证明改动可编译、语义等价、两档不回归。真机预期信号：batch>1/多核下 P1↔P9 成对、无 507035、sol/res 精度同阶。"
+}

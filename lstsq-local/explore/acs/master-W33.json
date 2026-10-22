@@ -1,0 +1,264 @@
+{
+ "wave": "W33",
+ "by": "main-controller(manual; deepseek-flash key unavailable in sandbox)",
+ "ts": "2026-10-21T22:30:00+08:00",
+ "kb_brief": {
+  "used": true,
+  "reason": "开波前对照：p0a-nk1-is-zeropad-only（置 0 是唯一失配源，命中 (total-1)/total）、p0b-dekker-twoproduct-effective（Dekker 真机 c2 +7 元素）、ubsol-clear-refuted（UB 假说否证）。本波按 gemini-4-argon 复核排序，专打「不置 0 崩」的判别实验 + 精度收口，共 10 变体 + 主控补 3 变体。",
+  "known": [
+   {
+    "node_id": "lstsq:p0a-nk1-is-zeropad-only",
+    "claim": "V707 唯一失配=置 0；真机逐 case pr=(total-1)/total"
+   },
+   {
+    "node_id": "lstsq:p0b-dekker-twoproduct-effective",
+    "claim": "Dekker TwoProduct 真机 c2 0.993815→0.996094"
+   },
+   {
+    "node_id": "lstsq:ubsol-clear-refuted-and-vecgate-signature",
+    "claim": "ubSol 整块清零无效；崩组与 mA∈[64,256) 重合"
+   }
+  ],
+  "refuted": [
+   {
+    "node_id": "wave:W31:lstsq:w31-backsub-chain-poison",
+    "claim": "UB 残留污染说：V712 清零后仍崩，降级未证实"
+   },
+   {
+    "node_id": "lstsq:w29-l1-precision-reach",
+    "claim": "继续提精度可解决 nk-1：V604/V605 双字无效"
+   }
+  ]
+ },
+ "nodes": [
+  {
+   "node_id": "lstsq:w33-vp601-finite-mask",
+   "decision": "否证",
+   "info_gain": "high",
+   "reason": "位掩码 finite 守卫（(bits&0x7F800000U)==0x7F800000U→0）本地两 shape PASS、合规 0；真机 sid 6ad8c468：c0=1.0、c2=0.99609、c11=0.99917、c1/c3..c10 仍 0 ⇒ NaN/Inf 假说否证。顺带确证 gemini 的警告：x!=x 在 AscendC fast-math 下会被优化，必须位掩码。",
+   "next": "崩因不是非有限值；停止该轴",
+   "evidence_refs": [
+    "probe/_probe_6ad8c468193e507d8e82f5c1.json",
+    "instances/VP-601/evidence/"
+   ]
+  },
+  {
+   "node_id": "lstsq:w33-vp602-vecgate-off",
+   "decision": "未验证",
+   "info_gain": "mid",
+   "reason": "关 mA∈[64,256) 门控：本地两 shape PASS，且仿真 wall_ms 反降 41.6%（tikicpulib 不模拟向量单元，判据「wall 上升」不成立而判 FAIL）；数值 m64n64k8 sol_worst_rel 1.212e-4→9.804e-5。未发真机。",
+   "next": "若再发，用于判别「崩组是否由向量分支产生」",
+   "evidence_refs": [
+    "instances/VP-602/"
+   ]
+  },
+  {
+   "node_id": "lstsq:w33-vp603-selfassign-barrier",
+   "decision": "否证",
+   "info_gain": "high",
+   "reason": "在原置 0 位置改 PipeBarrier+volatile 自赋值（数值逐位不变）：本地 PASS；真机 sid 6ad8c535 与 V712 完全一致（c0=1.0/c2=0.99609/c11=0.99917，崩组仍 0）⇒ 时序/DCE 假说否证。",
+   "next": "停止同步/调度轴",
+   "evidence_refs": [
+    "probe/_probe_6ad8c535193e507d8e8363f6.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w33-vp604-backsub-2f",
+   "decision": "否证",
+   "info_gain": "high",
+   "reason": "回代整段换 double 全精度后 margin 仍 0.201（与 V712 相同），四档 cond 全扫 variant≈base ⇒ 回代段不是误差瓶颈。",
+   "next": "误差瓶颈在 QR/apply 段，不在回代",
+   "evidence_refs": [
+    "instances/VP-604/"
+   ]
+  },
+  {
+   "node_id": "lstsq:w33-vp605-tau-2f",
+   "decision": "否证",
+   "info_gain": "mid",
+   "reason": "tau/beta/denom 双字化后 margin 散布 0.46~4.88x（纯噪声）⇒ tau 不是主项。",
+   "next": "QR 参数化不是瓶颈",
+   "evidence_refs": [
+    "instances/VP-605/"
+   ]
+  },
+  {
+   "node_id": "lstsq:w33-vp606-barriers",
+   "decision": "未验证",
+   "info_gain": "low",
+   "reason": "向量分支补 3 条 PipeBarrier<PIPE_ALL>，本地两 shape PASS、diff 仅 2 hunk；与 VP-603 同轴（时序），未发真机。",
+   "next": "与 VP-603 合并归档",
+   "evidence_refs": [
+    "instances/VP-606/"
+   ]
+  },
+  {
+   "node_id": "lstsq:w33-vp607-reducesum-scalar",
+   "decision": "否证",
+   "info_gain": "high",
+   "reason": "ReduceSum→标量累加：真机 sid 6ad8c5f8 c0=1.0、c2=0.99609、但 c11 从 0.99917 掉到 0、c5 时间 19s→74s（+289%）⇒ 树形归约假说否证且更差。",
+   "next": "停止归约顺序轴",
+   "evidence_refs": [
+    "probe/_probe_6ad8c5f8193e507d8e83b668.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w33-vp608-invs-2f",
+   "decision": "否证",
+   "info_gain": "high",
+   "reason": "列均衡 ubS 双字 + invS 守卫：本地 sol_worst_rel 1.212e-4→6.451e-5（1.88×）；但真机 sid 6ad8c6b9 c2 从 0.99609 掉到 0.75065、c11 掉到 0 ⇒ f32 双字（Newton 迭代/除法）在 AIV 上退化，不可用。",
+   "next": "f32 模拟除法/Newton 一律禁用（同 g08 结论）",
+   "evidence_refs": [
+    "probe/_probe_6ad8c6b9193e507d8e840d15.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w33-vp609-all-scalar",
+   "decision": "采信",
+   "info_gain": "mid",
+   "reason": "全标量 + 全双字（Mul/ReduceSum 各 0 处）：本地 64x64x2、256x256x4 均 PASS（margin 0.083/0.234），编译 rc=0；真机未发（判据 wall +100~200% 实际仅 +37%）。",
+   "next": "可作为 12/12 候选之一（1 发真机）",
+   "evidence_refs": [
+    "instances/VP-609/"
+   ]
+  },
+  {
+   "node_id": "lstsq:w33-vp610-misdispatch",
+   "decision": "未验证",
+   "info_gain": "none",
+   "reason": "VP-610（residuals 双字 + 全量清扫）被实例跑偏成 eigh safe128 行块 DMA 分析，产物与题不符，弃。",
+   "next": "重派时需在任务书里锁死 artifacts 路径",
+   "evidence_refs": [
+    "instances/VP-610/"
+   ]
+  },
+  {
+   "node_id": "lstsq:w33-v612-inv-floor",
+   "decision": "否证",
+   "info_gain": "mid",
+   "reason": "列均衡下限 1e30→1：真机 sid 6ad8c780 与 V712 完全一致 ⇒ 该分支从未触发，不是崩因。",
+   "next": "病态列下限非崩因",
+   "evidence_refs": [
+    "probe/_probe_6ad8c780193e507d8e846ee8.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w33-v613-no-colbalance",
+   "decision": "否证",
+   "info_gain": "mid",
+   "reason": "去列均衡（inv=invS=1）：真机 sid 6ad8c84c c2 0.99609→0.99284、c11 0.99917→0.99708，崩组仍 0 ⇒ 列均衡不是崩因，且对精度有正贡献。",
+   "next": "保留列均衡",
+   "evidence_refs": [
+    "probe/_probe_6ad8c84c193e507d8e84cb4f.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w33-v611-clamp",
+   "decision": "否证",
+   "info_gain": "high",
+   "reason": "输出前 |v|>1e6 clamp：真机 sid 6ad8c90a 与 V712 完全一致 ⇒ 巨大值假说否证（回代值不是巨大数）。",
+   "next": "停止数值范围轴",
+   "evidence_refs": [
+    "probe/_probe_6ad8c90a193e507d8e853d2d.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w33-v707-rollback",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "回滚 V707：真机 sid 6ad8c9cb 恢复 12 case pr 0.97778~0.99967（avg 0.9921），确认其为当前最优形态（1 Pass）。",
+   "next": "latest 维持 V707；除非找到 nk-1 的根因，不再用不置 0 形态",
+   "evidence_refs": [
+    "probe/_probe_6ad8c9cb193e507d8e859b45.json"
+   ]
+  }
+ ],
+ "kb_edges": [
+  {
+   "from": "lstsq:w33-vp601-finite-mask",
+   "to": "lstsq:ubsol-clear-refuted-and-vecgate-signature",
+   "kind": "supports",
+   "reason": "同属「不置0崩因」判别，均为否证"
+  },
+  {
+   "from": "lstsq:w33-vp603-selfassign-barrier",
+   "to": "lstsq:w33-vp601-finite-mask",
+   "kind": "supports",
+   "reason": "两者真机读数与 V712 完全一致（崩组仍 0）"
+  },
+  {
+   "from": "lstsq:w33-vp604-backsub-2f",
+   "to": "lstsq:w29-l1-precision-reach",
+   "kind": "refines",
+   "reason": "把「提精度无效」定位到回代段之外"
+  },
+  {
+   "from": "lstsq:w33-vp605-tau-2f",
+   "to": "lstsq:w33-vp604-backsub-2f",
+   "kind": "supports",
+   "reason": "QR 参数与回代均非瓶颈"
+  },
+  {
+   "from": "lstsq:w33-vp608-invs-2f",
+   "to": "wave:W23:g08-fullff",
+   "kind": "supports",
+   "reason": "f32 双字/NEWTON 在 AIV 退化，与整链 two-float 反证一致"
+  },
+  {
+   "from": "lstsq:w33-vp607-reducesum-scalar",
+   "to": "lstsq:ubsol-clear-refuted-and-vecgate-signature",
+   "kind": "refutes",
+   "reason": "崩组与向量门控重合的推论被「标量归约仍崩」反证"
+  },
+  {
+   "from": "lstsq:w33-v611-clamp",
+   "to": "lstsq:w33-v601-finite-mask",
+   "kind": "supports",
+   "reason": "巨大值/非有限值两条数值轴均否证"
+  }
+ ],
+ "health": {
+  "quota_used": 8,
+  "quota_note": "本波真机 8 发（V601/V603/V607/V608/V612/V613/V611 + V707 回滚），主账号 used=24 remaining=26（16:00Z 重置）",
+  "blockers": [
+   "不置 0 时崩组整 case 0 的机制仍未定位（9 条假说全否证）",
+   "c2 时间 178-226s vs tbest 309ms（性能分≈0）"
+  ]
+ },
+ "eig": [
+  {
+   "action": "把「置 0」换成「按 B 末列是否全 0 决定写 0 或写回代值」",
+   "eig": 3.2,
+   "cost": "1 版+1 发",
+   "note": "W31 zeropad-case-dependent 的原意；若 B 末列为 0，则解列必为 0，置 0 数学正确；否则仍差 1 元素"
+  },
+  {
+   "action": "对 n*k-1 做「行优先独立重算」：不写 ubSol，改为在 output 前用标量从 C/R 直接算一遍并写回",
+   "eig": 2.8,
+   "cost": "1 版+1 发",
+   "note": "绕开 ubX 缓冲与向量尾部 mask，独立路径"
+  },
+  {
+   "action": "全标量基准（VP-609）上真机 1 发",
+   "eig": 2.2,
+   "cost": "1 发",
+   "note": "唯一未被真机验证的 PASS 候选"
+  },
+  {
+   "action": "转 eigh 提分（6/12 已有形态）",
+   "eig": 1.8,
+   "cost": "1 天",
+   "note": "确定性收益，替代路线"
+  }
+ ],
+ "next_wave": {
+  "recommended": "按 B 末列判定置 0（数学正确化）+ nk-1 独立标量重算；两条可合并为 1 版",
+  "fallback": "全标量基准真机 1 发 / 转 eigh",
+  "forbidden": [
+   "任何 f32 双字除法/Newton（V608 真机退化）",
+   "ReduceSum→标量（V607 c11 掉 0）",
+   "继续数值范围/NaN/时序/列均衡/1e30 轴（W33 全部否证）",
+   "继续探测平台权限面（W31）"
+  ]
+ }
+}

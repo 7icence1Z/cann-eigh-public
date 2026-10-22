@@ -1,0 +1,43 @@
+{
+  "vp": "VP-304",
+  "verdict": "FAIL",
+  "evidence": [
+    "J1 PASS: `diff -ru /home/wzh/go/cannjudge/lstsq/work/W16-V70-normV/code /home/wzh/go/cannjudge/lstsq/work/W19-V304-mgs2/code > instances/VP-304/evidence/diff.txt` -> 仅命中 op_kernel/linalg_lstsq.cpp（op_host 等其余文件逐字节相同，无 Only in）；2 个 hunk：@@ -171,86 +171,124 @@（Householder QR 段整体替换为 MGS2 两遍正交化）与 @@ -258,7 +296,25 @@（QR 结束后 R 拷回 AT + C 回填 BT）；回代段（// 4) 回代…）与 solution 写回段未被 diff 命中，逐字节相同（evidence/diff.txt）",
+    "J1 改动集补充: MGS 的剩余向量是稠密的，R 不能挤进列低位，故 AT 列保存完整向量、R(i,j) 暂存 AT0 列 j 的 i<n 区（残差段只用 AT0 的 i>=n，互不冲突），C=Q^T b 暂存 ubSol、QR 结束后回填 BT 前 n 行；回代/写回代码零改动",
+    "J2 PASS: `bash tools/build_variant.sh .../W19-V304-mgs2/code VP-304 --build-only` -> build_rc=0（evidence/build.log）",
+    "J2 PASS: `... --m=32 --n=16 --k=4 --batch=4 --cores=4` -> attempt=1 wall_ms=590.1 sol_worst_rel=8.349e-06 margin=0.033 bad_sol=0 res_worst_rel=1.644e-07 margin=0.001 bad_res=0 => PASS（evidence/sim_b4_v4.log）",
+    "J2 对照: 同命令 V70 -> sol_worst_rel=3.408e-05 bad_sol=0 bad_res=0（evidence/sim_b4_v70.log）；MGS2/V70 = 0.245x（改善 4.08x）",
+    "J3 FAIL(n64): `... --m=128 --n=64 --k=4 --batch=1 --cores=1` -> MGS2 sol_worst_rel=6.449e-04 vs V70 3.199e-04 = 2.02x 变差（evidence/sim_b1_n64_mgs2.log、sim_b1_n64_v70.log）",
+    "J3(n128): `... --m=256 --n=128 --k=4 --batch=1 --cores=1` -> MGS2 sol_worst_rel=9.098e-05 vs V70 2.021e-04 = 0.45x（改善 2.22x）（evidence/sim_b1_n128_mgs2.log、sim_b1_n128_v70.log）；两档中一档变差，J3 不满足",
+    "时间: MGS2/V70 wall_ms = 590.1/485.6=1.22x (b4)、6681.5/4222.4=1.58x (n64)、26746.2/16676.8=1.60x (n128)（各 result 行与 evidence 日志）",
+    "J4 正确性说明: Householder 反射 H=I-2*v_hat*v_hat^T 是对合矩阵（H^2=I）：对同一 v_hat 再作用一次，w2=2*v_hat^T(x-w1*v_hat)=w1-2*w1=-w1，x''=x-w1*v_hat+w1*v_hat=x，第二遍是撤销（V78 本地 256/256 全错、H^2 数值验证 8.1e-08）。MGS2 的 q_j 是 Gram-Schmidt 正交基（单位向量），投影补 P=I-q_j*q_j^T 是幂等矩阵（P^2=P!=I），第二遍作用在「已被第一遍更新过的列」上、重算 r2=q_j^T(Pc)≈0 再消一次残余，是残余校正而非互逆 ⇒ 不是 V78 的重复应用（数学对象与代数性质均不同）",
+    "J5 判读: 本地未跑 c11 代理形状（200x200 k=4 batch=3，预算耗尽）；已有三档显示 MGS2 不是稳定改善——b4 4.08x 改善、n128 2.22x 改善、n64 2.02x 变差，故「QR 正交化精度是 c11 根因」的充分性不成立；按判据「若变差 => MGS2 在 f32/UB 约束下不可用」，n64 档即落入该分支",
+    "实现踩坑（决定数值结果）: 第一版把 R 写回列低位（原 Householder 布局）-> b4 sol_worst_rel=1.814e+02 bad_sol=256；第二版 MGS 只从 i>=j 做 dot/norm -> 1.387e+02；均因 MGS 剩余向量稠密（i<j 分量不为 0 且仍参与 dot）。离线复刻（/tmp/vm3-VP-304-ref5/ref7）复现同一错误，最终改为「AT 完整向量 + R 存 AT0 的 i<n + C 暂存 ubSol 后回填」才通过 J2",
+    "复现: MGS2 kernel md5=a123d4b628caa4af6c2a23e65c487eae；V70 kernel md5=83202942a5b37746d3325166345a9bbe"
+  ],
+  "artifacts": [
+    "instances/VP-304/evidence/diff.txt",
+    "instances/VP-304/evidence/build.log",
+    "instances/VP-304/evidence/sim_b4_v4.log",
+    "instances/VP-304/evidence/sim_b4_v70.log",
+    "instances/VP-304/evidence/sim_b1_n64_mgs2.log",
+    "instances/VP-304/evidence/sim_b1_n64_v70.log",
+    "instances/VP-304/evidence/sim_b1_n128_mgs2.log",
+    "instances/VP-304/evidence/sim_b1_n128_v70.log",
+    "instances/VP-304/evidence/dbg_b1.log",
+    "instances/VP-304/evidence/dbg_b1b.log",
+    "instances/VP-304/evidence/dbg_b1c.log",
+    "instances/VP-304/notes.md",
+    "/home/wzh/go/cannjudge/lstsq/work/W19-V304-mgs2/code/op_kernel/linalg_lstsq.cpp",
+    "explore/lstsq/n04-mgs2.md"
+  ],
+  "cost_tokens_est": 120000,
+  "notes": "J1/J2/J4 满足，J3 不满足（n64 档 2.02x 变差）=> FAIL。核心结论：MGS2 的重正交校正对 batch=4 小形状（4.08x）与 n=128 大形状（2.22x）有改善，但在 n=64 档反而变差 2.02x，说明 f32 下 MGS2 的 R 计算路径（稠密向量 dot+更新）带来的舍入并不总小于 Householder（V70 已用 two-float 补偿求和与 v_hat 归一化）。c11 代理形状（200x200 b3）因时间预算未跑，J5 判读只能给方向性结论。判 FAIL 后建议：MGS2 方向在 n>=128 可保留为真机候选（需真机 c11 数据），n64 档不应采用。",
+  "exploration": {
+    "node_id": "n04-mgs2",
+    "parent": "n-qr-err",
+    "status": "dead_end",
+    "card": "explore/lstsq/n04-mgs2.md",
+    "summary": "MGS2 替换 Householder 在 32x16/b4（4.08x）与 256x128/b1（2.22x）改善，但 128x64/b1 变差 2.02x，不满足全档 <= V70，判 FAIL；R/C 必须独立存储（MGS 剩余向量稠密），c11 代理未跑"
+  }
+}

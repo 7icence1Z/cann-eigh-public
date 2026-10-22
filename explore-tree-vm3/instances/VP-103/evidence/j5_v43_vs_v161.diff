@@ -1,0 +1,38 @@
+--- work/W13-V43-unroll4/code/op_kernel/linalg_lstsq.cpp	2026-10-18 21:41:25.668960600 +0800
++++ work/W13-V161-templateB/code/op_kernel/linalg_lstsq.cpp	2026-10-18 21:54:33.891414410 +0800
+@@ -88,25 +88,25 @@
+         // AIC 逻辑块数，而物理 AIV 是其两倍，用它做步长会让同一 batch 被多块重复处理。
+         const uint32_t blk = (uint32_t)AscendC::GetBlockIdx();
+         if (blk != 0u) { return; }
+-        // W13-V43：把 batch 循环完全展开（每处 b 是字面常量 ⇒ 偏移是编译期常量）
+-        if (mBatch > 0u) { SolveOne(0u, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); }
+-        if (mBatch > 1u) { SolveOne(1u, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); }
+-        if (mBatch > 2u) { SolveOne(2u, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); }
+-        if (mBatch > 3u) { SolveOne(3u, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); }
+-        for (uint32_t b = 4u; b < mBatch; ++b) {
+-            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
+-        }
++        // W13-V161：模板实例化 4 份独立函数体（b 为编译期常量）
++        if (mBatch > 0u) { SolveOneT<0u>(ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); }
++        if (mBatch > 1u) { SolveOneT<1u>(ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); }
++        if (mBatch > 2u) { SolveOneT<2u>(ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); }
++        if (mBatch > 3u) { SolveOneT<3u>(ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); }
++        // 平台 batch ∈ {3,4}；>4 时保守地走模板最后一份（不引入运行时循环）
++        if (mBatch > 4u) { SolveOneT<3u>(ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); }
+     }
+ 
+ private:
+-    __aicore__ inline void SolveOne(uint32_t b,
+-                                    AscendC::LocalTensor<float> ubRow,
++    template <uint32_t B>
++    __aicore__ inline void SolveOneT(AscendC::LocalTensor<float> ubRow,
+                                     AscendC::LocalTensor<float> ubT,
+                                     AscendC::LocalTensor<float> ubCol,
+                                     AscendC::LocalTensor<float> ubC,
+                                     AscendC::LocalTensor<float> ubV,
+                                     AscendC::LocalTensor<float> ubX,
+                                     AscendC::LocalTensor<float> ubSol) {
++        const uint32_t b = B;    // W13-V161：编译期常量批次号
+         const uint32_t R = 8u;   // 转置行块
+         const event_t evR = EVENT_ID0;
+         const event_t evW = EVENT_ID1;

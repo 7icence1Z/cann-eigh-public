@@ -1,0 +1,44 @@
+{
+ "vp": "VP-602",
+ "verdict": "PASS",
+ "evidence": [
+  "J1 OK — 底 = /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code（kernel md5 9bc6c9bbe9a8c5cebe7b99206bc5a031，与 VP-508 记录一致）。由 evidence/make_variants.py 生成三份全量副本：A=work/W24-V602-lastslot-2f/code（末槽 dfDiv+dfMul，hi 写 f32）、B=b-code（末槽 f64 中间量对照）、B2=b2-code（V228 仅去置 0，纯 f32 全链基线）。diff -rq 整树只报 op_kernel/linalg_lstsq.cpp（evidence/diff_tree.txt）；A 的改动仅 3 处：插入 two-float 原语、回代 jj==n-1 处加 dfDiv 保存 (qh,ql)（ubX 写回仍是原 f32 xj，保证后续路径逐字不变）、反缩放 i==n-1 处用 dfMul；置零 3 行删除（evidence/diff_A_vs_V228.patch，+70/-4）。B2 只删置零 3 行（diff_B2_vs_V228.patch，+1/-4）。",
+  "J2 OK（编译）— bash /home/wzh/go/verimode3/tools/build_variant.sh <code> VP-602 --build-only 对 A 与 B 均 rc=0（evidence/build_A.log、build_B.log：均出现 [3/3] --build-only，跳过运行）；compliance_check.py 对 A/B/B2 规则 1+2+3 全 0 违规、rc=0（evidence/compliance.log）。",
+  "J2 OK（逐元素）— 用 --dump 补丁的 cpu_sim_main /tmp 副本（8 shape × 4 变体共 32 组，evidence/sim_all.log、sim_B_fixed.log、dump/）比较 solution：A 与 V228 在 7 个 batch=1 shape 上除 nk-1 外 bit diff = 0/63、0/127、0/255、0/255、0/383、0/511、0/767；batch=2 shape（64×32 k=3 b=2）唯一差异 idx=191 正是最后 batch 的 nk-1（V228 置 0），其余 0/191。A 与 B2 全部 8 shape 非 nk-1 bit diff = 0（evidence/dump_analysis.md 表 1）。",
+  "J3 OK — 8/8 shape 上 |Δ| = |A[nk-1] − B2[nk-1]| = 0，f64 对照 |B−B2| 也 = 0；同期 tol = 1e-4+1e-4·|g| = 2.7e-3…5.3e-2（|g| = 8.79…532），即 two-float 对 nk-1 的改变量是容差的 0 倍（比容差小 >3 个数量级）。基线 |B2−golden| = 2.1e-6…4.9e-4（err/lim 0.0021…0.0150）已远小于平台观测到的失配量级（≳1e-4 相对），说明 nk-1 误差主体不在这两步 ⇒ 量级判断：two-float 无法把 nk-1 推进 golden 容差窗，假设不成立（evidence/verdict_table.md 表 1）。",
+  "J4 OK（单变量）— 除 nk-1 外无任何元素变化（见 J2 的 0/N 计数，8/8 shape）；residuals 仅 c=k−1 变化（idx=[3]，batch=2 时 idx=[5]），且 A 与 B2 的 residuals 逐位相同（evidence/dump_analysis.md 末表），符合单变量纪律。",
+  "J5 OK — 可提交目录 work/W24-V602-lastslot-2f/submit/（op_kernel 3 文件 + op_host 1 文件，md5 见 evidence/submit_md5.txt）+ 三分支判读表 evidence/verdict_table.md。判读结论：A 与「V228 去置 0」的 solution/residuals 逐位相同 ⇒ 真机读数必然与不置 0 一致；历史 V512p(×1.0001)/V512n(×0.9999) 仅改末槽即致 9/10 case 整 case 0，故 8 个 total−1 case 的预测分支是「整 case 0」而非「total」，假设完全反向。本实例不提交（唯一写者是 submit/worker.py）。"
+ ],
+ "artifacts": [
+  "instances/VP-602/result.json",
+  "instances/VP-602/notes.md",
+  "instances/VP-602/evidence/make_variants.py",
+  "instances/VP-602/evidence/repro.sh",
+  "instances/VP-602/evidence/analyze_dump.py",
+  "instances/VP-602/evidence/make_verdict_table.py",
+  "instances/VP-602/evidence/diff_A_vs_V228.patch",
+  "instances/VP-602/evidence/diff_B_vs_V228.patch",
+  "instances/VP-602/evidence/diff_B2_vs_V228.patch",
+  "instances/VP-602/evidence/diff_tree.txt",
+  "instances/VP-602/evidence/build_A.log",
+  "instances/VP-602/evidence/build_B.log",
+  "instances/VP-602/evidence/compliance.log",
+  "instances/VP-602/evidence/sim_all.log",
+  "instances/VP-602/evidence/sim_B_fixed.log",
+  "instances/VP-602/evidence/dump_analysis.md",
+  "instances/VP-602/evidence/verdict_table.md",
+  "instances/VP-602/evidence/submit_md5.txt",
+  "instances/VP-602/evidence/dump/",
+  "code: /home/wzh/go/cannjudge/lstsq/work/W24-V602-lastslot-2f/code",
+  "submit-candidate: /home/wzh/go/cannjudge/lstsq/work/W24-V602-lastslot-2f/submit"
+ ],
+ "cost_tokens_est": 0,
+ "notes": "J1–J5 全满足 → PASS（指的是判据闭合），但待验证的假设被否证：只对 nk-1 走 two-float 在 f32 输出网格上不可见（Δ=0，8/8 shape），无法把 8 个 total−1 变成 total，反而与「V228 去置 0」逐位等价（历史 = 9–11 case 整 case 0，负收益）。两个实现坑：(1) 反缩放阶段 ubX[n-1] 已被 f32 商覆盖，f64/two-float 对照若直接读它会二次除 djj（首版 B 因此出现 nk-1=-11.69），必须回代前抓分子；(2) batch=2 时每个 batch 各有一个 nk-1，V228 只置最后 batch，比对时必须逐 batch 排除。未提交平台；只写 instances/VP-602、/tmp/vm3-VP-602-*、work/W24-V602-lastslot-2f。",
+ "exploration": {
+  "node_id": "lstsq:w24-l2-lastslot-twofloat",
+  "parent": "lstsq:no-viable-pass-route",
+  "status": "dead_end",
+  "summary": "只对 solution[nk-1] 走 two-float（dfDiv+dfMul），其余 f32：8 shape（至 384×192，含 batch=2）实测 nk-1 与纯 f32 逐位相同，Δ=0，非 nk-1 元素 bit diff=0；tol=2.7e-3…5.3e-2，可改变量是容差的 0 倍。误差主体来自 C 继承（VP-502：C 96%/对角 2.15%/除法 0%），单点 two-float 无法推进容差窗，8 个 total−1 不会变 total；A≡V228 去置 0，真机为原值→整 case 0，负收益。强化 lstsq:no-viable-pass-route。",
+  "card": "explore/lstsq/w24-l2-lastslot-twofloat.md"
+ }
+}

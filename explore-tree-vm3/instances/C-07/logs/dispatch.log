@@ -1,0 +1,22 @@
+===== 2026-10-18T13:36:51+08:00 dispatch C-07 =====
+**结论：C-07 = PASS**，`/home/wzh/go/verimode3/instances/C-07/result.json` 已生成并通过 JSON 解析校验（10 条 evidence / 9 个 artifacts）。
+
+## 判据逐条
+| # | 判据 | 结果 |
+|---|---|---|
+| 1 | SolveOne 拆 3 个成员函数 | ✅ `PhaseTranspose`(103 行) / `PhaseQr`(176 行) / `PhaseBackSub`(279 行)，`SolveOne`(373 行) 仅 3 行顺序调用；基准地址各函数内同公式重算（Transpose: at/at0/bt/bt0/aIn/bIn；Qr: at/bt；BackSub: at/at0/bt/bt0/sol） |
+| 1b | PRINTF ≥ 7 / 算法不变 | ✅ `grep -c PRINTF` = **7**（基线同为 7）；diff 删除项 10 行仅为旧签名 8 行 + Transpose 用不到的 `solBase/colBytes`，算法行零删改 |
+| 2 | 合规 | ✅ `compliance_check.py` rc=0，输出「提交红线（规则1+规则2）0 违规，可提交。」 |
+| 3 | 本地两档 | ✅ `[c07/b4] ... => PASS`（sol_worst_rel=2.119e-06, bad_sol=0, res_worst_rel=2.408e-07）+ `[c07/b3] ... => PASS`（2.086e-05 / 1.718e-07） |
+| 4 | CHANGELOG | ✅ `$V/CHANGELOG.md`：119 行 diff（+62/−10）/ 两档表 / 真机预期信号 / falsifies |
+
+## 关键实现点
+- 用行切片脚本 `/tmp/vm3-C-07-lane/work/split.py` 按原文件行号机械拼装（不手抄算法行），补足文件末尾换行。
+- 事件 ID `EVENT_ID0/1/2` 在三函数内各自成对 Set/Wait；未用 tensor 形参加 `(void)` 抑制噪声（与既有 `Init` 中 `(void)length;` 同风格）。
+- 数值中性旁证：同批 C-01 lane 四个误差值与本次逐位相同（仅参照，非本实例产物）。
+
+## 产物
+`evidence/`：`build_stage.log`、`c07-b4.log`、`c07-b3.log`、`compliance.log`、`solveone-split.diff`、`linalg_lstsq.split.cpp`、`CHANGELOG.md`；另有 `notes.md`（复现命令与踩坑）。
+
+**边界说明**：本实例只证明"拆分可编译且数值门通过"；「单函数体过大导致循环二次进入时寄存器/栈分配失效」的真机因果需真机看 `b ≥ blk+mUsed` 批次是否恢复正确，已写入 CHANGELOG 的预期信号与 falsifies。未做任何平台提交，未写其它实例目录，`STOP` 不存在。
+===== 2026-10-18T13:39:31+08:00 exit rc=0 =====

@@ -1,0 +1,30 @@
+VP-206 segmentation: where does the f32 error come from?
+kernel base: work/W16-V70-normV (read-only); replica is bit-identical to CPU-sim sol
+
+tag                         m    n  k    cond   e_C(QR C)    e_Rdiag  e_x(total) QR-only(bs64) backsub-only(bs32)  ratio QR/BS dominant hard_bad soft_bad
+n128_m136                 136  128  4     100   6.525e-05  1.929e-07   9.429e-05     9.430e-05        5.944e-07        158.6       QR        0        8
+n128_m256                 256  128  4     100   3.025e-04  1.265e-07   2.021e-04     2.020e-04        4.590e-07        440.2       QR        0       12
+n128_m256_cond1e6         256  128  4 1000000   3.038e-04  1.105e-07   1.643e-04     1.641e-04        5.121e-07        320.5       QR        1        8
+n200_m200                 200  200  4     100   4.169e-04  2.125e-07   3.514e-04     3.514e-04        7.876e-07        446.2       QR        0       26
+n200_m200_cond1e6         200  200  4 1000000   1.561e-04  2.229e-07   2.735e-04     2.735e-04        5.391e-07        507.3       QR        3       23
+n64_m128                  128   64  4     100   3.532e-04  8.972e-08   3.199e-04     3.200e-04        2.922e-07       1095.1       QR        0        5
+n64_m128_cond1e6          128   64  4 1000000   3.503e-04  1.003e-07   2.683e-04     2.683e-04        3.095e-07        866.9       QR        0        6
+n64_m72                    72   64  4     100   2.317e-05  1.397e-07   3.177e-05     3.183e-05        3.787e-07         84.1       QR        0        4
+
+e_C       = max relative error of the post-QR right-hand side C (f32 replica vs f64 reference)
+e_x       = max relative error of the final solution x (f32 replica vs f64 reference)
+QR-only   = f32 C/R lifted to f64, f64 back substitution -> isolates QR-segment error
+backsub-only = f64 C/R quantized to f32, f32 back substitution -> isolates back-substitution error
+ratio>2 => QR dominates; ratio<0.5 => back substitution dominates
+
+concentration (is the mismatch pinned to the last back-substitution step i=n-1?)
+  n128_m136                argmax_i=36   n-1=127  top8_in_last4=0 top8_at_n-1=0
+  n128_m256                argmax_i=101  n-1=127  top8_in_last4=0 top8_at_n-1=0
+  n128_m256_cond1e6        argmax_i=101  n-1=127  top8_in_last4=0 top8_at_n-1=0
+  n200_m200                argmax_i=176  n-1=199  top8_in_last4=1 top8_at_n-1=1
+  n200_m200_cond1e6        argmax_i=176  n-1=199  top8_in_last4=0 top8_at_n-1=0
+  n64_m128                 argmax_i=52   n-1=63   top8_in_last4=0 top8_at_n-1=0
+  n64_m128_cond1e6         argmax_i=11   n-1=63   top8_in_last4=1 top8_at_n-1=1
+  n64_m72                  argmax_i=17   n-1=63   top8_in_last4=1 top8_at_n-1=0
+
+hard mismatch = |x-x64| > 1e-4 + 1e-4*|x64| (contest pr tolerance); soft = rel > 1e-5

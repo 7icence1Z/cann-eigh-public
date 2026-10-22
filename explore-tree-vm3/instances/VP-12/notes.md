@@ -1,0 +1,6 @@
+- 执行命令：`cd /home/wzh/go/verimode3 && python3 tools/vp/vp12_killpg.py --alive-sec 60 --out /tmp/vm3-VP-12/kill-audit.json`。
+- 脚本以 6 个 `start_new_session` 实例、每实例 2 个孙进程运行；等待 60s 后对 S0 执行 `killpg(SIGKILL)`。
+- 输出：`verdict=PASS`，6/6 kill 前为 S，S1-S5 kill 后存活 5/5（100%），S0 目标组已死。
+- 僵尸判定：`zombies=[]`；所有 judge 字段均为 `true`。
+- 完整审计 JSON：`instances/VP-12/evidence/kill-audit.json`；stdout：`instances/VP-12/evidence/killpg-run.stdout.txt`。
+- 复现脚本入口：`/home/wzh/go/verimode3/tools/vp/vp12_killpg.py`；注意脚本会清理 `/tmp/vm3-VP-12` 后重建测试数据。

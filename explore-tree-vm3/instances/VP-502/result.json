@@ -1,0 +1,43 @@
+{
+  "vp": "VP-502",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 replica (f32 step-by-step kernel reproduction): evidence/sim_qr.cpp implements kernel L175-255 Householder QR (tsum_add/TwoSum compensated ss+ssC, alpha=±sqrt(ss+ssC), beta=2/vtv, v from col[j..m-1], same reflector applied to A cols j+1..n-1 and to ALL B cols) + L259-283 column back substitution (jj=n-1..0, X[i]-=R[i][jj]*xj), every op rounded to binary32 (g++ -O2 -ffp-contract=off -fno-fast-math, SSE2). Run: `/tmp/w23/vp502/sim_qr /tmp/w23/vp502/decomp_table.json` -> \"wrote ... (18 cases x 7 variants)\", i.e. 6 shapes x 3 seeds = 18 cases",
+    "J1 shapes: S1 32x16x4/1e2, S2 128x64x4/1e2, S3 192x96x4/1e2, S4 192x96x4/1e4 (real-c1 regime: R_nn~1e-2, x[n-1]~4e2), S5 512x256x4/1e3, S6 128x64x64/1e2 (k upper bound); seeds 20261017/18/19; inputs built like local/numpy_ref.py::make_matrix (Q1*diag(logspace)*Q2^T) then quantized to f32",
+    "J1 fidelity cross-check vs numpy gels golden (`local/ref/*.npz` decoded by evidence/npz2bin.py, no numpy): `sim_qr --validate .../G1.bin` f64_on_f64input rel_all=6.277e-13; G2a (192x96x4) rel_all=2.529e-12; B_cond1e3 (128x64x4) rel_all=2.018e-10 -> same algorithm semantics as numpy.linalg.lstsq(driver='gels')",
+    "J1 realism: f32 replica on the real c1 shape/input (G2a 192x96x4) gives rel_all=2.537e-03, rel_nk1=2.365e-06, hard=1/384 (i=63,c=2,rel=2.54e-03,|x|=0.0698) i.e. 1 element per case outside the 1e-4+1e-4|x| tolerance, matching the real c1 '1 element per batch' signature",
+    "J2 four variants implemented as single-switch precision flags in the same replica: a_base (all f32), b_diag64 (only R diagonal: ss accumulated in f64 over the f32 column, sqrt in f64, alpha stored back as f32; v0/beta/column updates/back-sub stay f32), c_c64 (only C=Q^T b path in f64: B-column dot+update in f64, back-sub numerator read as f64), d_div64 (only xj = (float)((double)X[jj]/(double)R[jj][j]))",
+    "J2 extras for attribution (not required by J2): e_diag64_last (f64 diagonal only at j=n-1), f_Rf64 (whole R side: A-column updates + diagonal + back-sub arithmetic in f64, C storage still f32), g_all64 (all f64 = error floor)",
+    "J3 nk-1 relative error (max over k of |dx[n-1][c]|/|x64[n-1][c]|, mean of 18 cases): a_base=4.071e-04, b_diag64=4.042e-04, c_c64=3.820e-04, d_div64=4.071e-04, e_diag64_last=4.071e-04, f_Rf64=1.401e-05, g_all64=3.941e-08 => relative improvement vs base: b=0.7%, c=6.2%, d=0.0%, e=0.0%, f=96.6%",
+    "J3 match count (elements bit-identical to float32(f64 reference), fraction of n*k, 18624 entries total): a_base=0.0110 (204/18624), b_diag64=0.0111 (207), c_c64=0.0118 (219), d_div64=0.0110 (204), e_diag64_last=0.0110 (205), f_Rf64=0.0861 (1603), g_all64=1.0000 (18624); hard-over-tolerance elements: a=1049, b=1080, c=1052, d=1049, e=1049, f=8, g=0",
+    "J3 per-case improvement factor base/b: min=0.19x, median=1.27x, max=4.91x (hypothesis predicted 10x..100x); base/d is exactly 1.00x with bit-identical solution on 18/18 cases (consistent with W20-V216 two-float division correction = zero gain); per-shape base/b = 0.92x,1.32x,0.93x,0.58x,0.63x,2.09x (worse on 4/6 shapes); base/e = 1.00x..1.02x on all shapes",
+    "J4 element-level budget of the nk-1 slot (dx/x = dC/C - dR/R, division term measured 0 by variant d): C numerator 96.0% (per-case 90.5%-99.8%, mean eC=4.081e-04), R-diagonal arithmetic removable by f64 2.15% (0.08%-6.3%), R-diagonal residual (f32 storage ulp + upstream column corruption) 1.83% (mean eR=1.641e-06) => dominant term is C, NOT the last pivot; R diagonal's own relative error is only ~1.6e-06 (a few ulp), i.e. not amplified",
+    "J4 mechanism (which change actually moves nk-1): making C accumulation exact but keeping f32 reflectors only removes 6.2% (variant c), while making the A-column update/reflector path f64 removes 96.6% (variant f) => C's error is inherited from the f32 reflector v built from the f32-updated A columns; consistent with VP-206 segmentation QR:backsub = 1095:1",
+    "J4 minimal change direction (no kernel change made here): do NOT touch R[n-1][n-1] (0.7% gain, worse on 4/6 shapes, ceiling 1-eR/(eR+eC) ~ 2-4%) and do NOT touch the division (bit-identical); the only effective lever is the accumulated precision of the transformed-column/reflector path (f64 accumulate + f32 store of the AT column updates), model ceiling 96.6%; pure C-side compensation is capped at 6.2% (matches VP-303 two-float projection +-10% noise)",
+    "reproduce: cd instances/VP-502/evidence && g++ -O2 -std=c++17 -ffp-contract=off -fno-fast-math -Wall -Wextra sim_qr.cpp -o /tmp/w23/vp502/sim_qr && /tmp/w23/vp502/sim_qr /tmp/w23/vp502/decomp_table.json && python3 summarize.py /tmp/w23/vp502/decomp_table.json && python3 per_shape.py /tmp/w23/vp502/decomp_table.json  (raw output in evidence/run.log; 18 cases in 1.3 s)",
+    "scope/compliance: read-only on submit/code and local/ref; all sources/outputs under instances/VP-502/ and /tmp/w23/vp502/; no platform submission, no model channel used, cost_tokens_est=0"
+  ],
+  "artifacts": [
+    "instances/VP-502/evidence/sim_qr.cpp",
+    "instances/VP-502/evidence/decomp_table.json",
+    "instances/VP-502/evidence/summary.txt",
+    "instances/VP-502/evidence/per_shape.txt",
+    "instances/VP-502/evidence/run.log",
+    "instances/VP-502/evidence/report.md",
+    "instances/VP-502/evidence/summarize.py",
+    "instances/VP-502/evidence/per_shape.py",
+    "instances/VP-502/evidence/npz2bin.py",
+    "instances/VP-502/notes.md",
+    "instances/VP-502/notes/W23-VP502-lastslot-decomp.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "J1-J4 全部满足 => verdict PASS（判据满足），被验假设 REFUTED。核心数字：把 R 对角单独用 f64 算，nk-1 误差只降 0.7%（逐 case 0.19x-4.91x，中位 1.27x，4/6 shape 反而变差），离假设要求的 1-2 个数量级差两个量级；只修最后 pivot 的收益恒为 0.0%，回代除法 f64 化 18/18 逐位相同。误差预算：C 分子 96.0%、R 对角算术 2.15%、R 对角残差 1.83%、除法 0%。C 的误差继承自 f32 反射器/列更新路径（只改 C 累加仅 6.2%，改整条 R 侧/反射器 96.6%）。最小改动方向：提升 QR 变换列（反射器）累加精度，而非 R 对角或除法。限制：真实平台 case 数据未知，shape/cond 取自 local/ref/manifest.json（S4 用 cond=1e4 复现真实 c1 的 |R_nn|~1e-2 量级，超出题面 cond<=1e3 契约）；所有变体中 R 对角仍以 f32 存储，1 ulp 表示误差不可消除，这是任何 diag-only 方案的天花板；平台 c1 的真实 pr 还涉及写回路径（VP-302 已证），本实例只判数值分解。",
+  "exploration": {
+    "node_id": "g02-lastslot-decomp",
+    "parent": "n-k3-c-last",
+    "status": "dead_end",
+    "summary": "nk-1 误差预算 = C 分子 96.0% / R 对角算术 2.15% / R 对角残差 1.83% / 除法 0%；C 的误差继承自 f32 反射器（A 列更新）路径（只改 C 累加仅 6.2%，整条 R 侧 f64 96.6%）",
+    "card": "explore/lstsq/g02-lastslot-decomp.md"
+  },
+  "node_id": "g02-lastslot-decomp"
+}

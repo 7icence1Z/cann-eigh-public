@@ -1,0 +1,119 @@
+--- /home/wzh/go/cannjudge/eigh/work/m4-compute-apply-20261016/cannlab-kit/variants/safe128/op_kernel/linalg_eigh.cpp	2026-10-17 13:29:41.919406576 +0800
++++ code/op_kernel/linalg_eigh.cpp	2026-10-20 15:01:50.854867797 +0800
+@@ -2396,26 +2396,50 @@
+ #undef M1O_SET
+ }
+ 
++// [W24-V610-rowdma] 从 UB 行块缓冲取第 r 个 two-float。
++//   行缓冲由一次整行 DataCopyPad(blockCount=1, blockLen=2n*4B) 搬入 ⇒ hi/lo 连续打包
++//   （无 32B datablock 补齐），元素 r 落在 float [2r]/[2r+1]。
++__aicore__ inline TwoFloat tf_get_rowpack(const LocalTensor<float>& ub, int64_t r) {
++    TwoFloat o;
++    o.hi = ub.GetValue(2 * r);
++    o.lo = ub.GetValue(2 * r + 1);
++    return o;
++}
++
++// [W24-V610-rowdma] 行块 DMA 版回溯：VB 第 k 行整行搬入 UB 行缓冲（替代内层 r 循环每元素
++//   2 次 __gm__ 标量读），out 向量常驻 UB 行缓冲（替代每元素 4 次 GM 标量读写）。
++//   数值计算序列、tf_* 调用次序与参数次序逐条不变 ⇒ 逐位等价（dump 对比=0 已验）。
+ __aicore__ inline void M1DBacktransformGm(const TfCtx& t, int64_t ZB, int64_t VB,
+                                           int64_t TB, int64_t n, __gm__ float* QoutGm,
++                                          LocalTensor<float>& outUb, LocalTensor<float>& vbRow,
+                                           int64_t SC3 = -1) {
+-    TwoFloat outSa[26];
+-    const bool oUB = (SC3 >= 0);
+-#define M1O(i)       (oUB ? tf_get(t, SC3 + (i)) : outSa[(i)])
+-#define M1O_SET(i, x) do { if (oUB) tf_set(t, SC3 + (i), (x)); else outSa[(i)] = (x); } while (0)
++    (void)SC3;
++    TfCtx cO{&outUb, nullptr};   // out 行缓冲：索引 i → float 2i/2i+1（与 GM 段同布局）
++#define M1O(i)       tf_get(cO, (i))
++#define M1O_SET(i, x) tf_set(cO, (i), (x))
++    GlobalTensor<float> gVB;
++    gVB.SetGlobalBuffer(t.gm + 2 * VB, (uint32_t)(2 * n * n));
+     for (int64_t col = 0; col < n; ++col) {
+         for (int64_t r = 0; r < n; ++r) M1O_SET(r, tf_get(t, ZB + r * n + col));
+         for (int64_t k = n - 3; k >= 0; --k) {
+             TwoFloat bta = tf_get(t, TB + k);
+             if (bta.hi == 0.0f) continue;
+             const int64_t beg = k + 1;
++            // 行块 DMA：VB 第 k 行（源连续 2n floats）整行搬入 vbRow。
++            SetFlag<HardEvent::S_MTE2>(EVENT_ID4);
++            WaitFlag<HardEvent::S_MTE2>(EVENT_ID4);
++            DataCopyExtParams cpVb(1, (uint32_t)(2 * n * 4), 0, 0, 0);
++            DataCopyPadExtParams<float> padVb(false, 0, 0, 0.0f);
++            DataCopyPad(vbRow, gVB[2 * k * n], cpVb, padVb);
++            SetFlag<HardEvent::MTE2_S>(EVENT_ID5);
++            WaitFlag<HardEvent::MTE2_S>(EVENT_ID5);
+             TwoFloat pr = M1O(beg);
+             for (int64_t r = beg + 1; r < n; ++r)
+-                pr = tf_add(pr, tf_mul(tf_get(t, VB + k * n + r), M1O(r)));
++                pr = tf_add(pr, tf_mul(tf_get_rowpack(vbRow, r), M1O(r)));
+             pr = tf_mul(pr, bta);
+             M1O_SET(beg, tf_sub(M1O(beg), pr));
+             for (int64_t r = beg + 1; r < n; ++r)
+-                M1O_SET(r, tf_sub(M1O(r), tf_mul(tf_get(t, VB + k * n + r), pr)));
++                M1O_SET(r, tf_sub(M1O(r), tf_mul(tf_get_rowpack(vbRow, r), pr)));
+         }
+         for (int64_t r = 0; r < n; ++r) QoutGm[r * n + col] = M1O(r).hi;
+     }
+@@ -2633,12 +2657,13 @@
+                                    int64_t CB, int64_t SBt, int64_t QL, int64_t TMP, int64_t DLM, int64_t WB,
+                                    int64_t Z1, int64_t S, int64_t SC1, int64_t SC2, int64_t SC3,
+                                    int64_t IW, int64_t IQ, int64_t IX, int64_t IC, int64_t IP, int64_t CT,
+-                                   LocalTensor<float>& Wout, __gm__ float* QoutGm) {
++                                   LocalTensor<float>& Wout, __gm__ float* QoutGm,
++                                   LocalTensor<float>& outUb, LocalTensor<float>& vbRow) {
+     M1DTridiag(t, AB, DB, EB, TB2, VB, n, SC1, SC2);
+     M1DScaleAndDlaed0(t, it, n, DB, EB, ZB, QL, TMP, DLM, WB, Z1, S,
+                       IW, IQ, IX, IC, IP, CT, CB, SBt);
+     for (int64_t i = 0; i < n; ++i) Wout.SetValue(i, tf_get(t, DB + (i + 1)).hi);
+-    M1DBacktransformGm(t, ZB, VB, TB2, n, QoutGm, SC3);
++    M1DBacktransformGm(t, ZB, VB, TB2, n, QoutGm, outUb, vbRow, SC3);
+ }
+ 
+ }  // namespace
+@@ -2704,7 +2729,10 @@
+     const int64_t aUbFloats = (n <= 50) ? (n * n) : n;
+     const int64_t qUbFloats = (n <= 50) ? (n * n) : n;
+     const int64_t iFloats   = (n <= 256) ? (6 * (n + 8)) : 8;
+-    if (n > 128 || ((aUbFloats + qUbFloats + n + m1Floats) * 4 + iFloats * 4) > (int64_t)EIGH_UB_USABLE) {
++    // [W24-V610-rowdma] bkt 行缓冲：out 向量 2*(n+2) + VB 行 2n（仅 n>50 的 GM 路径用）
++    const int64_t bktFloats = (n > 50) ? (4 * n + 8) : 4;
++    if (n > 128 || ((aUbFloats + qUbFloats + n + m1Floats + bktFloats) * 4 + iFloats * 4)
++                      > (int64_t)EIGH_UB_USABLE) {
+         return;
+     }
+     (void)stride;
+@@ -2723,15 +2751,19 @@
+     const int64_t batchStart  = blkIdx;
+ 
+     TPipe pipe;
+-    TBuf<TPosition::VECCALC> tA, tQ, tw, tM1, tI;
++    TBuf<TPosition::VECCALC> tA, tQ, tw, tM1, tI, tBO, tBV;
+     pipe.InitBuffer(tA, aUbFloats * sizeof(float));
+     pipe.InitBuffer(tQ, qUbFloats * sizeof(float));
+     pipe.InitBuffer(tw, n * sizeof(float));
+     pipe.InitBuffer(tM1, m1Floats * sizeof(float));
+     pipe.InitBuffer(tI, iFloats * sizeof(int32_t));
++    pipe.InitBuffer(tBO, 2 * (n + 2) * sizeof(float));   // [W24-V610-rowdma] out 行缓冲
++    pipe.InitBuffer(tBV, 2 * n * sizeof(float));         // [W24-V610-rowdma] VB 行块缓冲
+     LocalTensor<float> A = tA.Get<float>();
+     LocalTensor<float> Q = tQ.Get<float>();
+     LocalTensor<float> W = tw.Get<float>();
++    LocalTensor<float> bktOut = tBO.Get<float>();   // [W24-V610-rowdma]
++    LocalTensor<float> vbRow  = tBV.Get<float>();   // [W24-V610-rowdma]
+ 
+     const event_t evt0 = EVENT_ID0;
+     const event_t evt1 = EVENT_ID1;
+@@ -2875,7 +2907,7 @@
+             const int64_t IP = 4 * (n + 8), CT = 5 * (n + 8);
+             for (int64_t j = 0; j < 6 * (n + 8); ++j) it.SetValue(j, 0);
+             M1DSolve2Gm(tGm, it, n, AB, ZB, VB, DB, EB, TB2, CB, SBt, QL, TMP, DLM, WB, Z1, S,
+-                        SC1, SC2, SC3, IW, IQ, IX, IC, IP, CT, W, gmQ);
++                        SC1, SC2, SC3, IW, IQ, IX, IC, IP, CT, W, gmQ, bktOut, vbRow);
+             PostMGSAndNormalizeColsGm(gmQ, n);
+ 
+             {
+
+# changed_lines=54

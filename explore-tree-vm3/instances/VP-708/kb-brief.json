@@ -1,0 +1,123 @@
+{
+ "query": "VP-708 VP-708 B5 · BT（QᵀB）区写前清零 V712 只清零了 ubSol；BT workspace 在 batch/多 case 复用时可能残留，使 nk-1 的第一项（BT[n-1]）偏一个末位；写前整段清零后 nk-1 应更接近 golden 除公共判据外：在 BT 第一次写入前（P3 TB 段之前）把 mWs 的 BT 区（mK 列 × mPa 全段）用零 buffer DataCopyPad 覆盖；diff 只新增该段（≤10 行）；另需 evidence/zero-diff.log 证明零值输入下输出不变。\n1) 变体目录 /home/wzh/go/cannjudge/lstsq/work/W34-VP-708-bt-clear/code 存在，且 `diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /home/wzh/go/cann 基线 /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code；BT 基址 btBase、列 stride mMp、整列长度 mPa（见 Init/Process 内变量）。\n插入位置：`PRINTF(\"P3 TB ok ...\")` 之前，或第一次写 mWs[btBase+...] 之前。\n  AscendC::Duplicate",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "lstsq:ubsol-clear-refuted-and-vecgate-signature",
+   "claim": "【否证】V712 对 ubSol 整块 Duplicate(0) 清零后，真机 c1/c3..c10 仍整 case pr=0 ⇒ 「ubSol 未初始化/UB 残留 NaN」假说不成立；W31 backsub-chain-poison（不置0 ⇒ UB 残留污染后续 63 个解）与代码不符（回代按列独立、ubSol 每元素都被写），降级为未证实。【新签名】崩组 c1/c3..c10 与 mA∈[64,256) 向量化门控区间完全重合；不崩组为 c0(m<64)、c2(m>=256)、c11(batch>1) ⇒ 下一波优先测「关闭该门控」与「原置0位置改 PipeBarrier+volatile 自赋值（保持不置0）」。",
+   "campaign": "lstsq",
+   "kind": "refutation",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md",
+     "line": null
+    }
+   ],
+   "score": 0.0884,
+   "transfer": "portable"
+  },
+  {
+   "node_id": "wave:W19:n-reorth-h2",
+   "claim": "裁决=采信（info_gain=none）：VP-205 证明 H²=I，第二遍撤销第一遍；W19 未重开。；下一步：停止此分支。",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W19.json",
+     "line": null
+    }
+   ],
+   "score": 0.0681,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:VP-610",
+   "claim": "safe128（无 gm-ub-cache）基底重建行块 DMA 变体（VB 行整行 DataCopyPad + out 常驻 UB，54 行 diff）：编译 rc=0，CPU 域 4 shape（n=52/64/100、64b2 uplo=U）dump 与基底 bit 级一致（diff=0）。但上限不足：safe128 守护 n>128→return，tc2/5/8/11 恒 95µs；唯一真算的 n=64 backtransform 仅占≈5%，即使内层 6 次 GM 标量访问全清零也只≈−4.3%（131.7→126.1ms），达不到 ≥10% ⇒ 该路线在无缓存基底上同样无利，关闭。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 49
+    }
+   ],
+   "score": 0.0646,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "lstsq:w9-w15-write-collapse-refuted",
+   "claim": "已排除：solution写入塌缩的读写路径/核数/UB累积/清零假设（W9六发全同基线）及单次DMA长度上限假设（V48-split按4KB分块写b3无效）。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/00-规范与钩子/10agent-并行工作流-INDEX.md",
+     "line": 311
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/00-规范与钩子/verimode3-工具链/reports/W15-RESULTS.md",
+     "line": 17
+    }
+   ],
+   "score": 0.0758,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:VP-603",
+   "claim": "V240 Axpy 向量化（+ubV[0,j) 清零）移植到 V228：编译 rc=0，solution+residuals dump 与 V228 逐位相同（1040B md5 1db025a3…，差异 0；另 2 组亦 0），diff 30 行。对齐：offset=0、512B 通过 CheckTensorAlignment，ubC[1] 负向对照 SIGABRT(addr 4708)。V228 同参数本地本就 FAIL（bad_sol=1 源自 lastslot 置 nk-1=0，去掉即 PASS），非移植回归；本地 wall_ms 反为基线 2 倍，time 与真机 pr 待真机。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 42
+    }
+   ],
+   "score": 0.0568,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-616",
+   "claim": "TransposeGm(submit/code L2521)=4n² 次 GM 标量(n=200:160000)，改行块 DataCopyPad(CB=8：ZB 行 8n B→UB、UB 内转置、ZBT 行 64 B 写回；diff 70 行；对齐/编译 OK；n=200 dump 字节一致)。收益否证：n=200 单 case 75 s 下按 9.4 us/次上界仅 1.50 s=2.0%≪8%，达 8% 需 37.5 us/次，不可能 ⇒ dead_end。基底 safe128 无 TransposeGm(>128 return)，n=256 L2860 return，n=200 才执行。",
+   "campaign": "eigh",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 55
+    }
+   ],
+   "score": 0.0561,
+   "transfer": null
+  }
+ ],
+ "untested": [],
+ "conflicts": [],
+ "neighbours": [],
+ "kb": {
+  "cards": 323,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 8,
+  "refuted": 4,
+  "untested": 0,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

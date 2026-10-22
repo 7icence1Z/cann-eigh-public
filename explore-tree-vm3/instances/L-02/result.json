@@ -1,0 +1,37 @@
+{
+  "vp": "L-02",
+  "verdict": "FAIL",
+  "evidence": [
+    "判据1（n*k%8 表）：python3 /tmp/vm3-L-02/nk_mod8.py ⇒ (16,4)=64→0；(64,4)=256→0；(96,4)=384→0；(256,4)=1024→0；(384,4)=1536→0；(1,1)=1→1；(48,1)=48→0；(64,64)=4096→0 —— 8 组中仅 (1,1) 非 8 倍数（见 evidence/00-criterion1-nk-mod8.txt）",
+    "判据2（是否需要 alignUp8）：不需要。DataCopyExtParams.blockLen 单位=字节（asc/include/basic_api/kernel_struct_data_copy.h:206）；DataCopyPadUB2GMImpl 仅断言 UB 侧地址 32B 对齐，调用 copy_ubuf_to_gm_align_b32 时 left/rightPadding 固定传 0，且 CheckDataCopyPadParams 只对 GM→UB 方向校验 blockLen%sizeof(T)（asc/impl/basic_api/dav_c220/kernel_operator_data_copy_impl.h:544-570）",
+    "判据2（越界字节数）：当前 blockLen=n*k*4 时越界 0 字节。SDK 反汇编显示 blockLen 以 21-bit 字节字段编码（objdump d0e2c: and $0x1fffff,%ecx，对应 dataCopyPadBlkLenLimit=2097151），粒度 1B 而非 32B block",
+    "判据2（实测）：canary 程序 UB→GM DataCopyPad，blockLen=4/16/32/40B ⇒ GM 实际改写字节=4/16/32/40，overhead 恒 0 ⇒ 非 32B 倍数长度不向上取整、不超写（/tmp/vm3-L-02/canary/canary_main.cpp，日志 evidence/01-canary-ub2gm-writelen.txt）",
+    "判据2（若强行 alignUp8 的越界量）：多写 pad_bytes=(alignUp8(n*k)-n*k)*4；n*k=1 → 28B，n*k=3 → 20B，n*k=48/64/256/384/1024/1536/4096 → 0B",
+    "判据3（修法实现）：evidence/03-fix.diff（/tmp/vm3-L-02/lstsq/submit/code/op_kernel/linalg_lstsq.cpp:274-288）——solLenPad=alignUp8(mN*mK)，UB pad 区 SetValue 补零，cpS(1, solLenPad*4,0,0,0)；原仓 kernel sha256=9670b2b848c59db59031eae563c9531827d3c50fa1f11c7dc0bcbf5ef5029214，改后=139a357e7b5711f7cd69877381b4373a30e93edccfbbce8f10c2f4f4d6799a69",
+    "判据3（单位矩阵 case 结果）：LSTSQ_CPU_SIM_OUT=/tmp/vm3-L-02/build-fix-1x1 bash local/cpu_sim/build_and_run_lstsq.sh --m=1 --n=1 --k=1 ⇒ [summary] FAIL，4 次 attempt 均 SIGSEGV（栈：DataCopyPadUB2GMImpl → copy_ubuf_to_gm_align_b32 → PV_MEM::write → memcpy_s，linalg_lstsq.cpp:285），[sol dbg] got[0..3]=0 而 want=-0.357256055（evidence/fix-m1n1k1.log）",
+    "判据3（非 8 倍数复现）：同一修法 --m=4 --n=3 --k=1（n*k=3，需多写 20B）⇒ 每次 attempt SIGSEGV，got=0 0 0 vs want=-1.0446/4.8906/-20.8797，[summary] FAIL（evidence/fix-m4n3k1.log）",
+    "判据3（因果闭合）：仅把 harness 的 sGM 分配 +64B（不改 kernel）后，同一修法 --m=1 --n=1 --k=1 与 --m=4 --n=3 --k=1 均 [summary] PASS（sol_worst_rel=0 / 1.64e-07）⇒ SIGSEGV 由 alignUp8 后多写的 28B/20B GM 越界直接造成（evidence/fixpad-m1n1k1.log、fixpad-m4n3k1.log）",
+    "判据3（任务书两形状）：修法 --m=32 --n=16 --k=4（n*k=64）[summary] PASS，--m=96 --n=48 --k=1（n*k=48）[summary] PASS —— 但这两个形状 n*k 均为 8 的倍数，solLenPad==solLen，修法等价于未改，未触发 pad 场景",
+    "基线对照（未修，原仓 kernel）：--m=1 --n=1 --k=1 ⇒ PASS，sol_worst_rel=0（evidence/base-m1n1k1.log）；--m=4 --n=3 --k=1 ⇒ PASS，sol_worst_rel=1.640e-07（evidence/base-m4n3k1.log）⇒ 非 8 倍数下 solution 既未截断也未越界，假设「缺 pad 导致截断/越界」被否证",
+    "结论：判据 1、2 成立且假设被否证；判据 3 要求「alignUp8(n*k)*4 + UB 补零后在单位矩阵 case 仿真 PASS」实测为 FAIL(SIGSEGV)，且该修法本身引入 GM 尾部越界 ⇒ 三条判据未全部满足，verdict=FAIL"
+  ],
+  "artifacts": [
+    "instances/L-02/evidence/00-criterion1-nk-mod8.txt",
+    "instances/L-02/evidence/01-canary-ub2gm-writelen.txt",
+    "instances/L-02/evidence/02-sdk-blocklen-semantics.txt",
+    "instances/L-02/evidence/03-fix.diff",
+    "instances/L-02/evidence/base-m1n1k1.log",
+    "instances/L-02/evidence/base-m4n3k1.log",
+    "instances/L-02/evidence/fix-m1n1k1.log",
+    "instances/L-02/evidence/fix-m4n3k1.log",
+    "instances/L-02/evidence/fix-m32n16k4.log",
+    "instances/L-02/evidence/fix-m96n48k1.log",
+    "instances/L-02/evidence/fixpad-m1n1k1.log",
+    "instances/L-02/evidence/fixpad-m4n3k1.log",
+    "instances/L-02/evidence/canary_main.cpp",
+    "instances/L-02/evidence/build_canary.sh",
+    "instances/L-02/evidence/run_app.sh"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "verdict=FAIL 表示三条判据未全部满足（沿用本 campaign 判读：PASS=三条全满足）。核心事实：cpS 的 mN*mK*4 是精确字节数，UB→GM DataCopyPad 不需要 alignUp8，当前代码尾部越界 0 字节、不截断 —— 基线在 n*k=1 与 n*k=3 两个非 8 倍数 case 均 PASS，故原假设被否证。任务书要求的 alignUp8 修法在 n*k 非 8 倍数时多写 (alignUp8(n*k)-n*k)*4 字节到 GM（(1,1)=28B、(4,3,1)=20B），CPU 仿真直接 SIGSEGV；仅当 harness 的 sGM 额外预留 64B 时该修法才 PASS，因果明确。任务书给的 (16,4)/(48,1) 两形状 n*k=64/48 均为 8 倍数，不触发 pad。CPU 仿真是功能仿真，不能证明真机 507035 根因，也不能替代真机验证。"
+}

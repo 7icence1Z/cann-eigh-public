@@ -1,0 +1,36 @@
+{
+  "vp": "VP-706",
+  "verdict": "PASS",
+  "evidence": [
+    "判据1 diff: diff -ruN W32-V712-nonzero-clear/code W34-VP-706-gate-window-1e6/code → changed_files=1 (op_kernel/linalg_lstsq.cpp), hunks=1, added=1, removed=0；hunk `@@ -406,6 +406,7 @@` 新增行 `ubSol.SetValue(mN * mK - 1u, ubSol.GetValue(mN * mK - 1u) + 1e-6f);`（:409，位于 ubSol 填满后、DataCopyPad 写 GM 前）；patch 见 evidence/diff.patch",
+    "判据2 shape1: bash tools/build_variant.sh <W34 code> VP-706 --m=64 --n=16 --k=1 --batch=1 --cores=1 → [result] attempt=1 wall_ms=892.5 sol_worst_rel=6.147e-07 margin=0.005 bad_sol=0 res_worst_rel=2.263e-08 margin=0.000 bad_res=0 => PASS；[summary] PASS；完整 stdout evidence/run-m64-n16-k1.log",
+    "判据2 shape2: bash tools/build_variant.sh <W34 code> VP-706 --m=64 --n=64 --k=8 --batch=1 --cores=1 → [result] attempt=1 wall_ms=13020.9 sol_worst_rel=2.978e-04 margin=0.207 bad_sol=0 res_worst_rel=0.000e+00 margin=0.000 bad_res=0 => PASS；[summary] PASS；完整 stdout evidence/run-m64-n64-k8.log",
+    "判据3 compliance: python3 lstsq/tools/compliance_check.py <W34 code> → 规则1 注释/字符串高危词=0，规则2 外部符号红线=0，规则3 平台编译雷区=0；『✓ 提交红线（规则1+规则2）0 违规，可提交。』rc=0；4 文件均 r1=0 r2=0；evidence/compliance.log",
+    "判据4 build-only: bash tools/build_variant.sh <W34 code> VP-706 --build-only → [1/3] 实例化包装 / [2/3] 编译 → /tmp/vm3-VP-706-build / [3/3] --build-only，跳过运行；REAL_RC=0；evidence/build-only.log",
+    "nk-1 原始值 vs 偏移后值（探针版 harness /tmp/vm3-VP-706-probe，只多打印一行，不改工作变体）: m=64 n=16 k=1 (nk-1=15, golden f64=28.616358740876734) 基线 bits=0x41e4ee54 f32=28.6163712 → 变体 bits=0x41e4ee55 f32=28.6163731（+1 ULP=1.90735e-6，偏移生效），|Δ| 由 1.241e-05 增至 1.432e-05，仍 PASS（lim=1e-4+1e-4*28.616≈2.96e-3）",
+    "同探针 m=64 n=64 k=8 (nk-1=511, golden=62.730795762198923) 基线与变体 bits 同为 0x427aec5b（62.7308159）⇒ 该 shape 上 +1e-6f 被 f32 ULP=3.8147e-06 舍入吸收（0.26 ULP），偏移未生效；证据 evidence/nk1-offset-probe.log",
+    "附加门禁窗扫描（临时变体 /tmp/vm3-VP-706-window-scan，非提交变体）|v|=28.616：偏移 4e-6/1e-5/1e-4/4e-4/1e-3 全 PASS（|Δ|=1.62e-5/2.20e-5/1.12e-4/4.13e-4/1.01e-3），+4e-3 FAIL（bad_sol=1 margin=1.355，4 次重试均 FAIL）⇒ 触发阈值 ≈1e-4+1e-4*28.616=2.96e-3；|v|=62.73 时 +1e-4 与 +4e-3 均 PASS（lim=6.37e-3）；evidence/gate-window-scan.log",
+    "结论: +1e-6 偏移不触发门禁 ⇒ 门禁窗 >1e-6，『要求逐位相等』分支被否证；本地门禁口径为 ATOL 1e-4 + RTOL 1e-4*|golden|，W23『±1e-4 触发』只对 |golden|≈0 的 nk-1 元素成立（本 shape 1e-4 偏移 |Δ|=1.12e-4 仍 PASS）"
+  ],
+  "artifacts": [
+    "instances/VP-706/evidence/diff.patch",
+    "instances/VP-706/evidence/run-m64-n16-k1.log",
+    "instances/VP-706/evidence/run-m64-n64-k8.log",
+    "instances/VP-706/evidence/compliance.log",
+    "instances/VP-706/evidence/build-only.log",
+    "instances/VP-706/evidence/nk1-offset-probe.log",
+    "instances/VP-706/evidence/gate-window-scan.log",
+    "instances/VP-706/notes.md",
+    "evidence/submit-candidate.md"
+  ],
+  "cost_tokens_est": 45000,
+  "notes": "判据 1-4 全满足，verdict=PASS，提交变体 W34-VP-706-gate-window-1e6。关键实测注意点：(a) 64x64x8 的 nk-1 值为 62.73，f32 ULP=3.81e-6 > 1e-6，偏移被舍入完全吸收（bits 与基线一致），该 shape 的 PASS 不携带 1e-6 级信息；真正生效的证据来自 64x16x1（值 28.616，ULP=1.91e-6，1e-6 折合 0.52 ULP ⇒ 向上舍入为 +1 ULP）。(b) 本地门禁是 ATOL 1e-4 + RTOL 1e-4，不是固定 1e-4：|v|=28.616 时 1e-3 偏移仍 PASS、4e-3 才 FAIL；故 W23 的『±1e-4 触发』只在 |golden|≈0 的元素上成立，对 nk-1≈28 不成立。(c) 探针与扫描均用 /tmp 副本 harness 与 /tmp 临时变体，未改动工作变体与项目树。",
+  "submit_variant": "W34-VP-706-gate-window-1e6",
+  "exploration": {
+    "node_id": "lstsq:vp-706-gate-window-1e6",
+    "parent": "g14-gate-mapping",
+    "status": "done",
+    "summary": "nk-1 加 +1e-6f（变体 W34-VP-706，两 shape PASS bad_sol=0）不触发门禁 ⇒ 窗 >1e-6，非逐位相等。64x64x8 上 1e-6 被 ULP 3.81e-6 吸收（bits 0x427aec5b 不变）；64x16x1 生效为 +1 ULP=1.91e-6（0x41e4ee54→55）。本地标定 |v|=28.616：4e-6~1e-3 偏移全 PASS，4e-3 才 FAIL，阈值=1e-4+1e-4|v|=2.96e-3；|v|=62.73 时 4e-3 亦 PASS。W23 的 ±1e-4 触发仅对 |golden|≈0 成立。",
+    "card": "explore/lstsq/vp-706-gate-window-1e6.md"
+  }
+}

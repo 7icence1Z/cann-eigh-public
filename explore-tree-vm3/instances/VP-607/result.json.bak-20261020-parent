@@ -1,0 +1,43 @@
+{
+  "vp": "VP-607",
+  "verdict": "FAIL",
+  "evidence": [
+    "J1(复现) bash work/guard/eigh-run.sh sig-n64-pairs -- bash -c 'OUT=/tmp/exp-sig SIM_A_DIST=pairs SIM_PAIR_GAP=1e-7 SKIP_BUILD=0 bash work/dstedc/sim/run.sh 64 1 0 12345 /tmp/exp-sig/out_n64_pairs.txt' → rc=0, 7s, 峰值591MB；12 seeds(1..12) er mean=0.07528 (range 0.04053–0.11133) → 失配量级与平台 tc1/tc7 的 6.6% 一致",
+    "J1(反号) 同上12 seeds: flip=Σ[dot(V[:,j],Q[:,j])<0] = 4/768 = 0.52%（8/12 seed 为0，其余各1列）→ 远低于判据要求的 ≥5%，『反号』判据不成立（FAIL）",
+    "J1(1:1定位) probe_j1/j1_map_and_patch.py: 失配元素落在近简并列(gap<1e-4·max|λ|)的比例 = 100.0%（每个seed均100%）；近简并列仅占列 11.85%(7.6/64, 3–4簇)；flip列 4/4 全部落在簇内 → 失配与非简并 1:1，但表现为簇内混合(|dot|=0.975–0.997且>0)而非反号",
+    "J1(根因-gap扫描) GAP=1e-7/1e-6/1e-4/1e-3 各12 seeds: er=0.07528/0.00549/0.00000/0.00000 → gap 一旦超过 float 分辨率(ulp(10)=9.5e-7)失配完全消失",
+    "J1/J2(根因-输入量化) decompose.py: er(kernel,golden_double)=0.07528；er(golden_float32A, golden_double)=0.07300(占97%)；er(kernel, golden_float32A)=0.01959 → 失配主体是 float32 输入量化而非算法",
+    "J1(子空间正确性) decompose.py: 簇内子空间主夹角 sinθ=1.4e-4，与簇外 1.6e-4 同量级 → kernel 的特征子空间(含近简并簇)正确，差异仅在簇内正交基选择",
+    "J2(无切换空间) submit/code/op_kernel/linalg_eigh.cpp:2991-3041 分派: n≤25→M1DSolve(dsteqr)、25<n≤50→M1DSolve2(dstedc,UB)、50<n≤200→M1DSolve2(dstedc,GM) → n=64 已在 dstedc 路径，『切换到 dstedc』在线上已生效",
+    "J2(符号跨路径不可预测) td_compare.py，同一 double 三对角(d,e)上 dstev(dsteqr) vs dsyevd(dstedc): er=0.41040, flip=382/768=49.7%, |Δλ|max=1e-14, 主夹角4e-8 → 切换会平均翻掉一半列",
+    "J3(补丁实测,输出层等价原型) j1_map_and_patch.py 12 seeds: base er=0.07528/flip=4；P1 canonical sign → er=0.52523(+598%)/flip=374；P2 簇内 pivoted-QR → er=0.09395(+24.8%)/flip=21 → 反号率与 er 均变差，『下降≥30%』不成立（FAIL，结论为负）",
+    "J4(产物) 草案 work/W24-V607-n64/patch-n64-degeneracy.cpp 恰 80 行（DetectNearDegenerate + P1 CanonicalSignCols + P2 CanonicalizeCluster）；文档 docs/W24-VP607-n64.md（含复现命令与两棒拆分建议）",
+    "纪律 未调用任何平台提交接口；未改 n>128 守卫；未修改 submit/code 与 versions/（仅读）；写入仅限 instances/VP-607/、/tmp/vm3-VP607-n64/、eigh/work/W24-V607-n64/、eigh/docs/W24-VP607-n64.md；rollback 无需（无线上改动）"
+  ],
+  "artifacts": [
+    "instances/VP-607/result.json",
+    "instances/VP-607/notes.md",
+    "instances/VP-607/evidence/probe_j1.py",
+    "instances/VP-607/evidence/summary.py",
+    "instances/VP-607/evidence/decompose.py",
+    "instances/VP-607/evidence/td_compare.py",
+    "instances/VP-607/evidence/j1_map_and_patch.py",
+    "instances/VP-607/evidence/j1_summary.json",
+    "instances/VP-607/evidence/decompose_pairs.json",
+    "instances/VP-607/evidence/td_compare_pairs.json",
+    "instances/VP-607/evidence/j1_map_and_patch.json",
+    "instances/VP-607/evidence/j0-run-log.txt",
+    "instances/VP-607/evidence/guard-runs-tail.log",
+    "/home/wzh/go/cannjudge/eigh/work/W24-V607-n64/patch-n64-degeneracy.cpp",
+    "/home/wzh/go/cannjudge/eigh/docs/W24-VP607-n64.md"
+  ],
+  "cost_tokens_est": 48000,
+  "notes": "假设证伪：n=64 的 6.6% 级失配不是反号(0.52%)也不是 dsteqr/dstedc 路径差，而是 float32 输入把 gap=1e-7(<ulp(10)=9.5e-7) 抹平；且 n=64 线上已走 dstedc，无切换空间。符号/簇内排序补丁实测有害。J3 未 PASS → 不产出可提交目录，只给草案+两棒建议。",
+  "exploration": {
+    "node_id": "w24-e2-n64-degeneracy",
+    "parent": "eigh:dstedc-replication-and-cost",
+    "status": "dead_end",
+    "summary": "n=64 pairs(gap=1e-7) 12 seeds：er=7.53%(对应tc1/tc7的6.6%)，反号仅4/768=0.52%，失配元素100%落在近简并列(占列11.85%)。根因非路径：n=64线上已走dstedc(M1DSolve2)，无切换空间；float32输入量化贡献er 7.30%(≈全部失配)。同一(d,e)上dsteqr vs dstedc flip=49.7%，符号不可跨路径预测。补丁有害：canonical sign er→0.525(+598%)、pivoted-QR +24.8%。结论：float32输入下界，勿复刻合并层/翻号，方向停止。",
+    "card": "explore/eigh/w24-e2-n64-degeneracy.md"
+  }
+}

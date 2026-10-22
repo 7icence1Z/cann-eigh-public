@@ -1,0 +1,146 @@
+{
+ "query": "VP-604 VP-604 B1 · 回代双字（ubX hi/lo + TwoProduct） 回代 `ubX[i] -= R[i][jj]*xj` 的单次乘减是 c2/c11 剩余误差主源 本地两 shape PASS；n=64 k=8 的 margin 相比 V712(0.201) 再下降 >=20%；\ndiff 只在回代段加 hi/lo 两个缓冲与 tsum_mul\n 基线 W32-V712；回代内 ubX 拆 hi/lo，乘法走 tsum_mul，末尾写回 hi+lo。\n",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "lstsq:p0b-dekker-twoproduct-effective",
+   "claim": "Dekker/Veltkamp TwoProduct（SPLIT=2^12+1，拆 a*b 为 p+e，不依赖 Fast2Sum 减法抵消）接入 4 处乘法累加后：本地 m=64 n=64 k=8 worst_rel 1.579e-4→1.024e-4、margin 0.837→0.201（余量 4.2×）；真机 c2 0.993815→0.996094（+7 元素），c0/c11 不变 ⇒ 对精度敏感 case 真机有效。",
+   "campaign": "lstsq",
+   "kind": "experiment",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md",
+     "line": null
+    }
+   ],
+   "score": 0.1177,
+   "transfer": "portable"
+  },
+  {
+   "node_id": "lstsq:p0a-nk1-is-zeropad-only",
+   "claim": "V707（置 0）在本地 CPU sim 的失配只有人为置 0 的 solution[n*k-1]：m=64 n=16 k=1 唯一失配 i=15 want=-278.0015；m=64 n=64 k=8 唯一失配 i=511 want=-618.2617；同 shape 删置 0（V708）本地两 shape 全 PASS（margin 0.005 / 0.837）。与真机 V707 的 (total-1)/total 读数（63/64、511/512、44/45、299/300、2399/2400、3071/3072、2398/2400）逐 case 精确对齐 ⇒ 置 0 的代价恒为每 case 1 个元素，与精度无关。",
+   "campaign": "lstsq",
+   "kind": "experiment",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md",
+     "line": null
+    }
+   ],
+   "score": 0.0811,
+   "transfer": "portable"
+  },
+  {
+   "node_id": "lstsq:w8-zero-score-probes",
+   "claim": "W8真机0分根因探针12发已判：A1 pr=1/batch，A4/A5/A6/A7/A8/A10与基线逐位相同，A2 Fail(NA)，A3 TLE；B2测8KB分块写。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/00-规范与钩子/10agent-并行工作流-INDEX.md",
+     "line": 310
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/00-规范与钩子/verimode3-工具链/reports/W8-AUDIT-20261018.md",
+     "line": 59
+    }
+   ],
+   "score": 0.074,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W23:VP-507",
+   "claim": "A 列更新单点 two-float 补偿否证：两 shape 上 nk-1 margin 一降一升（0.0043→0.0014、0.0036→0.0053），每个 case 100-150 个非 nk-1 元素变差，cond=1e4 的 192x96 上 PASS(0.359)→FAIL(7.158)。死因：补偿只在单次乘积内有效，每次 3a 结束仍 f32 写回 GM、下一列 f32 读回（跨列被重新量化）；反射器 v 仍为 f32。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 78
+    }
+   ],
+   "score": 0.0912,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:refuted-18-subs-and-20-probes",
+   "claim": "已排除：平台按 batch 调 kernel、读写路径、核数、UB 容量/累积、清零、屏障、DataCopy、dtype/bf16 等（18 发与基线逐位相同）；确认单次调用且 pr=1/batch。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-交接-20261018-晚.md",
+     "line": 98
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-试错交接-20261018.md",
+     "line": 16
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-试错交接-20261018.md",
+     "line": 45
+    }
+   ],
+   "score": 0.0646,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:refuted-micro-variants",
+   "claim": "已排除：W17-V77-backsub、V216-lastslot-div（two-float 除法舍入）及 W15-V48-split（4 KB 分块）等变体，pr 均与基线逐位相同。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/桌面归档-20261020/交接与快照/lstsq-W17-10agent并行-准备与结果-20261019.md",
+     "line": 121
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/lstsq-交接-20261019-夜.md",
+     "line": 57
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-关机快照-20261019.md",
+     "line": 24
+    }
+   ],
+   "score": 0.0559,
+   "transfer": null
+  }
+ ],
+ "untested": [],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "lstsq:w8-zero-score-probes",
+   "to": "lstsq:refuted-18-subs-and-20-probes",
+   "kind": "supports",
+   "reason": "W8探针A1得pr=1/batch且A4-A10同基线，直接构成18发排除读写路径/核数等假设的证据"
+  }
+ ],
+ "kb": {
+  "cards": 309,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 8,
+  "refuted": 4,
+  "untested": 0,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

@@ -1,0 +1,22 @@
+===== 2026-10-18T21:58:52+08:00 dispatch VP-104 =====
+## 结论：VP-104 **PASS**（J1–J5 全部满足）
+
+产物已落盘并通过校验：
+- `instances/VP-104/result.json`（`python3 -m json.tool` → `JSON_RC=0`）
+- `instances/VP-104/evidence/`（11 个原始日志/分析文件）
+- `instances/VP-104/notes.md`
+
+### 逐条判据
+
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| J1 diff 单变量 | ✅ | 唯一 hunk 在 `op_kernel/linalg_lstsq.cpp` 的 `Process()`：删 `blk>=mUsed`/batch 循环/PRINTF，改为 `blk!=0 return` + `SolveOne(0)` 连续两次；日志 `evidence/J1-diff.log` |
+| J2 编译门禁 | ✅ | 变体 KERNEL_SRC 的 `--build-only` → **RC=0** |
+| J3 行为自检 | ✅ | `--m=32 --n=16 --k=4 --batch=4 --cores=4` 不崩，4 次 attempt 全为 `bad_sol=192`（=16×4×3，**恰为未写 batch1–3 的 n\*k 元素数**）；佐证 `--batch=1` → PASS(bad_sol=0)、`--batch=2` → bad_sol=64（恰为未写 1 个 batch） |
+| J4 无新增 UB 越界 | ✅ | 静态上界逐点 ≤ 容量（`ubT` 127/128、`ubCol|C|V|X` 31/32、`ubSol` 63/64）；变体索引集合是基线子集。npuchk 实测 vs 基线：ErrorWrite2 688/344、ErrorRead2 730/365、Read3 418/209、Buffer3 176/88 —— **全部精确 2 倍（=SolveOne 次数比），无新错误类别**，ErrorLeak 1/1（基线固有的 `TBuf memory leaks 7`） |
+| J5 判读明确 | ✅ | 写死 `evidence/J5-reading.md`：**pr 仍 1/batch（batch0 正确、其余未写）⇒ 重复无害、状态残留否证**；pr=0 ⇒ 跨调用状态残留；RE/TLE/Fail(NA) ⇒ 重复进入不安全、不可用 pr 判读；0<pr<1/batch ⇒ 部分状态残留 |
+
+### 补充事实
+- 两次 `SolveOne(0)` 幂等的原因已核到代码级：每次进入都从 GM 原始输入 `mAinGm/mBinGm` 重新转置并**覆盖写** `AT/AT0/BT/BT0`，因此第二次不会读到第一次 QR 就地修改后的 AT；`ubSol` 回代覆盖全部 n*k 元素；`InitBuffer` 仍只在 `Process()` 每核一次，`SetFlag/WaitFlag` 23/23 成对无遗留。
+- 纪律遵守：未改 `work/`、`submit/`（文件 mtime 仍为 21:42 与 12:47，早于本会话），未调用任何提交接口；构建脚本副本与产物全部在 `/tmp/vm3-VP-104-*`。
+===== 2026-10-18T22:01:13+08:00 exit rc=0 =====

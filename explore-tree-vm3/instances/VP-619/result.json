@@ -1,0 +1,42 @@
+{
+ "vp": "VP-619",
+ "verdict": "INCONCLUSIVE",
+ "evidence": [
+  "J1: diff -ru W20-V228-colscale-lastslot/code W25-V619-r32/code => 仅 op_kernel/linalg_lstsq.cpp 两行：L57 `const uint32_t R = 8u;`→`32u`（Process 控 UB）与 L114 `const uint32_t R = 8u;   // 转置行块`→`32u`（SolveOne 控 3 处转置 `i0 += R`）；op_host/tiling/CMakeLists 零差异（evidence/J1-diff-vs-V228.txt，21 行 diff 输出）",
+  "J2 编译: bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W25-V619-r32/code VP-619-r32 --build-only => BUILD_RC=0（evidence/J2-build-rc.txt）",
+  "J2 合规: python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py <code> => rc=0，规则1=0 / 规则2=0 / 规则3=0（evidence/J2-compliance.txt）",
+  "J2 bit 级: 自建 /tmp/vm3-VP-619-dump/main_dump.cpp（cpu_sim_main.cpp 副本 + 21 行 dump，未改共享 harness）跑 m=128 n=64 k=4 b=1：sol sha256 base=r32=1c3c18387d2b190523f1e8dad06b75eded15033ab40d6f3d44b04bac9eee6086，res sha256 base=r32=22af1a0ecc1f9b12bfd9040b827a3f96150e5591084078acc78c54a39a288c64，cmp 差异 0 字节（evidence/J2-dump-compare.txt）",
+  "J2 bit 级(第二 shape，含尾部块): m=100 n=32 k=2 b=2 => sol sha256 双档 330c9658be80b5f0672ee6b95b3c052f4b2bb1c59b01d7c36091866e6eca79aa，res 双档 4f7649f55fedcbba702272d081d1a44a52adf3832f9e8390fb568b9372342b85，cmp=0B；两档 [result] 诊断逐位相同（sol_worst_rel=1.000e+00 margin=9676.998 bad_sol=1 / res_worst_rel=5.307e-03 margin=49.473）",
+  "J2 说明: bad_sol=1/bad_res=1 是 V228 L336-338 lastslot 置零设计所致，与 R 无关（VP-604 已定案），不作 FAIL 依据",
+  "J3 候选: /home/wzh/go/cannjudge/lstsq/work/W25-V619-r32/code（6 文件：op_kernel/{linalg_lstsq.cpp,linalg_lstsq_tiling.h,tiling_key_linalg_lstsq.h,CMakeLists.txt} + op_host/{linalg_lstsq.cpp,CMakeLists.txt}），campaign=lstsq / variant=W25-V619-r32，gate 目录约定 $LSTSQ/work/<variant>/code 已满足；本实例未 enqueue、未提交（唯一写者 submit/worker.py）",
+  "J3 time 对照（只读 GET /api/submissions/<sid>，未提交）: V228 基线 6ad6008f sum=991097.8µs；R=16 6ad71622 sum=990951.28µs（ΔT/T=-0.015%）；V603-Axpy 6ad716f3 sum=555397.39µs（ΔT/T vs V228=-43.96%，与 manifest L1 'time −44%' 吻合）；R=32 无真机数据（pending）。逐 case 表见 evidence/J3-time-table.md",
+  "J3 假设前提核对: 任务书称「R=16 实测比 V228 慢 +29%」，实测 R=16 对 V228 仅 -0.0148%（12 case 中 10 个 |Δ|<3%）；+78.4% 是对 V603-Axpy 基线而言。R=8→R=16 使 DMA 2224→1112（0.50×）却无 time 变化 => DMA 次数不是该段瓶颈",
+  "J4: 判读规则要求 R=32 与 R=16 同 shape 真机 time 比较；R=32 未提交（本实例禁提交、worker 未运行、queue.db 无 VP-619 条目）=> 无数据，不能判「≤/=/>」，按规定写 INCONCLUSIVE（不臆造）",
+  "UB/DMA 复用 VP-604 已证数值: R=32 UB=19968B（≪TOTAL_UB_SIZE=196608B）、DMA 次数 556/批 = V228 的 0.25×、R=16 的 0.50×；R=32 写回偏移 i0=32 的倍数为 32B 对齐（真机无 507035 风险）"
+ ],
+ "artifacts": [
+  "instances/VP-619/result.json",
+  "instances/VP-619/notes.md",
+  "instances/VP-619/evidence/J1-diff-vs-V228.txt",
+  "instances/VP-619/evidence/J2-build-rc.txt",
+  "instances/VP-619/evidence/J2-compliance.txt",
+  "instances/VP-619/evidence/J2-dump-compare.txt",
+  "instances/VP-619/evidence/J3-time-table.md",
+  "instances/VP-619/evidence/J3-r16-real.json",
+  "instances/VP-619/evidence/J3-latest-v603-raw.txt",
+  "instances/VP-619/evidence/J3-candidate-payload.json",
+  "instances/VP-619/evidence/q.js",
+  "instances/VP-619/evidence/q2.js",
+  "instances/VP-619/evidence/q3.js",
+  "/home/wzh/go/cannjudge/lstsq/work/W25-V619-r32/code"
+ ],
+ "cost_tokens_est": 26000,
+ "notes": "J1/J2 全满足；J3 产出了候选目录与 R=16 真机 time，但 R=32 真机 time 缺失（本实例禁提交、submit/worker.py 未运行）=> J4 无法判读，按规则 INCONCLUSIVE。重要副产物：只读查询平台取回 R=16 与 V228 基线的逐 case time，实测 R=16 与 V228 打平（-0.015%），否证了任务书「R=16 比 V228 慢 +29%」的前提（+78% 是对 Axpy 变体而言），说明转置块 DMA 次数不是 lstsq 瓶颈。坑：(1) 平台 /api/submissions/<sid> 返回体大，bot 的 _cdp_poll.js 会截断 4000 字符导致 parse-fail，需自写只读脚本从 stdin 喂 node（UNC 路径 + NODE_PATH 组合）；(2) node - 模式下脚本内不能定义名为 URL 的常量（会遮蔽全局 URL 使 undici 崩溃）；(3) 本地 harness 不 dump solution，必须自建 main_dump.cpp；(4) V228 lastslot 设计使本地必报 bad_sol=1，不能当 FAIL。 [主控修订] parent w24-l4-rtile-scan → lstsq:w24-l4-rtile-scan（原 parent 不在 ledger，导致回灌 BLOCKED）",
+ "exploration": {
+  "node_id": "w25-l7-r32",
+  "parent": "lstsq:w24-l4-rtile-scan",
+  "status": "uncertain",
+  "summary": "R=32 与 V228 仅差两行 R 常量(8u→32u)，编译 rc=0、UB 19968B、两 shape solution/residuals 逐位相同(diff=0)。R=32 真机 time 缺(实例不提交)⇒J4 未闭。只读实测 R=16 sum=990951µs vs pr 指纹相同的 V228 基线 991098µs，Δ=-0.015% ⇒ 否证「R=16 慢 +29%」(+78.4% 系对 V603-Axpy)；DMA 2224→1112 无收益 ⇒ 转置 DMA 非 lstsq 瓶颈。supersedes: wave:W24:lstsq:w24-l4-rtile-scan"
+ },
+ "submit_variant": "W25-V619-r32"
+}

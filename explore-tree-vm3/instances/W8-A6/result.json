@@ -1,0 +1,28 @@
+{
+  "vp": "W8-A6",
+  "variant": "W8-A6-in-align",
+  "verdict": "PASS",
+  "hypothesis_status": "pending-device",
+  "evidence": [
+    "规定改动：仅在 P0 PRINTF 后新增第 87 行 `AscendC::PRINTF(\"P0c mn8=%d mk8=%d nk8=%d mn=%d mk=%d\\n\", ...)`，无逻辑改动",
+    "差异审查：`diff -u submit/code/op_kernel/linalg_lstsq.cpp work/W8-A6-in-align/code/op_kernel/linalg_lstsq.cpp | wc -l` = 10 行，1 个 hunk，+1/-0 行；整树 `diff -ru submit/code $V/code` 同样仅此一处（11 行）",
+    "合规：`/home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py work/W8-A6-in-align/code` 退出码 0，规则1/2/3 违规 0",
+    "编译：`bash /tmp/vm3-lane/build_and_check.sh $V w8a6` rc=0；`[w8a6/b4] rc=0 attempt=1 ... => PASS`、`[w8a6/b3] rc=0 attempt=1 ... => PASS`（本地对拍仅记录，非判据）",
+    "产物日志：/tmp/vm3-lane/w8a6-b4.log 与 w8a6-b3.log 第 3 行均为 `[3/3] 运行`；`grep -E \"error:|undefined reference\"` 两日志均 0 命中（rc=1）",
+    "PRINTF 计数：`grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp` = 8（>=1）",
+    "探针实测（本机 cpu_sim）：b4 每核 4 条 `P0c mn8=0 mk8=0 nk8=0 mn=128 mk=64`；b3 每核 3 条 `P0c mn8=0 mk8=0 nk8=0 mn=512 mk=128` ⇒ 本机形状 m*n、m*k 均为 8 的倍数（32B 对齐），非对齐只能在真机按实际 (m,n,k) 打印判定"
+  ],
+  "artifacts": [
+    "instances/W8-A6/result.json",
+    "instances/W8-A6/notes.md",
+    "instances/W8-A6/evidence/diff-submit-vs-variant.txt",
+    "instances/W8-A6/evidence/diff-tree.txt",
+    "instances/W8-A6/evidence/compliance.log",
+    "instances/W8-A6/evidence/printf-count.txt",
+    "instances/W8-A6/evidence/p0c-line.txt",
+    "instances/W8-A6/evidence/w8a6-b4.log",
+    "instances/W8-A6/evidence/w8a6-b3.log"
+  ],
+  "cost_tokens_est": 12000,
+  "notes": "PASS 指本 VP 规定改动+合规+编译+落盘四类判据全满足，变体已可交 submit/worker.py 串行提交；假设 b*m*n/b*m*k/b*n*k 真机非 32B 对齐未被本地观测到（本机形状余数全 0），需真机 P0c 打印裁定，故 hypothesis_status=pending-device。未调用任何平台提交接口。"
+}

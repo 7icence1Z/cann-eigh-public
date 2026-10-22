@@ -1,0 +1,27 @@
+{
+  "vp": "W10-C2",
+  "variant": "W10-C2-barrier-batch",
+  "verdict": "PASS",
+  "evidence": [
+    "diff -u submit/code/op_kernel/linalg_lstsq.cpp work/W10-C2-barrier-batch/code/op_kernel/linalg_lstsq.cpp -> 单一 hunk，仅新增 1 行 'AscendC::PipeBarrier<PIPE_ALL>();'（位于 linalg_lstsq.cpp:291，P5 sol 写之后/residuals 之前），无删除、无其它改动",
+    "python tools/compliance_check.py work/W10-C2-barrier-batch/code -> 退出码 0，规则1/2/3 违规均为 0，输出 '可提交'",
+    "bash /tmp/vm3-lane/build_and_check.sh .../work/W10-C2-barrier-batch w10c2 -> b4 rc=0 [result] sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0 res_worst_rel=2.408e-07 margin=0.001 bad_res=0 => PASS",
+    "同上 -> b3 rc=0 [result] sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0 res_worst_rel=1.718e-07 margin=0.001 bad_res=0 => PASS",
+    "grep -c '[3/3] 运行' /tmp/vm3-lane/w10c2-b4.log = 1；w10c2-b3.log = 1",
+    "grep -nE 'error:|undefined reference' /tmp/vm3-lane/w10c2-{b3,b4}.log -> 0 命中（rc=1）",
+    "grep -c 'SyncAll' work/W10-C2-barrier-batch/code/op_kernel/linalg_lstsq.cpp = 0（禁项满足；无第二 TPipe、无条件 InitBuffer）",
+    "路径注记：任务书给出的 $V=work/C2-barrier-batch 不存在，实际变体目录为 work/W10-C2-barrier-batch（registry variant 字段 C2-barrier-batch），全部判据按实际目录执行"
+  ],
+  "artifacts": [
+    "instances/W10-C2/result.json",
+    "instances/W10-C2/notes.md",
+    "instances/W10-C2/evidence/diff.txt",
+    "instances/W10-C2/evidence/compliance.txt",
+    "instances/W10-C2/evidence/syncall_count.txt",
+    "instances/W10-C2/evidence/w10c2-b4.log",
+    "instances/W10-C2/evidence/w10c2-b3.log",
+    "instances/W10-C2/evidence/vm3-W10-C2-build.out"
+  ],
+  "cost_tokens_est": 6000,
+  "notes": "判据全部满足，故 PASS。假设层面说明：本地 CPU 仿真是顺序执行，本变体与同波其它变体/baseline 的对拍数值一致（b4 2.119e-06、b3 2.086e-05），本地对拍对'跨 batch 流水线竞争'无区分度；该假设是否成立需 W10 平台侧多轮稳定性数据汇总判定，不能由本次 PASS 推断为已证实。另 barrier 实际插在 SolveOne 内 P5 之后（每 batch 调用一次），严格语义上 residuals 段之后的无屏障间隙未被覆盖，已在 notes.md 记录。"
+}

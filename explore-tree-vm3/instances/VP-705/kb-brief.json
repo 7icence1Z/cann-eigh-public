@@ -1,0 +1,161 @@
+{
+ "query": "VP-705 VP-705 B2 · c2 剩余 12 个元素级定位（0 额度） c2（total=3072=V712 pr 0.996094=3060/3072）剩余 12 个失配元素全部落在 solution 的同一列（RHS c），说明偏差来自该列的 QᵀB 施加顺序而非 A 的分解 产出 evidence/c2-mismatch.json：n=256 k=12 m=320 batch=1 seed=7 下逐元素对比 f64 golden（atol=rtol=1e-4），列出每个超容差元素的 (sol_idx, row, col, got, want, rel, 超容差倍数)，并按列号分组统计；judge 要求 json 存在、字段完整、元素数 ≥1，且给出「列号分布」结论（是否同列）。\n1) 变体目录 /home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-localize/code 存在，且 `diff -ruN /home/wz 基线即 /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code（不改代码）。\n若 harness 支持 --dump：LSTSQ_KERNEL_SRC=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp L",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W23:VP-504",
+   "claim": "列均衡+置 nk-1=0 在 n*k=3072 复现 27-45 个超容差元素（≈平台 29），但按行均匀、按列不聚集（KS p=0.38-0.90，末 10 行 0-2 个）；单步残差校正与回代改行主序各只挪 ±3 个元素（净 -1/+1）⇒ c2 残余无结构性可修点，预期收益 0-1 个。副产物：dotdesc 与 axpy 逐位相同 ⇒ 只换循环嵌套顺序是 no-op，只有累加顺序改数值。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 75
+    }
+   ],
+   "score": 0.1417,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:judge-criteria-and-local-qr",
+   "claim": "lstsq 要求 12 个 testcase 的 solution 与 residuals 均满足 atol≤1e-4 且 rtol≤1e-4 全 Pass 才有分（禁调完整库、CPU 回退、残差开方）；本地 Householder QR 对拍 f64 误差 1e-14、f32 1.7e-5（余量 6×）。",
+   "campaign": "lstsq",
+   "kind": "platform_rule",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/goal-card.md",
+     "line": 18
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/goal-card.md",
+     "line": 46
+    }
+   ],
+   "score": 0.1042,
+   "transfer": null
+  },
+  {
+   "node_id": "eigh:eval-metric-and-sim-baseline",
+   "claim": "eigh 平台判分口径为 rtol=atol=5e-3（THRESH=1e-4）下逐列符号匹配率 precision_ratio，12 个测试点全 Pass 为满分。",
+   "campaign": "eigh",
+   "kind": "platform_rule",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/discussion/brief-n24-port.md",
+     "line": 3
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/docs/A2-施工蓝图-20261013.md",
+     "line": 300
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/docs/工程设计草案-v0.1-20261016.md",
+     "line": 236
+    }
+   ],
+   "score": 0.095,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W23:VP-503",
+   "claim": "去 tsum_add 补偿的 LAPACK 朴素顺序（K1）使 nk-1 误差上升：消融量化 rel ×2.6~4.6、失配元素 ×2.9~7；dlarfg 的 tau/不单位化 v 近中性 ⇒ 『朴素顺序更接近 golden』否证。K1 仅在与其同构的 G3 上误差为 0（循环论证）。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 74
+    }
+   ],
+   "score": 0.0851,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-614",
+   "claim": "eigh n=200 分块变体 W25-V614-n200tile 打包为 gate 候选：底 vN200opt(936c99bc)+R=80 行块搬，diff 5 hunk、数值核心零改动；tridiag DMA 59,697→1,068，batch 总 60,147→1,482(40.6×)，UB 179,328B；编译 rc=0、compliance 0 违规；b=1 seed=5 pr_V=1.0(0/40000)、seed=1 0.995075 同基线⇒块搬不改数值。整批预期 405-420s 超 181-412s 墙，真机 12/12 Fail⇒关闭 tridiag DMA 线。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 53
+    }
+   ],
+   "score": 0.0672,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:VP-607",
+   "claim": "n=64 pairs(gap=1e-7) 12 seeds：er=7.53%(对应tc1/tc7的6.6%)，反号仅4/768=0.52%，失配元素100%落在近简并列(占列11.85%)。根因非路径：n=64线上已走dstedc(M1DSolve2)，无切换空间；float32输入量化贡献er 7.30%(≈全部失配)。同一(d,e)上dsteqr vs dstedc flip=49.7%，符号不可跨路径预测。补丁有害：canonical sign er→0.525(+598%)、pivoted-QR +24.8%。结论：float32输入下界，勿复刻合并层/翻号，方向停止。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 46
+    }
+   ],
+   "score": 0.0589,
+   "transfer": null
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W19:n-lastslot-c-error",
+   "claim": "裁决=存疑（info_gain=none）：NO_RESULT：仅本地元素级定位计划；五条数值路径已由 n03/n04/n05/V216 排除。；下一步：先跑零额度 c1(192x96x4 b4) 超容差元素下标定位。",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W19.json",
+     "line": null
+    }
+   ],
+   "score": 0.1388,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "lstsq:judge-criteria-and-local-qr",
+   "to": "lstsq:mgs2-replaces-householder-fail",
+   "kind": "alternative",
+   "reason": "MGS2正交化与Householder QR是求解lstsq的两种互斥算法路径（MGS2因128x64变差被否决）"
+  },
+  {
+   "from": "lstsq:judge-criteria-and-local-qr",
+   "to": "eigh:leaderboard-rules-and-targets",
+   "kind": "cross_problem",
+   "reason": "同属CANNJudge平台，均执行12/12 testcase全Pass才计性能分（未全过0分）且严禁调现成库或CPU回退。"
+  }
+ ],
+ "kb": {
+  "cards": 323,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 9,
+  "refuted": 3,
+  "untested": 1,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

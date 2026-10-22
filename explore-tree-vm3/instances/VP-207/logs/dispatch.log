@@ -1,0 +1,35 @@
+===== 2026-10-19T16:20:53+08:00 dispatch VP-207 =====
+VP-207 完成，`result.json` 已落盘（合法 JSON，`verdict=PASS`）。
+
+## 结论
+**PASS** — 在 V70 数值路径完全不变的前提下，把 b3 最后解元素的量级编码成 4 档真实 DMA 循环次数，CPU 仿真里 sol 与 V70 逐位一致，四档 iters 在二进制与运行时日志中都可见。
+
+## 逐条判据
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| J1 单变量 | ✅ | `diff -ru` 唯一文件 `op_kernel/linalg_lstsq.cpp`，唯一 hunk `@@ -331,6 +331,33 @@`，0 删除 / 27 新增，全部在 residuals 段之后且包在 `if (b + 1u == mBatch)` |
+| J2 编译 | ✅ | `--build-only` → `BUILD_RC=0` |
+| J3 数值等价 | ✅ | 官方 harness 不打印 sol 数组，故用 `/tmp` 侧补丁 harness 分别链接 V70/V79 官方 `kernel.o`，各输出 256 行 `SOL <i> <hex>`，`diff` **0 字节**；官方仿真另报 `bad_sol=0 bad_res=0 => PASS` |
+| J4 不被优化 | ✅ | `objdump -d` 在 SolveOne 段命中 `$0x9c40/$0x4e20/$0x2710` 各 2 次 + 3 次 `comiss` + 循环 `cmp -0x358(%rbp)`；重定位含 `DataCopyPad(GM←UB)`；运行时 `PROBE b=3 ... iters=40000 table=0/10000/20000/40000` |
+| J5 映射表 | ✅ | 见下（真机 time 未采集：本实例禁止提交，判据只要求写明映射与预期） |
+
+## time→桶 映射（3.64 ns/步）
+| iters | 预期额外耗时 | 量级区间 `av=\|vv\|` |
+|---|---|---|
+| 0 | 0 µs | `av ≤ 1e-6`（bits ≤ `0x358637bd`） |
+| 10000 | 36.4 µs（Δ+36.4） | `1e-6 < av ≤ 1e-3` |
+| 20000 | 72.8 µs（Δ+36.4） | `1e-3 < av ≤ 1.0` |
+| 40000 | 145.6 µs（Δ+72.8） | `av > 1.0` |
+
+本次 b3 实测：`vv=-76.69812774658203 (0xc2996571)`，`av=76.69812774658203 (0x42996571)` → 命中最高桶，`iters=40000`。
+
+## 产物
+- `instances/VP-207/result.json`、`notes.md`
+- `evidence/`：`diff.txt`、`build.log`、`sim_b4.log`、`probe_iters.log`、`probe_asm.txt`、`sol_v70.log`、`sol_v79.log`、`sol_bitwise_diff.txt`（0 字节）、`j5_mapping.txt`
+
+## 坑（已写进 notes）
+- 官方 `cpu_sim_main.cpp` 只报 `sol_worst_rel`，不打印 sol 数组；逐位比对必须在 `/tmp` 做补丁 harness（未污染项目树）。
+- CPU 仿真 40000 次 DataCopyPad ≈ 28.6 s（`wall_ms=28639.1`），是功能仿真开销，不能当侧信道标定值。
+- `ubX` 在 residuals 段未被触碰，故 `ubX.GetValue(n-1)` 即回代后的最后解元素。
+===== 2026-10-19T16:24:15+08:00 exit rc=0 =====
+[dispatch] 清理陈旧仿真镜像 462 个

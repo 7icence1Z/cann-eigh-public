@@ -1,0 +1,113 @@
+{
+ "round": 23,
+ "ts": "2026-10-15T23:48:01",
+ "dry": false,
+ "p0_platform_truth": {
+  "sid": "6ad0a87faad397b6d9f626b4",
+  "avg": 0.6565532986111111,
+  "plat_status": "Wrong Answer"
+ },
+ "ctx_ok": true,
+ "ctx_sizes": {
+  "kernel": 20000,
+  "brief": 20731,
+  "changelog": 10000,
+  "ledger": 1919,
+  "prior_report": 443
+ },
+ "fp": "86365436",
+ "family": "dstedc-secular-gu-eisenstat-precision",
+ "plan": {
+  "family": "dstedc-secular-gu-eisenstat-precision",
+  "direction": "草案严重违规（试图改 host/kernel workspace 以扩展 n>128），本方案强制纠偏回 n<=128 精度/数值根因修复。完全冻结 Process() 内的 wsSlots / iFloats 分配、else if (n <= 128) 分支结构及 A/Q 的 UB 驻留模型。针对 n=64/128 在 dstedc 多层分治合并（merge）中的特征向量正交性坍塌与重根/簇根精度损失，在 submit/code/op_kernel/linalg_eigh.cpp 内实施三项函数/变量级数值修复：1) 在 M1DLaed2（deflation 收缩）中，将 givens 旋转与合并判据 tol = 8.0f * eps * max(|d_i|, |z_i|) 的微元比较强化：对 |z_i| <= tol 的近似零耦合及 |d[jp] - d[j]| <= tol 的紧密簇根，计算 c = d_j / r, s = d_jp / r 时必须用 r = sqrtf(d_j*d_j + d_jp*d_jp) 的防溢出形式（先按 m = fmaxf(fabsf(d_j), fabsf(d_jp)) 缩放），并严格将旋转同步作用到 Q2 对应列；2) 在 M1DLaed4（长期方程求根）与 M1DLaed3（Gu-Eisenstat 向量重构）中，修复 d_i - lambda_k 的相消误差：在 M1DLaed4 迭代求得第 k 个根后，必须直接将紧邻极点的差值 delta_j = d_j - lambda_k（特别是 j=k 与 j=k+1 两个极点直接用迭代累加步长 tau 精确维护，禁止事后用 d[j] - w[k] 硬减）写回 workspace 的 delta 段；在 M1DLaed3 计算修正向量 v_i = sqrt(w_i) * prod_{j!=i}((d_j - lambda_i)/(d_i - d_j)) 时，将连乘积拆分为分子/分母交错比值 prod *= ((d_j - lambda_i) / (d_i - d_j))，防止 n=128 时 128 项连乘发生 FP32 上溢/下溢（0/0 -> NaN）；3) 保持 R12 成功的紧凑步长 n 单列归一化（mgs-normalize-only）：在 M1DLaed3 生成 Q 列及 M1DBacktransform（Householder 逆变换）结束后，按紧凑步长 n 对每列 q_j 做 inv_norm = 1.0f / sqrtf(sum_i q_{i,j}^2 + 1e-30f) 缩放，绝不引入列间点积投影（严禁 mgs-full-orthogonalization）。实现陷阱防范：所有 d_j - lambda_k 的局部修正量禁止依赖 FMA 技巧（防止被 -ffast-math 优化失效），而是直接依赖 M1DLaed4 内部以 pole 为原点的局部平移坐标 origin + tau；保持所有 LocalTensor 大小与 Pipe 同步事件配对不变。",
+  "file": "submit/code/op_kernel/linalg_eigh.cpp",
+  "target_tc": "tc1/tc7（n=128 当前 pr=0.9336/0.9453，重点推向 1.0）及 n=64 精度点；严格回归保护 tc0/tc3/tc4/tc6/tc9/tc10（含 n=25 pr=1.0、n=50 pr=0.9997）",
+  "expected": "消除 n=64/128 在 dstedc 3~4 层 merge 时的 (d_j - lambda_k) 相消误差与 Gu-Eisenstat 连乘上溢/下溢，彻底修复紧簇特征值对应的特征向量正交性损失与列翻转，将 tc1/tc7 (n=128) 的 pr 从 0.9336/0.9453 提升至 0.999~1.0，同时确保 n=25 (1.0) 与 n=50 (0.9997) 零回退。",
+  "acceptance": "1) 编译与门禁检查：`bash submit/check_build.sh` 返回 EXIT=0，且 `bash work/nightly/tools/check_domain.sh` 输出 PASS（确认 op_host 未被触碰、wsSlots/iFloats/else if (n <= 128) 未被修改）。2) 本地精度与回归验证：执行本地测试脚本涵盖 n=16, 25, 50, 64, 128（uplo=0/1），检查无任何 NaN/Inf 及 UB 越界报错；判据：n=25 的 pr_w=1.0, pr_V=1.0；n=50 的 pr_V >= 0.9997；n=64 和 n=128 的最大正交性残差 ||V^T V - I||_max < 1e-5、重构残差 ||A V - V diag(W)||_max / ||A|| < 1e-5，且 pr_w=1.0, pr_V >= 0.999（反号列数相比 R12 基线显著下降或清零）。",
+  "risk": "1) 编译器 -O2/-ffast-math 可能会重排 (d_j - origin) - tau 为 (d_j - (origin + tau)) 导致极点差值再次失效，必须将 d_j - origin 存入临时数组或用显式分步变量阻断重结合；2) M1DLaed3 交错乘除若遇到 d_i == d_j（未完全 deflate 的极近根）会产生除零，分母必须加 copysignf(fmaxf(fabsf(diff), 1e-30f), diff) 保护；3) 严禁在 M1DLaed3/M1DLaed4 中新增大块 LocalTensor 导致超出 192KB UB 上限，必须复用现有的 wsSlots 切片。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "实现真正的 n>128 GM workspace 路径：host 端按 (n,batch) 重新定量每核 workspace（含 dstedc 数值段 + A/Q GM staging），kernel 端对 n>128 不再走占位 return，而是跳过 tA/tQ 的 UB InitBuffer，把 A/Q 与 dstedc 全部分段绑定到每核私有 GM 切片，并把 iFloats 统一按 dstedc 需求分配为 6*(n+8) 而非 n>128 时的 8；同时保留 n≤128 现有 UB/GM 路径逐位不变。必须与 n≤128 路径隔离，禁止只放宽规模守卫。",
+  "_ms": 85453,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "**缺陷**\n\n1. 目标—手段自相矛盾（致命）：方案声称修复 dstedc merge 的\"特征向量正交性坍塌\"，却明确禁止任何列间投影/MGS，唯一手段是单列归一化。归一化只改列长、不改列间夹角，正交残差不会因此下降——pr 0.9336→0.999 的因果链不成立。\n2. 内部矛盾：要求把 delta_j \"写回 workspace 的 delta 段\"，同时\"完全冻结 wsSlots/iFloats\"。若现有切片无富余空间，该修复无处落地甚至越界；风险段仅以\"复用现有切片\"搪塞，无容量证据。\n3. 验收含无效信号：要求覆盖 uplo=1，而任务书明确 uplo=1 是 harness 假阳性，仅 uplo=0 有效；且全部基于本地仿真，未提平台真机 bf16/24 核验证，却预期\"反号列清零\"。\n4. 放弃 n>128 的 0 分项（tc2/5/8/11），未解释 n=256 策略（仅以 n=200 零收益带过）。\n\n**评估**：根因定位缺失，三条函数级修复（旋转防溢出、pole 原点 tau、交错乘除）未证明是 0.9336→1.0 的杠杆；证据链与可验证性弱。纠正回 n≤128 的方向本身正确，但此实现不足以交付。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **Givens 旋转公式有数学错误。** 方案用 `c = d_j/r, s = d_jp/r` 做 deflation 旋转，但 LAPACK DLAED2 的 deflation 旋转系数应由 z 分量决定（`c = z_j/τ, s = z_jp/τ`）。用 d 代替 z 会改变被消去的分量，无法消除近似耦合，反而可能破坏正交性。\"先按 m 缩放\"也没有给出具体代码形式。\n\n2. **验收口径违规。** 约束明确\"只用 uplo=0\"，但验收条款同时要求 uplo=0/1 两组测试。\n\n3. **判据可能不可达。** FP32 下 n=128 的 ||VᵀV−I||_max 通常在 n·eps≈1e-5 量级，阈值 1e-5 对正确实现也可能不通过，判据未经校准。\n\n4. **根因未经诊断。** 方案直接假设 d_j−λ_k 相消和连乘上溢是 tc1/tc7 失败原因，没有任何中间量（delta、z、权重）的实测证据。n=128 pr 从 0.93 到 1.0 的目标幅度过大，缺乏依据。\n\n5. **归一化不解决正交性问题。** 逐列 1/‖q‖ 缩放只修正范数，不修正列间夹角，对\"正交性坍塌\"无效；方案自己也禁止列间投影，等于没有针对核心问题的修复。\n\n6. **回归风险未评估。** M1DLaed2/3/4 是 n=25/50 共用的路径，方案声称 tc0/3/4/6/9/10 零回退，却没有给出隔离或逐步验证手段。另外，\"禁止 FMA 技巧\"与\"依赖 origin+tau 局部平移\"的表述存在矛盾，未说明实现约束。\n\n**是否执行：** 不值得。核心公式有误，验收条件违反约束，且缺乏根因证据，应先做 delta/z 的中间量诊断再重新提案。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **结构臆测风险**：M1DLaed2/3/4、“delta 段”、Gu-Eisenstat 重构等函数/变量级细节均未在任务书中核实，若 R 系列源码中 merge 数值路径并非如此命名/组织，整套修复落点全部落空，一次提交即浪费。\n2. **预期收益缺乏支撑**：tc1/tc7 pr≈0.93 的根因未被诊断定位到“合并相消误差”——正交性坍塌更可能来自真机 bf16 中间精度与 24 核切片切分（本地 FP32 无法复现），方案三项修复全部针对 FP32 相消，本地绿≠平台增益，0.93→1.0 的断言过于乐观。\n3. **delta 段写回矛盾**：要求“写回 workspace 的 delta 段”同时又“冻结 wsSlots/iFloats 分配、不新增 LocalTensor”——若现 workspace 无独立 delta 布局，则需改分配结构，与自称的冻结承诺自相矛盾。\n4. **“origin + tau 精确维护”依赖迭代实现细节**，多半已是既有代码行为，“禁止事后硬减”实为重写整个求根迭代，改动面远大于描述的“三处局部修复”。\n\n**判断**：方向合规（kernel 内数值修复、不碰 host/workspace、避开已否证族），值得作为一票尝试；但建议提交前先核实函数名与 delta 段是否真实存在，并把预期从“1.0”降为“≥0.97”，避免以不可能的验收浪费提交额度。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- 交错计算乘积并不能保证避免溢出/下溢：连乘结果仍可能超出 FP32 范围，单个分子/分母之比也可能先溢出；方案据此承诺修复 n=128 精度，依据不足。\n- 仅做列归一化不会改善列间正交性，不能支撑“彻底修复”正交性坍塌的预期。\n- 验收包含 `uplo=1`，与任务指定只用 `uplo=0` 冲突，且会引入已知假阳性。\n- 不建议按当前方案执行；应先改用有缩放累积的稳定乘积，并修正验收口径。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 3,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "PASS",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "必须在 M1DDlartg(L394)/M1DDlaed1(L2048)->M1DDlaed2(L1805)->M1DBacktransform(L2370) 的 TwoFloat 生成链中定位基准 A (n=100, uplo=0, seed=12345) 第 99 列的符号反转点并定点修复; M1DDlaed2 旋转消元必须作用在耦合向量 z 上（严禁用对角元 d_j/r, d_jp/r 计算 c, s），且全程保持 TwoFloat 运算禁止退化为 float; 验收严格绑定基准 A (n=100, batch=1, uplo=0, seed=12345 达 pr_V=1.000000, mism=0/10000)，剔除无效的 uplo=1 测试且不改动 L2609 wsSlots 与 L2721 分支",
+  "reason": "gemini REJECT: 方案完全偏离本轮唯一硬验收目标（未包含基准 A n=100 第 99 列反号的生成点定位与修复），且 M1DDlaed2 旋转公式存在用特征值 d 代替耦合向量 z 计算 Givens 系数的致命数学错误，同时忽略了源码已采用 TwoFloat 类型的事实。",
+  "advisory": true,
+  "block_reason": "方案完全偏离本轮唯一硬验收目标（未包含基准 A n=100 第 99 列反号的生成点定位与修复），且 M1DDlaed2 旋转公式存在用特征值 d 代替耦合向量 z 计算 Givens 系数的致命数学错误，同时忽略了源码已采用 TwoFloat 类型的事实。"
+ },
+ "blocked_by": null,
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-23-pre",
+ "exec": {
+  "sid": "session-e0a30c22-8cc5-4af6-a07f-ce863b2bc5f4",
+  "settled": true,
+  "waited_s": 122,
+  "report": "已按任务书先读完全文，并读取了 `submit/code/op_kernel/linalg_eigh.cpp`、`submit/code/op_host/linalg_eigh.cpp`、历史台账及本地验收脚本。确认实际代码存在 n≤25、25<n≤50、50<n≤128、n>128 的分段；当前 DLAED2 合并旋转系数由耦合向量 `z` 计算，DLAED4 已在现有 workspace 的 delta 段维护迭代位移，DLAED3 的向量重构也不是任务书所述的简单乘积公式。\n\n任务书要求我推进的数值修复与真实代码路径不匹配；更重要的是，它明文要求：无法反证审核意见时应停手，并报告“需要更强定位手段”。目前没有足够证据反证这些数学与验收方面的质疑，因此我**没有修改或备份源码，也未运行构建/仿真验收**，避免在未经定位的情况下改动 kernel。结论：**未完成修复；需要更强定位手段**，建议先通过逐值对拍确认误差实际产生在哪个 DLAED 阶段，再确定可验证的修复方案。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ],
+   [
+    64,
+    true
+   ],
+   [
+    128,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

@@ -1,0 +1,141 @@
+diff -ru work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp work/W17-V73-colpivot/code/op_kernel/linalg_lstsq.cpp
+--- work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp	2026-10-19 15:33:05.464395187 +0800
++++ work/W17-V73-colpivot/code/op_kernel/linalg_lstsq.cpp	2026-10-19 16:23:23.463794969 +0800
+@@ -56,7 +56,7 @@
+         //   会重复占用 UB（真机实测 → VECTOR_CORE_EXCEPTION 507035）。
+         const uint32_t R = 8u;
+         AscendC::TPipe pipe;
+-        AscendC::TBuf<AscendC::TPosition::VECCALC> tRow, tT, tCol, tC, tV, tX, tSol;
++        AscendC::TBuf<AscendC::TPosition::VECCALC> tRow, tT, tCol, tC, tV, tX, tSol, tPerm;
+         // tRow 有两个用途：A 转置的 8 行块（8*n 元素）与 B 转置的 8 行块（8*k 元素）。
+         // 原按 8*n 分配，k > n+1 时 B 转置块（8*k）会越过该 buffer。
+         const uint32_t rowForA = (R * mN + 7u) & ~7u;
+@@ -73,6 +73,8 @@
+         pipe.InitBuffer(tV, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tX, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tSol, (mN * mK + 7u) / 8u * 32u + 32u);
++        // W17-V73: 列主元置换表 perm[j] = 第 j 步选中的原始列号（q 序列）。
++        pipe.InitBuffer(tPerm, ((mN + 7u) & ~7u) * (uint32_t)sizeof(float) + 32u);
+         AscendC::LocalTensor<float> ubRow = tRow.Get<float>();
+         AscendC::LocalTensor<float> ubT = tT.Get<float>();
+         AscendC::LocalTensor<float> ubCol = tCol.Get<float>();
+@@ -80,6 +82,7 @@
+         AscendC::LocalTensor<float> ubV = tV.Get<float>();
+         AscendC::LocalTensor<float> ubX = tX.Get<float>();
+         AscendC::LocalTensor<float> ubSol = tSol.Get<float>();
++        AscendC::LocalTensor<float> ubPerm = tPerm.Get<float>();
+ 
+         AscendC::PRINTF("P0 m=%d n=%d k=%d batch=%d blk=%d blkNum=%d mp=%d\n",
+                         (int32_t)mA, (int32_t)mN, (int32_t)mK, (int32_t)mBatch,
+@@ -92,7 +95,7 @@
+         }
+         for (uint32_t b = blk; b < mBatch; b += mUsed) {
+             AscendC::PRINTF("P1 solve b=%d\n", (int32_t)b);
+-            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
++            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol, ubPerm);
+             AscendC::PRINTF("P9 done b=%d\n", (int32_t)b);
+         }
+     }
+@@ -105,7 +108,8 @@
+                                     AscendC::LocalTensor<float> ubC,
+                                     AscendC::LocalTensor<float> ubV,
+                                     AscendC::LocalTensor<float> ubX,
+-                                    AscendC::LocalTensor<float> ubSol) {
++                                    AscendC::LocalTensor<float> ubSol,
++                                    AscendC::LocalTensor<float> ubPerm) {
+         const uint32_t R = 8u;   // 转置行块
+         const event_t evR = EVENT_ID0;
+         const event_t evW = EVENT_ID1;
+@@ -171,7 +175,11 @@
+         }
+ 
+         AscendC::PRINTF("P3 TB ok b=%d\n", (int32_t)b);
+-        // ---------- 3) Householder QR ----------
++        // ---------- 3) Householder QR（W17-V73: xGEQP3 式列主元）----------
++        //   每步在剩余列 [j,n) 中选 [j,m) 平方和最大者，与列 j 整列交换；
++        //   回代后再按 perm 反置换。A*P = Q*R ⇒ x[perm[j]] = x_perm[j]。
++        float kRmax = 0.0f, kRmin = 1.0e30f;   // κ(R) 对角比估计（J4 诊断输出）
++        uint32_t nswap = 0;                    // 实际发生的列交换次数（J5 归因诊断）
+         for (uint32_t j = 0; j < mN; ++j) {
+             const uint64_t colJ = atBase + (uint64_t)j * mMp;
+             AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
+@@ -179,6 +187,44 @@
+             AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+             AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+ 
++            // 3p) 列主元选择：剩余列中 [j,m) 平方和最大者（tsum_add 补偿累加）
++            uint32_t pj = j;
++            float best = -1.0f;
++            for (uint32_t c = j; c < mN; ++c) {
++                const uint64_t colP = atBase + (uint64_t)c * mMp;
++                AscendC::DataCopyPad(ubC, mWs[colP], cpCol, pad0);
++                AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++                AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++                float ss = 0.0f, ssC = 0.0f;
++                for (uint32_t i = j; i < mA; ++i) {
++                    const float v = ubC.GetValue(i);
++                    tsum_add(ss, ssC, v * v);
++                }
++                const float nc = ss + ssC;
++                if (nc > best) {
++                    best = nc;
++                    pj = c;
++                }
++            }
++            ubPerm.SetValue(j, (float)pj);
++            // 3q) 整列交换 AT(:,j) <-> AT(:,pj)（两读两写，ubC 作第二列缓冲）
++            if (pj != j) {
++                ++nswap;
++                const uint64_t colP = atBase + (uint64_t)pj * mMp;
++                AscendC::DataCopyPad(ubC, mWs[colP], cpCol, pad0);
++                AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++                AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++                AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++                AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++                AscendC::DataCopyPad(mWs[colJ], ubC, cpCol);    // 列 j  <- 旧列 pj
++                AscendC::DataCopyPad(mWs[colP], ubCol, cpCol);  // 列 pj <- 旧列 j
++                AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++                AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++                AscendC::DataCopyPad(ubCol, mWs[colJ], cpCol, pad0);  // ubCol = 新列 j
++                AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++                AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++            }
++
+             const float a0 = ubCol.GetValue(j);
+             float ss = 0.0f, ssC = 0.0f;
+             for (uint32_t i = j; i < mA; ++i) {
+@@ -187,6 +233,11 @@
+             }
+             const float nrm = sqrt(ss + ssC);
+             const float alpha = (a0 >= 0.0f) ? (-nrm) : nrm;
++            {   // κ(R) 对角比估计：q 序列下 R 的对角元即各步 alpha
++                const float ad = (alpha >= 0.0f) ? alpha : -alpha;
++                if (ad > kRmax) kRmax = ad;
++                if (ad < kRmin) kRmin = ad;
++            }
+             const float v0 = a0 - alpha;
+             float vtv = 0.0f, vtvC = 0.0f;
+             tsum_add(vtv, vtvC, v0 * v0);
+@@ -258,7 +309,9 @@
+             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+         }
+ 
+-        AscendC::PRINTF("P4 QR ok b=%d\n", (int32_t)b);
++        AscendC::PRINTF("P4 QR ok b=%d kRmax_milli=%d kRmin_micro=%d nswap=%d\n",
++                        (int32_t)b, (int32_t)(kRmax * 1000.0f), (int32_t)(kRmin * 1000000.0f),
++                        (int32_t)nswap);
+         // ---------- 4) 回代（按列，右到左）：解 R X = C ----------
+         for (uint32_t c = 0; c < mK; ++c) {
+             const uint64_t bCol = btBase + (uint64_t)c * mMp;
+@@ -277,8 +330,10 @@
+                     ubX.SetValue(i, ubX.GetValue(i) - ubCol.GetValue(i) * xj);
+                 }
+             }
++            // 3r) perm 反置换：x[perm[j]] = x_perm[j]（ubSol 按原始列序落盘）
+             for (uint32_t i = 0; i < mN; ++i) {
+-                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i));
++                const uint32_t pi = (uint32_t)ubPerm.GetValue(i);
++                ubSol.SetValue((uint64_t)pi * mK + c, ubX.GetValue(i));
+             }
+         }
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）

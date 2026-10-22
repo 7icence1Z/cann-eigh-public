@@ -1,0 +1,40 @@
+{
+  "vp": "VP-308",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 pr 向量: `python3 instances/VP-308/evidence/extract_pr.py > evidence/extract_pr.log` -> 台账 104 行全部 JSON 解析成功; 抽出 5 组不同变体 (P-01 L19 / W15-V42-b3nowrite L76 / W15-V47-b3write1 L79 / W15-V61-b3lastzero L92 / W16-V70-normV L101) 的 12-case pr 向量, 见 evidence/extract_pr.log 首段",
+    "J1 反解: P-01 pr = [0.015625, 0.001953125, 0.000325520833, 0.0222222222, 0.00333333333, 0.000416666667, 0.015625, 0.001953125, 0.000325520833, 0.0222222222, 0.00333333333, 0.000416666667] = [1/64,1/512,1/3072,1/45,1/300,1/2400,...] 全 INT => 每 case 恰命中 1 元素, 直接读出 total",
+    "J1 交叉: W15-V42-b3nowrite pr c0/c1/c8 = 0.75/0.75/0.75 = 48/64, 384/512, 2304/3072 => 相对基线恰降 1/batch; W15-V47-b3write1 = 49/64, 385/512, 2305/3072 => 步长恰 1 元素 (evidence/j2_j3.log 'distinct pr values -> m/total')",
+    "J2 total 表 (nk x batch, min unit 1/total): c0/c6 nk=16 x4 = 64 (0.015625); c1/c7 nk=128 x4 = 512 (0.001953125); c2/c8 nk=768 x4 = 3072 (0.000325520833); c3/c9 nk=15 x3 = 45 (0.0222222222); c4/c10 nk=100 x3 = 300 (0.00333333333); c5/c11 nk=800 x3 = 2400 (0.000416666667); 与任务书 c0/c6 nk=16, c1 nk=128, c8 nk=768 逐项一致 (evidence/pr_table.json.j2)",
+    "J2 网格检验: `python3 instances/VP-308/evidence/j2_j3.py` -> 所有 W15/W16/W17/P-01 的 pr*total 取整残差 <=1.14e-13 (c0/c1/c6/c7=0); 唯一越界 W8-A9 是台账 L25 手工截断到 4 位小数 (0.3333, 0.0016), 非模型反例; batch 数由 V14-batchdiag 的 pr=1/batch (0.25 c0 组 / 0.3333 c3 组) 确定",
+    "J2 batch 佐证: W14-P0A §3 的精确分数 c2 H1=1155/3072 + H2=1154/3072 = 2309/3072, c3/c9 24/45+21/45, c11 1199/2400 与本表 total 逐项吻合 (notes/W14-P0A.md:60-75)",
+    "J3 容差: VP-209 c0/c1/c6/c8 全部 16 个 batch 的 |x_lastlast| in [1.70671, 167.419678], |R_nn|=1e-2, x=C/R; tol=1e-4+1e-4*|x| in [2.70671e-4, 1.68420e-2]; |x|/tol in [6.305e3, 9.941e3] => C 置 0 后该元素必超容差 (evidence/j2_j3.log 'J3: K3 -> 0')",
+    "J3 预测: c0(total=64,baseline 64/64) 置 0 -> 63/64=0.984375 (Dm=-1); c2(baseline 2309/3072) -> 2308/3072 (Dm=-1); c11(baseline 2397/2400) -> 不变 (Dm=0); 与 W15-V61-b3lastzero 观测 0.984375 / 0.751302083=2308/3072 / 0.99875=2397/2400 逐位一致 (evidence/pr_table.json.j3_prediction / v61_observed)",
+    "J3 反证分支: V61 在 c1/c6/c7/c8 上从 0 跳到 511/512, 63/64, 3071/3072 (+511/+63/+511/+3071 元素), 远超单点置 0 的 ±1 => 写路径 scalar touch/修复副作用, 不是容差模型反例 (已记入 tolerance_model.md 4.3-4) (evidence/j2_j3.log 'V61 observed')",
+    "J4 容差模型文档: instances/VP-308/evidence/tolerance_model.md 给出 pr=m/total 公式、6 种 total 的容差边界表、5 条不确定项 (容差公式未直接观测 / c8 gold 不可靠 / VP-209 shape 与 pr 网格冲突 / V61 超额修复 / c4 单一来源), 并明确回答: K3 置 0 不必然改变 pr (A 降 1/total, B 升 1/total, C 不变)",
+    "J5 否证观测: c0(total=64, baseline=1.0) 上 K3 置 0 若 pr 仍=1.0 => 直接否证 '该元素参与判分/pr=m/total'; 若 pr 出现非 m/64 值 (如 0.98) => 否证 pr=m/total; c11 上置 0 若 pr 变化 => 说明该元素 baseline 状态假设错; 整批跳到 1-1/total => 写路径副作用而非容差反例 (tolerance_model.md §5)",
+    "只读合规: 仅读 /home/wzh/go/cannjudge/lstsq/trial-ledger.jsonl (md5 b45306625f01fd9283f5d5eeff9c1f82, 104 行) 与 instances/VP-209/evidence/c{0,1,6,8}.json; 未提交平台、未改台账、未改其它实例; cost_tokens_est=0",
+    "探索卡: /home/wzh/go/cannjudge/lstsq/explore/lstsq/n08-tolerance.md 按 Standard_Mode_Two 模板写 (结构化事实段 + 裁决摘要 + 三件套), node_id=n08-tolerance, parent=n-k3-c-last"
+  ],
+  "artifacts": [
+    "instances/VP-308/result.json",
+    "instances/VP-308/notes.md",
+    "instances/VP-308/evidence/tolerance_model.md",
+    "instances/VP-308/evidence/pr_table.json",
+    "instances/VP-308/evidence/extract_pr.py",
+    "instances/VP-308/evidence/extract_pr.log",
+    "instances/VP-308/evidence/j2_j3.py",
+    "instances/VP-308/evidence/j2_j3.log",
+    "instances/VP-308/evidence/ledger_md5.txt"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "PASS。核心三点：① P-01 探针每 case 恰命中 1 元素，pr 直接读出 total（c0/c6=64, c1/c7=512, c2/c8=3072, c3/c9=45, c4/c10=300, c5/c11=2400），与任务书 nk×batch 完全一致；V42-b3nowrite 恰降 1/batch、V47 恰 +1 元素、104 行网格残差 <1e-6，三重锁定 pr=m/total。② VP-209 的 C 量级 |x|=|C/R|∈[1.71,167.4] 对容差 1e-4+1e-4|x| 超 6.3e3~9.9e3 倍，K3 置 0 必使该元素翻面。③ 但『K3 置 0 是否一定改变 pr』答案是不一定：baseline 该元素匹配→降 1/total（c0 63/64、c2 2308/3072 实证），不匹配且 0 仍超容差→不变（c11 实证 Δm=0），仅当 gold≈0 时升 1/total。不确定项：容差具体常数未被直接观测（但结论对 1e-2 仍成立）；c8 的 gold 来自 VP-209 重新生成；VP-209 的 shape 与 pr 网格冲突（本报告以 pr 网格为准）；V61 在 c1/c6/c7/c8 的超额修复（+511/+3071）是写路径副作用，不能当容差反例。零真机额度。"
+  ,
+  "exploration": {
+    "node_id": "n08-tolerance",
+    "parent": "n-k3-c-last",
+    "status": "done",
+    "card": "explore/lstsq/n08-tolerance.md",
+    "summary": "pr=m/total 成立且 total 表被 P-01/V42/V47 三重锁定；K3 置 0 对单元素必超容差，但不必然改变 pr（±1 格点或不变）。"
+  }
+}

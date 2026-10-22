@@ -1,0 +1,20 @@
+# 判据3 diff 范围审计：每个改动块映射回 base 原始行号与所属函数/段落
+# diff 来源：diff -u base/op_kernel/linalg_lstsq.cpp variant/op_kernel/linalg_lstsq.cpp
+# 基线：work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp（md5 204015026ef6991345baff243865cf69）
+
+hunk base L87..L  96  ->  Process(): TBuf 声明区 → 新增 tXlo 声明
+hunk base L104..L 113  ->  Process(): InitBuffer 区 → 新增 InitBuffer(tXlo)
+hunk base L117..L 126  ->  Process(): Get<float>() 区 → 新增 ubXlo
+hunk base L141..L 151  ->  Process(): SolveOne 调用点 → 多传 ubXlo
+hunk base L154..L 163  ->  SolveOne 形参表 → 多一个 ubXlo
+hunk base L378..L 393  ->  SolveOne 回代段（L380-406）→ hi/lo 拆分 + tsum_mul + 列末 hi+lo 写回
+hunk base L391..L 411  ->  SolveOne 回代段（L380-406）→ hi/lo 拆分 + tsum_mul + 列末 hi+lo 写回
+
+hunk 总数=7；全部落在 Process 的缓冲/传参区 与 SolveOne 回代段（L380-406）。
+QR 段（3a/3b/3c，L300-378）、residuals 段（L460+）、A 范数/转置段（L195-290）在 diff 中零改动。
+
+# 改动性质枚举（与判据3逐条对应）：
+#  (1) +ubXlo / +tXlo：回代 hi/lo 两个缓冲（hi 复用已有 ubX/tX）
+#  (2) tsum_mul(hi, lo, -R[i][jj], xj)：乘法改走 Dekker TwoProduct
+#  (3) ubSol[..] = (ubX[i] + ubXlo[i]) * invS：列末 hi+lo 写回
+#  (4) 唯一的除法改动：分子由 ubX[jj] 改为 (ubX[jj]+ubXlo[jj])（hi/lo 合并是拆分的前提）

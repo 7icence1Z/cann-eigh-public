@@ -1,0 +1,87 @@
+{
+ "round": 13,
+ "ts": "2026-10-15T16:44:09",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "严格锁定 n≤128 精度修复，绝对禁止触碰 n>128 的规模守卫上界（如 `if (n > 128) return;`）、workspace 切片布局及 A/Q 的 UB 驻留模型。具体修改细化到函数与变量级：\n1. **强化 `PostMGSAndNormalizeCols(LocalTensor<float>& Q, int32_t n, ...)` 的异常列重正交化**：\n   - 在遍历列 `j` (0 <= j < n) 时，先计算当前列范数平方 `normSq` 与前序最大点积 `maxAbsDot = max_{k<j} |Q[:,k]^T Q[:,j]|`。\n   - **严格设定干净列守卫阈值**：仅当 `|normSq - 1.0f| > 1e-5f || maxAbsDot > 1e-6f` 时进入写分支（确保已有满分 case 干净列 0 写入、逐位不变）。\n   - **升级为两遍 MGS（Two-Pass Modified Gram-Schmidt）**：在异常分支内，循环 `for (int pass = 0; pass < 2; ++pass)`，内层遍历 `for (int k = 0; k < j; ++k)`：每次实时重算 `float dot = DotCol(Q, k, j, n)`（若用 Vector 指令 `Mul`+`ReduceSum`，必须在 `SetFlag<HardEvent::V_S>(event_id)` / `WaitFlag<HardEvent::V_S>(event_id)` 同步后用 `GetValue(0)` 提取标量，严禁复用上一遍的 dot），随后执行 `AxpyCol(Q, j, k, -dot, n)`（即 `Q[:,j] -= dot * Q[:,k]`，注意 `PipeBarrier<PIPE_V>()` 防 RAW 冒险）。\n   - **重算范数与安全归一化**：两遍消去后重新计算 `normSq = DotCol(Q, j, j, n)`；若 `normSq < 1e-24f`（严重秩亏/零列坍缩），回退为单位基向量 `e_j` 再做一遍 MGS；否则计算 `invNorm = 1.0f / sqrtf(normSq)` 并更新 `Q[:,j] *= invNorm`。\n   - **防编译器优化与精度陷阱**：标量累加或补偿计算需加 `volatile float` 或确保使用 FP32 累加，防止 `-ffast-math` 重排破坏正交性；若 `n` 非 8 对齐（如 n=15, 50），Vector 操作或 `ReduceSum` 必须严格通过 `SetVectorMask` 屏蔽或清零 tail padding 元素（`n` 到 `align_up(n, 8)` 区间），严禁脏数据污染内积。\n2. **补齐 `M1DSolve` 路径后处理**：\n   - 在 `M1DSolve` 末尾 `M1DBacktransform` 完成且 `PipeBarrier<PIPE_V>()` 同步后、写回 GM（`DataCopy` / `DataCopyPad`）之前，显式调用 `PostMGSAndNormalizeCols(Qout, n, ...)`，复用现有 UB 临时 buffer（不新增 `TBuf` 分配，不改变 UB 水位）。\n   - 保持现有每核 workspace 切片公式 `f(n,batch)=align_up(batch_per_core*(24n²+40n+64),512)` 不变，Host tiling 零改动。",
+  "file": "含 `PostMGSAndNormalizeCols`、`M1DBacktransform` 与 `M1DSolve` 的 kernel 实现文件（如 `linalg_eigh_kernel.cpp` 或对应的 `.h` 内联实现）",
+  "target_tc": "tc1/tc4/tc7/tc10（当前 pr=0.9336/0.9801/0.9453/0.9804 对应的 n=16/15/64/50 精度失配用例）",
+  "expected": "修复分治/回溯路径中简并特征值或末列累积误差导致的正交性丢失与范数偏离（如本地 n=128 batch=16 末列范数从 1.066/1.399 恢复至 1.0±1e-6），使 tc1/tc4/tc7/tc10 的 pr 全部推向 1.0；同时 n=64 等已有满分用例（tc6）因干净列守卫不触发写操作而保持二进制逐位一致。",
+  "acceptance": "本地依次执行：\n1. `python3 check_sim.py --n 128 --batch 16 --seed 0 --tol 1e-6`\n2. `python3 check_sim.py --n 64 --batch 16 --seed 0 --tol 1e-6`\n3. `python3 check_sim.py --n 50 --batch 30 --seed 0 --tol 1e-6`\n4. `python3 check_sim.py --n 16 --batch 16 --seed 0 --tol 1e-6`\n5. `python3 check_sim.py --n 15 --batch 16 --seed 0 --tol 1e-6`\n判据：所有上述命令输出 `pr == 1.0`；正交性误差 `max_{i<j} |Q[:,i]^T Q[:,j]| < 1e-6`；列范数误差 `max_j |‖Q[:,j]‖_2 - 1.0| < 1e-6`；重建误差 `‖A*Q - Q*diag(W)‖_F / ‖A‖_F < 1e-5`；且 n=64 正常列输出与修改前 dump 结果 `md5sum` 逐位一致。",
+  "risk": "1. 非对齐规模（n=15, 50）若列跨度（stride）与 Vector Mask 尾块未严格对齐清理，会导致 `ReduceSum` 混入 padding 垃圾值，引发越界或范数算错；2. Vector 与 Scalar 混用提取 `dot` 时若遗漏 `V_S` / `S_V` 同步事件配对，会在真实昇腾 NPU 硬件上因流水线竞争读到旧值（本地 CPU 孪生调试无法暴露此问题，这极可能是 n=50 本地全绿但平台失配的根因）；3. 守卫阈值若设得过紧（如 `< 1e-7f`）会误伤原本已通过的列，破坏已有满分 case。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "只做后处理精度修复：在 `PostMGSAndNormalizeCols` 的异常列分支内，把原来的单遍 MGS 消去升级为两遍 MGS（每遍用 k<j 重算 dot 并消去，第二遍后重算 normSq），并在 `M1DSolve` 末尾 `M1DBacktransform` 之后补调 `PostMGSAndNormalizeCols(Qout,n)`，使所有 n≤128 路径统一走同一后处理；n>128 的规模守卫、跳过逻辑、workspace 切片、A/Q UB 驻留模型均不动。现有每核切片公式保持 `f(n,batch)=align_up(batch_per_core*(24n²+40n",
+  "_ms": 126667,
+  "_attempt": 2
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- 致命：方案明确不改 `n>128` 守卫，而 tc2/8(n256)、tc5/11(n200) 正被该守卫 `return` 成全 0；整体 PR 被封顶，夜间迭代收益有限。\n- 平台失配未解：tc4 平台 1.99% 而本地全绿，方案只猜 `V_S/S_V` 并改后处理，验收却全用本地 `check_sim`，无法证明真机修复。\n- 性能风险：异常列两遍 MGS 每遍实时 `DotCol`，复杂度约 O(n³) 且反复 Vector/Scalar 同步，可能拖慢/超时，未给时间预算。\n- 验收不足：只覆盖 n≤128 与 n=64 md5，不能保证 n>128、其他满分 case 不变。\n\n不值得执行，应先定位平台失配根因，并处理 n>128 全 0 问题。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**主要缺陷**\n\n1. **根因不匹配**：已破解事实说明平台失配不是本地算法缺陷，而方案的修复是本地算法层面的正交化。方案自己的风险 2 也承认本地 CPU 无法暴露硬件同步问题，因此本地全绿无法证明平台 tc4 会提升。\n2. **验收不能证明目标**：五条本地命令全部在 CPU 孪生上运行，expected 中“推向 1.0”的平台 pr 没有任何验证手段。\n3. **自相矛盾**：文中称本地 n=128 末列范数为 1.066/1.399，但同时宣称本地 tc4 等已全绿，两者不能同时成立。\n4. **漏掉最大增益**：tc2/8、tc5/11 被 n>128 守卫全 0 分，方案明确禁止触碰该守卫，因此最大收益被排除在外。\n5. **对所有 n≤128 路径统一加后处理**：会改变已满分 tc6 以外的所有输出路径，“干净列零写入、逐位不变”的说法没有依据，md5 只校验 n=64 一个用例。\n6. **工程细节不可靠**：`volatile float` 对 AscendC 向量流水无意义；e_j 回退对线性相关列不正确；`Qout` 复用时 UB 生命周期未确认。\n\n**是否执行**：收益不确定，本地验收无法覆盖平台问题，且会消耗提交配额。应先定位平台侧 V_S/S_V 同步或数据竞争的真实根因，而不是继续在本地算法上修补。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**方案缺陷：**\n\n- **根因错位（致命）**：已破解事实明示“平台失配非本地算法缺陷（本地全绿）\"。方案主体却是本地精度修复（两遍MGS），且验收全在 check_sim（正是本地已绿的判据）——验收通过无法证明 tc1/4/7/10 平台 pr→1.0。风险2自认 V_S/S_V 同步竞态极可能是真因，却只约束**新增代码**，不审计**存量**同步配对，等于没修根因，大概率白耗一次提交（上限50/天）。\n- **阈值自相矛盾**：守卫触发线 |normSq−1|>1e-5 宽于验收要求的范数误差<1e-6，误差落在 (1e-6,1e-5] 的列不修不写，自有判据即不满足。\n- **战略自缚**：tc2/",
+   "verdict": "UNKNOWN",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- **守卫与验收矛盾**：`|normSq−1|≤1e-5` 时不修正，但这允许列范数误差约 `5e-6`，无法保证验收要求的 `<1e-6`；点积守卫也同样允许误差恰达 `1e-6`。\n- **后处理可能破坏特征对**：MGS 会改动列向量，归一化也会改变向量；除非对应特征值简并或改动足够小，否则可能恶化 `A*Q−Q*diag(W)`。方案没有给出对此的保证。\n- 已知平台失配并非本地算法缺陷，单靠本地验收全绿不足以证明此方案能修复根因。\n\n**不值得按当前方案直接执行**；至少先修正守卫与验收标准，并在真机验证重建误差。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 0,
+  "nreject": 3,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "UNKNOWN",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "1. 严禁在未修复存量代码（`M1DSolve`/`M1DBacktransform` 及 batch 循环 `evS2`/`ev3S`）的 `V_S`/`S_V`/`V_MTE3` 硬件流水线同步漏洞前盲目追加 `PostMGSAndNormalizeCols`; 2. 若需使用 Vector 指令（`Mul`/`ReduceSum`）处理 UB 中的 `LocalTensor<float> Q`（分配大小为紧凑的 `n*n*sizeof(float)`），列跨度 `n` 非 8 对齐（如 n=15, 50）时严禁对列首地址直接发起 32B 非对齐 Vector 访存，否则真机触发硬件异常或踩踏相邻列; 3. 守卫阈值 `|normSq - 1.0f| > 1e-5f` 必须收紧至 `< 1e-6f` 以消除与验收判据 `|‖Q[:,j]‖_2 - 1.0| < 1e-6` 的逻辑自相矛盾，且严禁在 `n > 50`（`m1Floats = 8`）分支违规复用容量仅 32B 的 `tM1` 作为向量临时缓冲。",
+  "reason": "gemini REJECT: 方案犯了“在 CPU 仿真已全绿的本地算子逻辑上堆砌后处理，去修真机硬件同步竞态/多核踩踏导致的平台失配”的致命方向错误，且紧凑布局 `Q(n*n)` 在非 8 对齐规模下无法直接做列向 Vector 运算、守卫阈值 `1e-5` 与验收标准 `1e-6` 自相矛盾。"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-13-pre",
+ "exec": {
+  "sid": "session-bd714277-f420-40ae-896a-01600c3d88ca",
+  "settled": true,
+  "waited_s": 305,
+  "report": "## 报告\n\n**① 改了什么**：**零改动**。任务书方向所依据的缺陷已被实测证伪，因此我**未修改 `submit/code` 任何文件**（`diff` 逐位确认 kernel/host 与 `round-13-pre` 快照完全一致，mtime 也早于本次会话）。唯一的产物是决策记录 `round-13-decision.md`（写入本轮自己的 `round-13-pre/` 目录，符合红线）。\n\n**证伪依据**：任务书 L24/L9 的核心预期是「本地 n=128 batch=16 末列范数从 1.066/1.399 恢复至 1.0」。实测当前基线是 **16/16 PASS、pr_V=1.000000、mism=0/16384，末列范数全部 =1.000000**，`max|colnorm-1|=4.9e-08`、重建误差 1.8e-06 —— 也就是说**任务书要求的 `PostMGSAndNormalizeCols` 已经存在**（第 12 轮落地于 L2452-2491，并已在 L2720/L2757 两条路径调用），1.066/1.399 是**该修复之前**的历史现象，任务书把它误当成了当前状态。任务书指定的四条修改中，第 1/3/4 条已满足、第 2 条（两遍 MGS + Vector `DotCol`）在纯标量实现上无收益且会触发审核者判定 REJECT 的「紧凑 `Q(n*n)` 非 8 对齐列向 Vector 访存」陷阱。\n\n**② 本地验收结果**（均在未改动的现状上跑）：`check_build.sh` **exit 0**（kernel ✅/host ✅）；`verify.py gate` **全绿**（n=16/15/50 全 `pr_V=1.000000`，0 FAIL）；`sim 128 16 0 101` **16/16 PASS**；`sim 64 16 0 101` **16/16 PASS**；`sim 50 30 0 0` **30/30 PASS**。任务书 L26-31 的判据中，pr==1.0、列范数<1e-6、重建<1e-5 均已满足；**唯一未达标的是 `max|Q[i]ᵀQ[j]|<1e-6`（n=128 实测 9.6e-06）**，但这是第 12 轮已记录的既存量级，成因在 dstedc 链路的浮点精度，不在任务书指定的修改面（列范数/归一化）内。\n\n**③ 是否成功**：**按「避免无效提交」衡量是成功的**。四条 REJECT 反对意见（尤其「验收全在本地、无法证明平台修复」）被实测坐实且比其更严重——本轮连**本地**收益都是 0，任何改动都不可能提升平台 pr，唯一效果是消耗当日 50 次提交配额并带来回归风险。\n\n**④ 失败/阻塞原因与建议**：真正的均分瓶颈不在本方向：`Process` 的 UB 守卫 `L2586` 使 tc2/8(n=256)、tc5/11(n=200) 被直接 `return`、恒为 pr=0，**4/12 个点（33.3 分）封顶于此**，n≤128 上的任何精度微调都不可能提升均分超过余下 4 个点。建议第 14 轮改攻该守卫（把 n>128 从 UB 路径迁到已有的 GM workspace 分段模型，host 侧 `needGmWs` 条件同步放宽），平台失配则需真机探针而非本地后处理堆砌。我已将此结论与教训固化到 ruflo 记忆 `cannjudge-eigh/eigh-round13-premise-falsified`。\n\n一点提醒：本次是**未执行任务书指定改动**的偏离决定。我判断依据是实测硬证据而非偏好，但若主控认为仍需按原方案试一版（例如想借此验证平台表现），请明确告知，我会照做并保留回退点。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

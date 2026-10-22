@@ -1,0 +1,160 @@
+{
+ "query": "VP-710 VP-710 B7 · djj 极小守卫（1e-15 视为 0） 崩组 case 的 R 末对角 djj 是「非零但极小」值，xj=ubX/djj 的舍入与 golden 的 strtrs 不同；加极小下限后 nk-1 与 golden 一致 除公共判据外：:393-394 的 `(djj != 0.0f)` 改为「绝对值 > 1e-15f」；另加本地注入测试：把 R[n-1][n-1] 置 1e-20，基线得 |xj|>1e10、变体得 0（evidence/djj-inject.log 给两版读数）；diff ≤4 行。\n1) 变体目录 /home/wzh/go/cannjudge/lstsq/work/W34-VP-710-djj-floor/code 存在，且 `diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /home/wzh/ 基线 /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code；op_kernel/linalg_lstsq.cpp:393-394\n  const float djj = ubCol.GetValue((uint32_t)jj);\n  const float xj = (djj != 0.0f) ? (ubX.GetValue((",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W29:lstsq:w29-l6-c0-c6-unseparable",
+   "claim": "裁决=采信（info_gain=high）：c0/c6 判据不可分：极小阈值 1e-6 不命中 c0；cond<100 同时命中两者 ⇒ c0=1.0 但 c6=0；下一步：放弃『逐 case 择优』；c0 的 Pass 只能以 c6 归零为代价（1/12）",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W29.json",
+     "line": null
+    }
+   ],
+   "score": 0.08,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W23:VP-509",
+   "claim": "把 nk-1 置 0 改为『原值×kLastScale』：4 变体各改 1 行 + 1 constexpr，除 nk-1 外 solution 逐位一致，nk-1 与 f32(原值×f32(系数)) bit 精确相等（首版 double 系数 1 ULP 假差异已修正）；residual[k-1] 连带变化（定义决定，判读表列 total−2 分支）。建议 s110→s090 两发二分，全不命中再走 ±1e-3/±1e-2。平台最终结论：nk-1 侧全安全、无 pr 收益。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 80
+    }
+   ],
+   "score": 0.0719,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W23:g02-lastslot-decomp",
+   "claim": "裁决=采信（info_gain=high）：nk-1 误差预算：C 分子 96.0% / R 对角算术 2.15% / R 对角残差 1.83% / 除法 0%；只改 R 对角降 0.7%（4/6 shape 更差），只修最后 pivot 收益 0.0%，回代除法 f64 化 18/18 逐位相同；下一步：关闭「R 对角/除法」两线；有效方向只剩 QR 反射器列累加",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W23.json",
+     "line": null
+    }
+   ],
+   "score": 0.0702,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "lstsq:refuted-micro-variants",
+   "claim": "已排除：W17-V77-backsub、V216-lastslot-div（two-float 除法舍入）及 W15-V48-split（4 KB 分块）等变体，pr 均与基线逐位相同。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/桌面归档-20261020/交接与快照/lstsq-W17-10agent并行-准备与结果-20261019.md",
+     "line": 121
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/lstsq-交接-20261019-夜.md",
+     "line": 57
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-关机快照-20261019.md",
+     "line": 24
+    }
+   ],
+   "score": 0.0713,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W23:VP-502",
+   "claim": "nk-1 误差分解：只把 R 对角用 f64 算，nk-1 误差仅降 0.7%（逐 case 0.19x-4.91x，中位 1.27x，4/6 shape 反而更差）；只修最后 pivot 收益恒 0.0%；回代除法 f64 化 18/18 逐位相同。误差预算：C 分子 96.0% / R 对角算术 2.15% / R 对角残差 1.83% / 除法 0% ⇒ 『R 对角或除法是主因』否证；唯一有效方向是 QR 反射器列累加精度。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 73
+    }
+   ],
+   "score": 0.0698,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-614",
+   "claim": "eigh n=200 分块变体 W25-V614-n200tile 打包为 gate 候选：底 vN200opt(936c99bc)+R=80 行块搬，diff 5 hunk、数值核心零改动；tridiag DMA 59,697→1,068，batch 总 60,147→1,482(40.6×)，UB 179,328B；编译 rc=0、compliance 0 违规；b=1 seed=5 pr_V=1.0(0/40000)、seed=1 0.995075 同基线⇒块搬不改数值。整批预期 405-420s 超 181-412s 墙，真机 12/12 Fail⇒关闭 tridiag DMA 线。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 53
+    }
+   ],
+   "score": 0.0606,
+   "transfer": null
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "eigh:transpose-tile-r-scan-plan",
+   "claim": "通过扫描const uint32_t R=4/16/32（在大case c2/c8与c0测试3发），可确认「转置块→DMA次数」是否为主因并由R=32验证UB悬崖。",
+   "campaign": "eigh",
+   "kind": "method",
+   "status": "observed",
+   "strength": "weak",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/03-性能设计/判题器机制复刻-lstsq-eigh-20261019.md",
+     "line": 158
+    }
+   ],
+   "score": 0.1069,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W33:lstsq:w33-v612-inv-floor",
+   "claim": "裁决=否证（info_gain=mid）：列均衡下限 1e30→1：真机 sid 6ad8c780 与 V712 完全一致 ⇒ 该分支从未触发，不是崩因。；下一步：病态列下限非崩因",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W33.json",
+     "line": null
+    }
+   ],
+   "score": 0.0629,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [],
+ "kb": {
+  "cards": 323,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 5,
+  "refuted": 5,
+  "untested": 2,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

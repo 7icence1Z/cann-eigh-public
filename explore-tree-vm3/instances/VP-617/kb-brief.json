@@ -1,0 +1,189 @@
+{
+ "query": "VP-617 VP-617 E12 · eigh n>128 的 12/12 Fail 根因审计（FileNotFoundError 来源） safe200/N200GM/N200OPT 的 12/12 Fail 由「有一个 case 未产出 profiler/输出文件」触发整批覆盖，根因是内核在大 n 路径上崩溃（UB 越界/非法访问），不是平台时间墙。 J1 收集历史 3 次 Fail 的原始响应（sid 6ad30845 / 6ad6bdb6 / 6ad6c739）与 msg 原文，逐字比对。\nJ2 静态审计 safe200 与 N200OPT 的大 n 路径：UB 分配总量、InitBuffer 参数、GM 越界风险点，产出「崩溃候选点」表（每点给行号 + 触发条件）。\nJ3 用本地 CPU sim 在 n=200 上跑（若内存允许）或 n=192 降级，确认是否有越界/NaN（给日志）。\nJ4 结论：给出「整批覆盖」机制的准确表述 + 3 条排查建议；不得猜测平台实现。\nJ5 写死因/结论卡，供 VP-613/614 复用。\nnode_ 证据：~/go/cannjudge/eigh/CHANGELOG.md（2026-10-17 Round 3）与 /mnt/c/Users/汪子恒/Desktop/CANNJudge-总库/01-核心资产/eigh工程/CHANGELOG.md\n代码：variants/safe200/、Desktop 总库 versions/vN200opt-20261020\n写 /home/wzh/go/can",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "eigh:n200-gm-and-tile-opt-12-fail",
+   "claim": "放开n≤200走GM dstedc的变体（safe200、N200GM、N200OPT分块DMA+UB常驻）在真机均导致12/12 Fail（整批331s~453s），回滚safe128即恢复6/12 Pass（181s）。",
+   "campaign": "eigh",
+   "kind": "real_machine",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/CHANGELOG.md",
+     "line": 907
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/CHANGELOG.md",
+     "line": 941
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/CHANGELOG.md",
+     "line": 995
+    }
+   ],
+   "score": 0.1577,
+   "transfer": null
+  },
+  {
+   "node_id": "platform:vp02-criteria-and-toolchain-fixes",
+   "claim": "修复verimode3工具链：VP-02移除不可测账号归属判据，改为J1(覆盖100%)/J2(3组×2并发429=0)/J3(回滚)；修复lease.py的_group_cap与timing及graph.py历史依赖。",
+   "campaign": "platform",
+   "kind": "method",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/00-规范与钩子/verimode3-工具链/README.md",
+     "line": 129
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/00-规范与钩子/verimode3-工具链/reports/W1-prime-summary.md",
+     "line": 69
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/00-规范与钩子/verimode3-工具链/reports/W1-prime-summary.md",
+     "line": 75
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/00-规范与钩子/verimode3-工具链/reports/W1-prime-summary.md",
+     "line": 76
+    }
+   ],
+   "score": 0.105,
+   "transfer": null
+  },
+  {
+   "node_id": "eigh:safe128-vbrow-and-colcache-no-gain",
+   "claim": "真机验证safe128-bkt-vbrow（DataCopyPad安全）与m1dbkt-colcache均无加速（6/12 Pass，约241s），后续需在无gm-ub-cache基底上优化。",
+   "campaign": "eigh",
+   "kind": "real_machine",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/CHANGELOG.md",
+     "line": 918
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/CHANGELOG.md",
+     "line": 927
+    }
+   ],
+   "score": 0.0766,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "misc:repo-reorg-20261019-refuted",
+   "claim": "已排除：2026-10-19总库整理（新增05-真机与W15 62文件、lstsq工程849文件、更新eigh工程733文件及39版versions）。",
+   "campaign": "misc",
+   "kind": "method",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/CHANGELOG.md",
+     "line": 546
+    }
+   ],
+   "score": 0.164,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-615",
+   "claim": "K 步编码已移植 eigh safe128 n≤128 路径（按 n 分 3 档）：n=16 下 K=0/1k/8k 的 w/V FNV 指纹逐位相同，改 K 不改数值；本地斜率 375429ns/步（R²=0.9985），真机须用 3.64ns/步。safe128 整批181s→6/12 Pass、safe200 331s→12/12 Fail ⇒ 整批累计墙∈(181,331]s，一个 case 缺 prof 即整批覆盖 FileNotFoundError ⇒ 3 档 60/200/320s(≈1282s)不可判读，须先跑 ladder 20/30/50s(≈242s)夹逼。",
+   "campaign": "eigh",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 54
+    }
+   ],
+   "score": 0.1515,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:flat-func-single-initbuf-refuted",
+   "claim": "已排除：同步竞争/UB 越界风险（VP-512 确认 25 组 SetFlag/WaitFlag 全配对、UB 8704/196608 B NO_RACE）以及扁平函数+单次 InitBuffer 在 lstsq 上的性能收益（VP-513 真机 pr 逐位相同、时间 +1%，本地 -30% 为 cpu_sim 假象）。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md",
+     "line": 94
+    }
+   ],
+   "score": 0.0895,
+   "transfer": {
+    "to": "lstsq",
+    "scope": "performance",
+    "verdict": "not-portable"
+   }
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W25:VP-617",
+   "claim": "eigh 12/12 Fail：UB 越界不成立（N200OPT 59,328 B、safe200 7,424 B < 188,416 B）。N200OPT n>128 有确证 GM 越界：ZBT=QB+n*n 系 float 单位却按槽单位再×2（TransposeGm/M1DBacktransformGm），n=200 越界 1.93 MB/核；canary 实测 dirty 318,870 B，改 ZBT=P+n*n 后 dirty=0 且 pr_V=1.0。N200GM 无该分支也 12/12 Fail（412 s），整批 190→453 s 随工作量升 ⇒ 时间墙仍必要，缺真机 pe",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 56
+    }
+   ],
+   "score": 0.1238,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "platform:vp02-criteria-and-toolchain-fixes",
+   "to": "platform:vp01-vp03-concurrency-and-lease",
+   "kind": "prerequisite",
+   "reason": "修复lease.py的_group_cap与timing及graph.py历史依赖，是单独运行并测得VP-03排队耗时的前提。"
+  },
+  {
+   "from": "eigh:n200-gm-and-tile-opt-12-fail",
+   "to": "eigh:r12-dlaed1-deflation-post-mgs-fix",
+   "kind": "supports",
+   "reason": "放开n≤200走GM在真机导致12/12 Fail，支撑了R12严禁放开n>128守卫的决策"
+  },
+  {
+   "from": "eigh:n200-gm-and-tile-opt-12-fail",
+   "to": "eigh:round8-n200-eigenvalue-corrupted",
+   "kind": "supports",
+   "reason": "n=200进入执行后特征值本身错误且未同时解决A/Q占用，解释了真机放开n=200整批Fail"
+  },
+  {
+   "from": "eigh:n200-gm-and-tile-opt-12-fail",
+   "to": "platform:submit-gate-and-polling-rules",
+   "kind": "cross_problem",
+   "reason": "因平台按latest提交覆盖成绩，eigh在n=200变体导致12/12 Fail后必须立即回滚提交safe128以恢复榜单状态。"
+  }
+ ],
+ "kb": {
+  "cards": 224,
+  "edges": 100,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 5,
+  "refuted": 6,
+  "untested": 1,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

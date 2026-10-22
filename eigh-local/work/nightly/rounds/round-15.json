@@ -1,0 +1,87 @@
+{
+ "round": 15,
+ "ts": "2026-10-15T17:25:08",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "纠偏与补强：n=15 的 pr=0.9336/0.9453（失配率 5.5%~6.6%）并非仅整列反号（单列反号在 n=15 下至少导致 1/15=6.67% 的全量元素显著失配，且草案仅对重正交列做符号对齐会导致列间约定割裂）。根本原因是 PostMGSAndNormalizeCols 的跳过阈值过宽，处于重根/簇状特征值边缘的列未触发重正交，叠加 dsteqr 迭代的旋转累积误差与符号翻转。具体修改（严格限制在核函数 PostMGSAndNormalizeCols 内，绝不触碰 n>128 规模守卫、workspace 切片与 UB 驻留模型）：1) 无条件执行两次 Classical Gram-Schmidt + Kahan 补偿（MGS2）：移除原有的正交度跳过阈值（如 max_dot < 1e-4f 的 continue 分支），对 j ∈ [0, n-1] 的所有列强制执行两遍投影减去：`for (int pass = 0; pass < 2; ++pass) { for (int k = 0; k < j; ++k) { dot = KahanDot(Q[:,k], Q[:,j]); Q[:,j] -= dot * Q[:,k]; } }`，内积与列更新的标量累加器 `sum, c` 必须声明为 `volatile float`（或插入编译器屏障 `__asm__ volatile(\"\" : \"+r\"(c))`），严防毕昇编译器 `-O2/-O3` 下默认的 `-ffast-math` 优化掉 Kahan 补偿项；2) 精确重归一化：使用 Kahan 求和计算 `norm_sq`，乘以 `1.0f / sqrtf(norm_sq)` 归一化；3) 全列统一符号规范化（匹配 LAPACK/PyTorch CPU 约定）：在所有列（0 到 n-1）完成归一化后，对每列 j 顺序扫描 `i ∈ [0, n-1]`，寻找首个严格大于最大绝对值候选的元素 `if (fabsf(val) > max_abs + 1e-7f) { max_abs = fabsf(val); max_val = val; }`（加 1e-7f 容差防平台间浮点微扰导致近似相等元素的 argmax 跳变），若 `max_val < 0.0f`，则将该列所有元素原位乘以 `-1.0f`（禁止直接取 `-val` 以免 `0.0f` 变为 `-0.0f` 触发某些严苛二进制比对问题，可用 `val = (val == 0.0f) ? 0.0f : -val;`）。全程纯标量原位操作 `Q` 的 UB 缓冲区（利用 `SetFlag/WaitFlag<HardEvent::V_S>` 或 `PIPE_ALL` 确保读写同步），不新增任何 LocalTensor、不改 UB 分配与 DataCopyPad 逻辑。",
+  "file": "op_kernel/linalg_eigh.cpp（或包含 PostMGSAndNormalizeCols / Steqr 尾处理的 kernel 实现头文件/源文件）",
+  "target_tc": "n=15 的两条 testcase（pr=0.9336 -> 1.0, pr=0.9453 -> 1.0）以及 n=64（pr=0.98+ -> 1.0）",
+  "expected": "通过无条件二遍 Kahan-MGS 彻底消除 n≤128 下 dsteqr 的正交性退化，并通过全列带容差 maxabs 符号锁定消除整列反号，使 n=15 两条用例及 n=64 的 pr 提升至 1.0，n=16/n=50 保持 1.0，完全不触碰 n>128 逻辑。",
+  "acceptance": "本地执行：`bash build.sh && python3 test_linalg_eigh.py --shapes 15,16,50,64`（若使用 check_sim.py 则运行 `python3 check_sim.py --n 15 16 50 64 --raw_compare`）；注意：本地测试脚本必须**关闭**测试端自带的符号对齐（直接用算子输出的 V 与 `torch.linalg.eigh` / `scipy.linalg.eigh` 的原生输出做 `np.isclose(V_out, V_golden, rtol=1e-3, atol=1e-3)` 逐元素比对），且额外校验正交残差 `np.max(np.abs(V_out.T @ V_out - np.eye(n))) < 1e-5` 及重构残差 `np.max(np.abs(A - V_out @ np.diag(W_out) @ V_out.T)) < 1e-4`。判据：n=15（含簇状/重根/随机对称测试集）、n=16、n=50 的原生 element-wise precision_ratio == 1.0，n=64 precision_ratio >= 0.99。",
+  "risk": "1) 毕昇编译器默认开启类似 fast-math 的浮点重排，若 Kahan 求和变量未加 `volatile` 修饰，补偿逻辑会被完全优化为空操作；2) 若对 `0.0f` 直接取负产生 `-0.0f`，在极端二进制比对下可能异常，需对零值做保护；3) 若平台 golden 的符号约定并非 LAPACK 标准（首最大绝对值元素为正），则全列符号规范化可能引起已通过的 n=16/50 反号，需通过单变量提交验证，一旦 n=16/50 的 pr 从 1.0 跌落，立即仅回滚符号翻转段、保留无条件二遍 Kahan-MGS。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "在 PostMGSAndNormalizeCols 末尾增加列符号规范化：对每列 j 扫描绝对值最大元素，若为负则整列取反，强制最大绝对值元素为正。仅对已正交归一的列执行，避免影响干净列。本改动纯标量原位操作 Qout，不新增 Tensor/UB/GM，workspace 容量公式不变，host tiling 无需同步修改。",
+  "_ms": 126587,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- 方向与事实冲突：已破解“平台失配非本地算法缺陷，本地全绿但平台 tc4 1.99%”，方案却只做本地核函数调参并用本地逐元素验收，无法证明能修平台失配。\n- 未覆盖主要丢分：tc2/8、tc5/11 因 n>128 被 return 全 0，方案明确不碰守卫，整体收益有限。\n- 重根/簇状下符号锁定不足：特征向量子空间可任意旋转，按 maxabs 只翻 ±1 不能匹配 golden 逐元素；关闭符号对齐后 n=15 pr=1.0 很可能不可达。\n- 实现细节有雷：max_abs 初始化/容差、零范数列未处理；volatile Kahan 可能严重抑制向量化；全列翻号可能打挂 n=16/50，方案自认需回滚。\n- 验收自相矛盾：target 称 n64 到 1.0，acceptance 只要求 >=0.99。\n\n不建议执行。应先复现平台失配或改用子空间/重构残差验收，并处理 n>128 全 0 用例。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "",
+   "verdict": "UNKNOWN",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "",
+   "verdict": "UNKNOWN",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- **符号约定无保证**：最大绝对值元素为正并非 PyTorch/SciPy 的稳定约定；原生逐元素比较仍可能失配，且可能破坏 n=16/50 已通过结果。\n- **无条件 MGS 有风险**：投影会改变不同特征值对应的特征向量，可能增加重构误差；不能据此保证 precision_ratio 提升。\n- `volatile` 不保证阻止 fast-math 重排，Kahan 补偿仍可能失效。\n\n不值得按方案整体执行；应先做隔离验证，不能承诺目标分数。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 0,
+  "nreject": 2,
+  "votes": [
+   "REJECT",
+   "UNKNOWN",
+   "UNKNOWN",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "禁止在未分离簇状特征子空间的情况下对全体特征向量做无条件MGS正交投影（这会强制混合不同特征值对应的特征向量，破坏 $AV=V\\Lambda$ 重构精度）;禁止引入全局硬编码的最大绝对值符号翻转逻辑（LAPACK/PyTorch Eigh并无此契约，必定破坏已全绿的 n=16/50 用例）;必须先排查 n>128 时 UB 守护直接 `return` 导致的全0输出，以及平台与本地测试集（如重根子空间旋转）的真实差异。",
+  "reason": "gemini REJECT: 方案对全体特征向量无条件执行MGS会跨不同特征值投影从而严重破坏特征方程 $AV=V\\Lambda$，且臆造的“最大绝对值元素为正”符号约定与PyTorch/LAPACK底层实现不符，执行后会导致已通过的用例精度崩盘。"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-15-pre",
+ "exec": {
+  "sid": "session-67ff0623-029f-483c-995e-fce12f7e1275",
+  "settled": true,
+  "waited_s": 122,
+  "report": "①**改动**：未修改文件。已读 `submit/code/op_kernel/linalg_eigh.cpp` 与 `submit/code/op_host/linalg_eigh.cpp`；当前分段为 `n≤25` dsteqr、`25<n≤50` UB dstedc、`50<n≤128` GM dstedc，较大形状会在 kernel 的 UB 容量守卫处提前返回（kernel 第 2586–2587 行）。任务书提出的无条件全列 MGS 和统一符号翻转，与其中标为必须遵守的审核约束直接冲突；审核约束明确禁止这两项，因此没有实施。\n\n②**本地验收**：`bash /home/wzh/go/cannjudge/eigh/submit/check_build.sh` 退出码 0，kernel 与 host 语法编译通过（有依赖头文件的格式警告）；`/home/wzh/go/cannjudge/pyvenv/bin/python /home/wzh/go/cannjudge/eigh/work/nightly/verify.py gate` 全绿，n=15、16、50 的 pr 均为 1.0；另运行 `verify.py sim 64 1 0 101`，pr 为 1.0。以上是**未改代码时的基线结果**，不能作为修改效果的验证。\n\n③**是否成功**：未完成本轮代码修复目标；仅确认当前基线通过上述本地验收。\n\n④**原因**：任务书要求执行的具体改法违反同一任务书的强制审核红线。按“审核约束必须遵守”，选择不应用有风险且被明确禁止的修改。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

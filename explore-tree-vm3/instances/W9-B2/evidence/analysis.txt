@@ -1,0 +1,41 @@
+W9-B2 审查与运行事实（2026-10-18）
+
+1) 差异范围（判据1）
+   kernel: 6 hunks，全部属于本 VP 的 "sol 先写 workspace 分段 -> 单核汇总 -> 从 offset 0 一次写出"
+     - Init: mSolSeg/mOffSol 追加 workspace 段
+     - Process: tOut(4096 floats) 汇总缓冲；blk<mUsed 单核 guard；逐 batch 从 workspace 回读并
+       SetValue 汇总到 ubOut，DataCopyPad 一次写 mSolGm[0]（长度 n*k*batch）
+     - SolveOne: 原 mSolGm[solBase] 改为 mWs[mOffSol + b*mSolSeg]；solBase 变为 (void) 占位
+     - 成员声明: mOffSol/mSolSeg
+   host: 1 hunk
+     - usedCores 强制 1（SetBlockDim(1)）
+     - workspace 尺寸追加 solSeg*batch（solSeg=align8(n*k)）
+   无其它文件差异被引入（仅这两个同名文件被 diff 审查）。
+
+2) 合规（判据2）
+   /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py work/W9-B2-onewrite/code
+   => rc=0；规则1/2/3 均 0 违规（见 compliance.log）。
+
+3) 编译与运行（判据3）
+   bash /tmp/vm3-lane/build_and_check.sh .../work/W9-B2-onewrite w9b2
+   => b4 rc=0：sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0；res_worst_rel=2.408e-07 bad_res=0；[summary] PASS
+   => b3 rc=0：sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0；res_worst_rel=1.718e-07 bad_res=0；[summary] PASS
+   两份日志第 3 行均为 "[3/3] 运行（cwd=...）"；grep 'error:|undefined reference' 无命中。
+
+4) PRINTF 条数（判据4）
+   grep -c 'AscendC::PRINTF' kernel = 7 (>=1)。
+
+5) 必须记录的坑（不影响判据，但影响结论解释）
+   a. build_and_check.sh 只把变体 kernel 复制进 tree，op_host/linalg_lstsq.cpp 不参与 CPU sim 编译；
+      sim 的 tiling 由 local/cpu_sim/cpu_sim_main.cpp:204 生成：
+        td.usedCores = min(--batch, --cores)
+      因此 w9b2 运行实际是 3/4 核（日志 blkNum=3/4），**本构建没有覆盖"单核"路径**。
+      实际行为是：每个核处理自己的 batch 后都执行一次无条件汇总写出，末核汇总到全部 batch
+      （block 串行执行时最后一个核能看到前面核写入的 workspace 段），结果正确属"末核赢"而非单核设计。
+   b. CPU sim 的 wsBytes 仍按原布局分配（cpu_sim_main.cpp:238-240，仅 +1024 对齐垫），
+      未随变体 host 的 solSeg 增加。实测两尺寸恰好仍在垫内（无越界），但余量很小：
+        b3: sim=16384B, variant need=16128B, 余量 256B
+        b4: sim=7168B,  variant need=6656B,  余量 512B
+      若 batch 或 n*k 增大，sim 会越界；真机由变体 host 提供 workspace 尺寸，理论自洽。
+   c. solTotal > 4096 时汇总写出被静默跳过（kernel 中 `solTotal <= 4096u` 守卫），
+      大尺寸下该变体会静默不写结果；本 VP 两尺寸 512/1536 均在范围内。

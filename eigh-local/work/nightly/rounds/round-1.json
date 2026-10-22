@@ -1,0 +1,49 @@
+{
+ "round": 1,
+ "ts": "2026-10-14T23:16:46",
+ "dry": true,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "在 kernel 侧 linalg_eigh.cpp 的 KernelLinalgEigh<DT_A>::Process 顶部 m1Floats/UB 守护段，把 `if ((2*n*n*4 + n*4 + m1Floats*4) > EIGH_UB_USABLE) return;` 改为仅当 `n <= 50` 时执行该 UB 检查；`n > 50` 时不再因 2n² UB 需求提前 return，直接落到已有的 GM workspace 分支。",
+  "file": "linalg_eigh.cpp（KernelLinalgEigh<DT_A>::Process 顶部 m1Floats/UB 守护段）",
+  "target_tc": "tc2/tc8（n=256,batch4,return）与 tc5/tc11（n=200,batch2,return）",
+  "expected": "消除这 4 个当前 pr=0 的 testcase 被跳过的原因；若现有 n>50 GM 数值路径可用，则 tc2/tc5/tc8/tc11 可由 0 升到 pr=1.0，至少不再全 0。",
+  "acceptance": "本地构建后按平台配置运行 n=200,batch=2 和 n=256,batch=4：日志中 EIGHPROBE 后不再触发该 return；对每个 batch 与 torch.linalg.eigh/平台参考比对，复刻 precision_ratio 得到 1.0；同时 max||Q^TQ-I||<1e-4、max||A-Q diag(w)Q^T||<1e-4、无 NaN/Inf。12-case 本地脚本中 tc2/5/8/11 的 pr 从 0 变为 1.0。",
+  "risk": "n>50 GM 路径若 workspace 切片、同步或大 n 索引未充分验证，解除守护后可能暴露本地 n=128 已见的末列损坏，导致越界、崩溃或数值错误；改动必须保持 n<=50 原分支逐位不变，并确认 workspace 按 blkNum*wsSlots 足够覆盖 n=256。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash",
+  "_ms": 81948
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "1. 核心矛盾：目标 tc2/5/8/11 是 n=200/256，但约束明确 GM workspace 当前仅 50<n≤128 申请；只放宽 UB return 不会创建 n>128 workspace，落入 GM 分支会越界或拿到无效切片。\n2. 已知 n=128 GM 路径有末列损坏，却让 n=200/256 继续走同一路径；验收要求 pr=1.0 缺乏依据。\n3. 未同步修改 workspace 申请、切片、同步和大 n 索引，也未设 n 上限/OOM 防护；n=256 batch4 可能崩溃或 OOM。\n4. 改动不完整，高风险且可能浪费提交次数。应先补全 n>128 workspace 与 GM 数值修复。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷**\n\n1. **没有解除真正的阻塞点。** 已破解事实写明 tc2/5/8/11 被 **n>128 保护 return** 跳过，而方案只改了 `n>50` 的 UB 守护。n=200/256 仍会命中 n>128 的守护，所以 4 个 testcase 不会因此改变。\n2. **workspace 申请未覆盖。** 当前 GM workspace 只在 50<n≤128 申请。方案只要求“确认 workspace 足够”，却没有修改 host 侧分配逻辑。n=256 时实际不会有对应 workspace。\n3. **无界放开，引入 OOM 风险。** 条件改为 `n>50` 即放行，所有大 n（含 n=512）都会进入 GM 分支。按 48×12.6MB 估算会申请约 606MB，可能直接 OOM，而方案没有任何上限保护。\n4. **前提未验证。** 本地 n=128 已出现末列损坏，说明 GM 路径在大 n 下并不可靠。方案把“pr 升到 1.0”当作预期，却没有先证明 GM 路径数值正确。\n5. **破坏 50<n≤128 的既有路由。** 这一段 UB 检查被改动，但“n≤50 逐位不变”的约束并不覆盖它，可能改变当前已有结果的分支。\n6. **提交预算不匹配。** 日配额仅 50 次，方案直接改动并期望平台验证通过，缺少本地先行的分阶段验收（先 n=200，再 n=256）。\n\n**是否值得执行：** 不值得，按现方案执行大概率无效，还可能引入 OOM 与数值回归。应先补齐 n>128 守护与 host 侧 workspace 申请，限定 n≤256 的放行范围，并在本地用 n=200/256 验证 GM 路径的正确性后再提交。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷（按严重度）**\n- **边界改错，而非只是提前 return 问题**：GM workspace 分支仅在 50<n≤128 申请与验证过。对 n>50 全部免检后，n>128 的数据流进该分支却拿不到 workspace，或落入按“矩阵驻留 UB”假设的 else 路径——轻则脏数据，重则越界。且这是对任意大 n 开闸：n=512 依约束会 OOM。正确改法是把 return 阈值抬到已验证上限 128，而不是整体取消检查。\n- **expected 与自身 risk 矛盾**：n=128“末列损坏”是 GM 路径现存未修的数值 bug。解除跳过后，tc2/5/8/11 大概率先复现同类或更重的错误，直接承诺 pr 0→1.0 不成立，至多是“进入可调试状态”。\n- **前置条件空转**：方案自己写明“必须确认 workspace 按 blkNum\\*wsSlots 覆盖 n=256”，却没有给出任何验证步骤或判定标准，等于把阻塞项留在原地。\n\n**判断**：解除误跳过是这 4 例得分的必要入口，方向对；但正确顺序应为 ①修 n=128 损坏并实测 workspace 覆盖，②守卫改为阈值 128 而非免检，③再谈 pr。按当前形态一次落地是“解锁即踩坑”，占用提交预算且很可能引入崩溃类回归，不值得照此执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": false,
+  "npass": 0,
+  "nreject": 3,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "REJECT"
+  ],
+  "reason": "critics 0PASS/3REJECT"
+ },
+ "verdict": "rejected"
+}

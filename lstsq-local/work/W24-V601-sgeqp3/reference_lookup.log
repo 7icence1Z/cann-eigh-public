@@ -1,0 +1,21 @@
+# VP-601 sgeqp3 参考实现查找（禁止外部域名，仅本地）
+## date: 2026-10-20T15:08:49+08:00
+
+$ find /usr /opt /home/wzh/go/ascend /home/wzh/go/cannjudge -maxdepth 8 \( -name "sgeqp3*" -o -name "slarfg*" -o -name "sgeqrf*" -o -name "*lapack*.f" \) 2>/dev/null | grep -v W24-V601
+(空 ⇒ 本地无 LAPACK 源码)
+
+$ ls /usr/lib/x86_64-linux-gnu/ | grep -iE "lapack|blas"
+(空 ⇒ 无 LAPACK 二进制)
+
+$ python3 -c "import numpy"
+ModuleNotFoundError: No module named 'numpy'
+
+## 结论：本地无 sgeqp3 源码/库、无 numpy ⇒ J1『源码级对照』降级为『按 LAPACK 3.x 公开标准算法手写复刻』
+##   （注：find 的唯一命中 /home/wzh/go/cannjudge/lstsq/work/W24-V601-sgeqp3/sgeqp3_sim.cpp 是本实例自己的产物，非第三方参考）
+## 复刻例程与算法要点：
+##   SGEQP3 : 列主元选择（vn1 最大） + 交换列 + 逆 perm
+##   SGEQRF : vn1/vn2 Businger-Golub 增量列范数（temp2==1 时重算分支）
+##   SLARFG : BETA=-SIGN(MAG,ALPHA), TAU=(BETA-ALPHA)/BETA, V=x/(ALPHA-BETA)
+##   SLARF  : w = v^T x; w *= tau; x -= v w
+##   SORMQR : Q=H(1)...H(k), Q^T 按 j 递增应用（与 kernel 同步更新 B 的顺序一致）
+##   STRSM  : Left/Upper/NoTrans 单列 gaxpy 回代；随后 x_orig[perm[j]] = x_piv[j]

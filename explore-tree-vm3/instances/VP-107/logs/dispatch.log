@@ -1,0 +1,27 @@
+===== 2026-10-18T21:58:58+08:00 dispatch VP-107 =====
+## 结论：PASS（J1-J5 全部满足）
+
+**VP-107 复核对象**：`work/W13-V176-nosol`（故意不写 solution 的隔离实验变体，即 solution 不被写出）。核心实测结果是：**solution 未写出的元素数与 `bad_sol` 精确相等，residuals 侧数值与基线逐位一致**。
+
+### 逐条判据
+
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| J1 单变量 diff | ✅ | `diff -ru` 只有 1 个 hunk，且只涉及 `op_kernel/linalg_lstsq.cpp`：删除 solution 的 `SetFlag/DataCopyPad(mSolGm[solBase])` 7 行，另加 1 行注释；`diff -rq` 只显示这 1 个文件有差异 |
+| J2 编译门禁 | ✅ | 用变体 `KERNEL_SRC` 的脚本执行 `--build-only` 得到 `BUILD_RC=0`；该脚本与基线脚本相比，只有 `KERNEL_SRC/KERNEL_DIR` 两行不同 |
+| J3 行为自检 | ✅ | 变体：`bad_sol=256`（=4×16×4，全部未写元素）、`bad_res=0`、`res_worst_rel=2.325e-07`；基线全写：`bad_sol=0/bad_res=0 => PASS`；部分写对照：`bad_sol=128`（=2×16×4） |
+| J4 无新增越界 | ✅ | 对 4 组形状逐站点核算上界（`ubSol 63f≤72f`、`mResGm 15f≤15f`、`ws 5120f≤5120f`、列 DMA 128B≤160B 等）全部 PASS；被删的 solution 写自身也在界内（256≤256），删后无任何 `mSolGm` 访问 |
+| J5 判读明确 | ✅ | 已写入 `evidence/J5_interpretation.md` 与 `result.json` |
+
+### 隔离性结论
+三组运行的 `res_worst_rel` 完全相同（`2.325e-07`、margin `0.002`），说明写或不写 solution 对 residuals 没有影响。变体和部分写对照的 `RUN_RC=1` 是运行框架对 solution 缺失的预期判负，不是崩溃：每次 attempt 都输出了 P0…P9（变体 16 个 P0、16 个 P9），没有出现 `507035` 或 Segmentation。
+
+**真机 pr 判读**：平台 `pr` 是逐 case 元素通过率。若真机 pr≈`(m−n)/m`（本例 0.5）→ solution 的 `n*k` 个元素全错、residuals 的 `(m−n)*k` 个元素全对，隔离成立；若 pr≈1 与基线持平 → 平台未校验 solution，隔离假设被推翻；若低于 0.5 或 residuals 项下降 → 真机存在两路耦合/UB（删块同时删掉了 `evW/evD` 的 Set/Wait 对，本地仿真不复现竞态）。
+
+### 产物
+- `instances/VP-107/result.json`（合法 JSON，已 `json.tool` 校验）
+- `instances/VP-107/evidence/`：J0 只读核查、J1 diff、J2 build log、J3 三组 run log、J4 上界核算、J5 判读
+- `instances/VP-107/notes.md`
+
+只读纪律：`find submit work/W13-V176-nosol -newermt '2026-10-18 21:58:30' -type f` 为空；未调用任何平台提交接口；所有复现脚本在 `/tmp/vm3-VP-107-*`。
+===== 2026-10-18T22:01:48+08:00 exit rc=0 =====

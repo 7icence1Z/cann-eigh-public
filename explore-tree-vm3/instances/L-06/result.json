@@ -1,0 +1,24 @@
+{
+  "vp": "L-06",
+  "verdict": "PASS",
+  "evidence": [
+    "假设否证（核心结论）：写索引 b*k+c 的最大值=(batch-1)*k+(k-1)=k*batch-1，恰为 SetGlobalBuffer 长度 k*batch 的最后一个合法元素，batch>1 时不越界；该假设不是 507035 根因",
+    "判据1 静态：linalg_lstsq.cpp:41 mResGm.SetGlobalBuffer(residuals, k*batch)；:78 b∈[0,batch-1]（b=GetBlockIdx(); b<mBatch; b+=step）；:321 索引=b*mK+c，c∈[0,k-1]",
+    "判据1 算术（batch=3,k=4）：idx_max=(3-1)*4+(4-1)=11，len_all=k*batch=12，11<12 → 不越界；末字节偏移=44 < alloc_bytes=48（[L-06 bound] 实测输出）",
+    "判据2 复现命令：cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} /tmp/vm3-L-06-clean/lstsq/ && LSTSQ_CPU_SIM_OUT=/tmp/vm3-L-06-clean/build bash /tmp/vm3-L-06-clean/lstsq/local/cpu_sim/build_and_run_lstsq.sh --m=64 --n=32 --k=4 --batch=3；被测 kernel sha256=9670b2b848c59db59031eae563c9531827d3c50fa1f11c7dc0bcbf5ef5029214（与原仓一致）",
+    "判据2 结果：12/12 项 residuals ok=1（b=0,1,2 三组 × c=0..3），worst abs_err=6.753e-07，res_worst_rel=1.564e-07，[summary] PASS，EXIT=0",
+    "判据2 越界哨兵：residuals 尾部 64 float 哨兵全未被改写 → [L-06 guard] overwritten=0 first_overwritten_index=-1（index>=batch*k=12 即越界）",
+    "判据2 多核复核（--cores=3, batch=3）：b 跨核分配下仍 12/12 ok=1、overwritten=0、[summary] PASS",
+    "判据3 正对照（检测灵敏度）：把 :321 临时改为 b*k+c+k 后 [L-06 guard] overwritten=4 first_overwritten_index=12、bad_res=12、summary FAIL → harness 能捕获该类越界写，因此上面的 overwritten=0 是有效否证而非检测失效",
+    "判据3 修法：无需修法（现有 k*batch 长度与 b*k+c 索引自洽）；若未来要防御多写/错位，可在 host 分配时保留 >=64 float 尾部冗余或加断言 idx<k*batch"
+  ],
+  "artifacts": [
+    "instances/L-06/evidence/sim-clean-m64-n32-k4-b3.log",
+    "instances/L-06/evidence/sim-clean-m64-n32-k4-b3-cores3.log",
+    "instances/L-06/evidence/sim-clean-POSCTRL-oob-offset.log",
+    "instances/L-06/evidence/source-snippet.txt",
+    "instances/L-06/evidence/kernel-sha256.txt"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "verdict=PASS 表示三条判据全部满足；假设本身是否证的：batch>1 时 b*k+c 不越界（最大索引=len-1），residuals 三组数值全对。证据用原仓 kernel 的干净副本（/tmp/vm3-L-06-clean）产生，harness 仅加了不改语义的观测补丁（bound 打印/per-batch 打印/尾部哨兵）。旧日志 sim-SENSITIVITY-oob-offset.log 为同一结论的第二来源。"
+}

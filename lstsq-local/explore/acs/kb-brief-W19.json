@@ -1,0 +1,152 @@
+{
+ "query": "波次 W19 W19 lstsq W19 探索树驱动（K3=C[n-1][k-1] 子女节点 10 路并行；每节点产出探索卡；≤3 发真机试错） VP-301 n01-c-bits · C 最后一列分量位模式探针（真机 1 发） b3 的毒值就是 QR 后 C 的最后一个分量 C[n-1][k-1]；读出它的位模式即可直接验证 K3，且打印本身不改变数值。 VP-302 n02-c-zero-predict · C 置 0 的离线分支预测（零额度） 若把 C[n-1][k-1] 置 0，12 个 case 的 pr 会按「匹配元素数/总数」精确变化；离线可算出预测表，用于判定 VP-301/303 的真机结果。 VP-303 n03-c-compensate · C 的投影累加 two-float 补偿（真机候选） C 的误差来自 Householder 对 RHS 的投影累加；把 3a/3b 的 w 计算与列更新改成 two-float 补偿，可在 f32 内降低 C 的误差并改善 c11。 VP-304 n04-mgs2 · MGS2 两遍修正 Gram-Schmidt 替换 Householder（真机候选） Householder 的 RHS 投影在 f32 下损失精度；改用 MGS2（两遍修正 Gram-Schmidt）重建 Q/R 与 C，可把 C 的误差降一个量级（V78 的 H²=I 失败不适用于 MGS2）。 VP-305 n05-pivot-static · 列主元对 C 最后一列的影响（合成病态数据，零额度） W17 的 pivoting 在 harness 上退化为恒等（nswap=0）是因为 MakeMatrix 列范数单调；在列范数非单调的病态矩阵上，pivoting 会改变 C 的最后一列并降低其误差。 VP-306 n06-colscale-probe · 列均衡 + C 探针组合（真机候选） V76 列均衡（本地 n64 改善 3.12x）与 K3 探针可组合：列均衡降低 C 的误差，同时探针读出 C 的量级，一发同时回答「列均衡是否有效」与「毒值是否随之变化」。 VP-307 n07-c-pollution · C 最后一列的误差注入步定位（零额度） C[n-1][k-1] 的误差不是均匀累积，而是在某个 j（某个 Householder 步）被一次放大；定位该步可把修复从「全局补偿」缩小到「单步保护」。 VP-308 n08-tolerance · 平台容差模型反推（零额度） 平台 pr 是「匹配元素数/总数」，容差为 1e-4+1e-4*|x|；用 12 case 的 pr 历史值可反推每个 case 的形状与容差边界，从而判断 K3 是否会必然判 0。 VP-309 n09-cross-case · 毒值量级与 pr 的跨 case 交叉验证（零额度） 若毒值 = C[n-1][k-1]，则不同 case 的 C 量级应与其 pr 失配程度单调相关；4 个 batch=4 case（c0/c1/c6/c8）的 C 值可以验证这一预测。 VP-310 n10-budget · ≤3 发试错序列与树裁剪（元任务，零额度） 在共享账号额度（约 47 发，题目配额 50/日）下，只需 3 发即可判定 K3 并决定后续路线；应把预算集中在「能一次区分多个假设」的实验上。",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W19:VP-306",
+   "claim": "列均衡+C 探针可组合且数值等价；C 仅变 2~16 ulp、C 端误差改善 ~1.44x，列均衡有效但收益在解端，毒值与列尺度弱相关。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 18
+    }
+   ],
+   "score": 0.1774,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W19:n06-colscale-probe",
+   "claim": "裁决=采信（info_gain=mid）：列均衡后 C 仅 ±2~16 ulp、C 端 ~1.44x 改善；毒值与列尺度弱相关。；下一步：并入列均衡主线，c11 真机 1 发待判。",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W19.json",
+     "line": null
+    }
+   ],
+   "score": 0.1261,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W19:VP-302",
+   "claim": "纯 C[n-1][k-1] 置 0 在元素口径下每个 case 只减 4 个匹配（c0 1.0->0.984375），对 pr=0 的 c6/c8 预测仍为 0；V61 的 0->0.98 跃升来自 ubSol scalar touch/写回修复，K3 需加只-touch 对照才能确认。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 15
+    }
+   ],
+   "score": 0.1232,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W19:VP-307",
+   "claim": "C[n-1][k-1] 误差非单步放大而是每步 RHS 更新舍入的均匀累积（线性 R2=0.96，单步注入最大仅占 2.5-6.7%），j* 不可识别，单步保护不可行，应改全程 two-float C 更新。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 19
+    }
+   ],
+   "score": 0.1408,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:lastslot-nan-and-div-rounding-refuted",
+   "claim": "已排除：lstsq末槽NaN/Inf/denormal/超大值及除法舍入原因；V215将solution末行置0使8个pr=0的case跃升至0.977–0.999。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/CHANGELOG.md",
+     "line": 562
+    }
+   ],
+   "score": 0.0959,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W19:n03-c-compensate",
+   "claim": "裁决=驳回（info_gain=high）：n64 1.005x、n128 1.277x 双档变差，C 端仅 ±10% 涨落；投影累加补偿被否证。；下一步：停止此分支。",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W19.json",
+     "line": null
+    }
+   ],
+   "score": 0.085,
+   "transfer": null
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W19:n01-c-bits",
+   "claim": "裁决=存疑（info_gain=mid）：位模式正常且打印零副作用；但 J5「K3 确认」在 H2/H3/H4 下同样成立，不可判定。；下一步：只复用探针，弃用该 K3 判据。",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W19.json",
+     "line": null
+    }
+   ],
+   "score": 0.0941,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W19:n-lastslot-c-error",
+   "claim": "裁决=存疑（info_gain=none）：NO_RESULT：仅本地元素级定位计划；五条数值路径已由 n03/n04/n05/V216 排除。；下一步：先跑零额度 c1(192x96x4 b4) 超容差元素下标定位。",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W19.json",
+     "line": null
+    }
+   ],
+   "score": 0.0867,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [],
+ "kb": {
+  "cards": 184,
+  "edges": 92,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 7,
+  "refuted": 3,
+  "untested": 2,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

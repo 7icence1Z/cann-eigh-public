@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`wave:W29:lstsq:w29-l1-precision-reach` 裁决=采信（info_gain=high）：DF(48bit) + 位级 split 本地 rel 8.4e-8（比 f32 链好 900x），真机仍只 c0=〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W29.json〕；`lstsq:judge-criteria-and-local-qr` lstsq 要求 12 个 testcase 的 solution 与 residuals 均满足 atol≤1e-4 且 rtol≤1e-4 全 Pass 才〔Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/goal-card.md〕；`wave:W19:VP-303` QR 投影累加的两浮点补偿既不降 C=QᵀB 的误差（±10% 随机涨落）也不降解误差（n64 1.005x / n128 1.277x 变差），C 端不是累加〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **已排除（24h 内不要再试）**：`eigh:scalar-getvalue-setvalue-hotloop` 已排除：在热循环中继续使用标量GetValue/SetValue处理O(sweeps·n³)行/列更新而不向量化的方案。〔Desktop/CANNJudge-总库/03-性能设计/性能设计方法集.md〕；`wave:W23:VP-510` golden==LAPACK sgels 假设否证：cond=1e2 失配 K0 143 < K2 305 < K1c 465 < K1 493 < K1b 5〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`lstsq:refuted-micro-variants` 已排除：W17-V77-backsub、V216-lastslot-div（two-float 除法舍入）及 W15-V48-split（4 KB 分块）等变体〔Desktop/CANNJudge-总库/02-资料/桌面归档-20261020/交接与快照/lstsq-W17-10agent并行-准备与结果-20261019.md〕
+- **未测**：（无命中）
+- 库规模：309 卡 / 106 边

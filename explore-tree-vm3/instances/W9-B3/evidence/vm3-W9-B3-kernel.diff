@@ -1,0 +1,26 @@
+--- /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:47:09.057539512 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W9-B3-addr-echo/code/op_kernel/linalg_lstsq.cpp	2026-10-18 16:23:37.833359470 +0800
+@@ -48,6 +48,7 @@
+         mOffBT0 = mOffBT + (uint64_t)k * mMp * batchU; // 原始 B 的列主序副本（残差用）
+         mOffEnd = mOffBT0 + (uint64_t)k * mMp * batchU;
+         mWs.SetGlobalBuffer((__gm__ float *)workspace, mOffEnd);
++        mSolAddr = (uint64_t)solution;
+     }
+ 
+     __aicore__ inline void Process() {
+@@ -288,6 +289,7 @@
+         }
+ 
+         AscendC::PRINTF("P5 sol ok b=%d\n", (int32_t)b);
++        AscendC::PRINTF("P5a b=%d solBase=%d addr=%d nk=%d\n", (int32_t)b, (int32_t)(solBase & 0x7fffffff), (int32_t)(mSolAddr & 0x7fffffff), (int32_t)(mN * mK));
+         // ---------- 5) residuals（仅 m>n）：Σ_{i=n}^{m-1} (B_i - A_i·X)² ----------
+         //   用 AT0/BT0（原始矩阵的列主序副本）逐列累加，不走 QᵀB 尾部公式
+         if (mA > mN) {
+@@ -331,6 +333,7 @@
+ 
+     uint32_t mA = 0, mN = 0, mK = 0, mBatch = 1, mMp = 0, mUsed = 1;
+     uint64_t mOffAT = 0, mOffAT0 = 0, mOffBT = 0, mOffBT0 = 0, mOffEnd = 0;
++    uint64_t mSolAddr = 0;
+     AscendC::GlobalTensor<DT_A> mAinGm;
+     AscendC::GlobalTensor<DT_A> mBinGm;
+     AscendC::GlobalTensor<float> mSolGm;

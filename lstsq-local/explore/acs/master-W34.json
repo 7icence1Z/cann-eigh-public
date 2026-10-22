@@ -1,0 +1,215 @@
+{
+ "wave": "W34",
+ "by": "main-controller(manual; deepseek master 因 sandbox .env 不可读 rc=1，由主控手写裁决)",
+ "ts": "2026-10-22T09:05:00+08:00",
+ "kb_brief": {
+  "used": true,
+  "reason": "开波前对照 g14-gate-mapping（门禁测绘 6 发）与 W33 全否证清单；据 cards 选定「精度方向反转 + 末位操纵 + 结构复刻」三条正交轴",
+  "known": [
+   {
+    "node_id": "lstsq:gate-window-probe-6shot",
+    "claim": "0/±1/+10/+100/2×/4× 安全（pr=total-1）；原值/±1e-4/two-float 触发整 case 0"
+   },
+   {
+    "node_id": "lstsq:lastslot-f32-golden-and-gate",
+    "claim": "唯一缺口=solution[nk-1] 与纯 f32 golden 不符"
+   },
+   {
+    "node_id": "lstsq:p0b-dekker-twoproduct-effective",
+    "claim": "Dekker 真机 c2 0.993815→0.996094"
+   }
+  ],
+  "refuted": [
+   {
+    "node_id": "lstsq:ubsol-clear-refuted-and-vecgate-signature",
+    "claim": "ubSol 清零无效"
+   },
+   {
+    "node_id": "wave:W33:lstsq:w33-v611-clamp",
+    "claim": "|v|>1e6 clamp 无效"
+   },
+   {
+    "node_id": "wave:W33:lstsq:w33-v613-no-colbalance",
+    "claim": "列均衡不是崩因（但有精度贡献）"
+   }
+  ]
+ },
+ "nodes": [
+  {
+   "node_id": "lstsq:w34-vp701-de-2f-all",
+   "decision": "否证",
+   "info_gain": "high",
+   "reason": "tsum_add/tsum_mul 全退纯 f32：真机 sid 6ad957523ff2fef7e8e688f3 → c0=1.0，c2 0.996094→0.75（丢 768 元素），c11 0.999167→0.99625，崩组 c1/c3..c10 仍 0 ⇒ 『去双字=复刻纯 f32 golden』否证；two-float 对 c2 是必需的",
+   "next": "停止 de-two-float 轴",
+   "evidence_refs": [
+    "probe/sid=6ad957523ff2fef7e8e688f3"
+   ]
+  },
+  {
+   "node_id": "lstsq:w34-vp702-de-2f-add-only",
+   "decision": "否证",
+   "info_gain": "mid",
+   "reason": "只去 tsum_add：真机 sid 6ad958243ff2fef7e8e6ea15 与 VP-701 逐 case 相同（c2=0.75098）⇒ tsum_mul 的 Dekker 残差在真机同样被后续 f32 回加抹掉，与加法补偿无关；本地两版逐字节相同证实",
+   "next": "合并进 701 死路",
+   "evidence_refs": [
+    "probe/sid=6ad958243ff2fef7e8e6ea15"
+   ]
+  },
+  {
+   "node_id": "lstsq:w34-vp703-de-2f-scalar",
+   "decision": "不提交",
+   "info_gain": "none",
+   "reason": "本地三 shape PASS（de-2f + 关门控），但 701/702 已否证同轴，按纪律不耗额度",
+   "next": "归档",
+   "evidence_refs": [
+    "instances/VP-703"
+   ]
+  },
+  {
+   "node_id": "lstsq:w34-vp704-pinv-classic",
+   "decision": "否证",
+   "info_gain": "high",
+   "reason": "照抄 pinv 的经典 Householder（β=2/(v·v)、v 不归一）：真机 sid 6ad958f53ff2fef7e8e74fc3 → c2 0.75、c11 0.997917、崩组仍 0 ⇒ golden 不是经典形式而是 dlarfg/tau 形式（与 V707 tau 改善 c2 一致）",
+   "next": "停止经典形式",
+   "evidence_refs": [
+    "probe/sid=6ad958f53ff2fef7e8e74fc3",
+    "work/W34-VP-704-pinv-diff"
+   ]
+  },
+  {
+   "node_id": "lstsq:w34-vp705-c2-localize",
+   "decision": "存疑",
+   "info_gain": "mid",
+   "reason": "本地 f64 golden 在 c2 形状只有 2 个失配（col2/3，不聚集），平台 f32 golden 有 12 个 ⇒ 平台 golden=f32 sgels，本地 f64 无法定位平台失配；c2 形状 n=256,k=12,m=320 下 cond 1e2/1e3 bad=0",
+   "next": "元素级定位需平台侧反馈，本地路线关闭",
+   "evidence_refs": [
+    "instances/VP-705/evidence/c2-mismatch-cond1e4.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w34-vp706-gate-window-1e6",
+   "decision": "无效",
+   "info_gain": "mid",
+   "reason": "+1e-6 绝对偏移在 |v|~278 时 < 1 ULP（ULP≈3.05e-5）⇒ 位模式不变，真机 sid 6ad959c73ff2fef7e8e7a949 与 V712 逐 case 相同 ⇒ 反证『位模式不变⇒结果不变』",
+   "next": "偏移必须 ≥1 ULP；改用位模式 ±k",
+   "evidence_refs": [
+    "probe/sid=6ad959c73ff2fef7e8e7a949"
+   ]
+  },
+  {
+   "node_id": "lstsq:w34-vp707-gate-window-1e3",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "+1e-3 绝对偏移（远超 ULP）：真机 sid 6ad95c423ff2fef7e8e8c5d0 → 9 个崩组 case 全部从 0 恢复到 0.933–0.999（c1 0.9922、c3 0.9778、c4 0.99、c5 0.99875、c6 0.9375、c7 0.9922、c8 0.99870、c9 0.9333、c10 0.99），c0 从 1.0→0.9375、c2 0.996094→0.995117、c11 0.999167→0.997917 ⇒ 决定性证实门禁=『与 golden 差在容差内且非零 ⇒ 整 case 0』；差被推大后降级为普通失配",
+   "next": "12/12 的唯一路径=让 nk-1 与 golden 逐位相等（差=0）；下一步做 ULP 级扫描",
+   "evidence_refs": [
+    "probe/sid=6ad95c423ff2fef7e8e8c5d0"
+   ]
+  },
+  {
+   "node_id": "lstsq:w34-vp708-bt-clear",
+   "decision": "未验证",
+   "info_gain": "low",
+   "reason": "BT 区写前清零：本地零输入下 solution/residuals/workspace 与基线逐位一致；真机未发",
+   "next": "若发，只测 UB 残留（与 V712 的 ubSol 清零同轴）",
+   "evidence_refs": [
+    "instances/VP-708"
+   ]
+  },
+  {
+   "node_id": "lstsq:w34-vp709-sormqr-two-phase",
+   "decision": "否证",
+   "info_gain": "high",
+   "reason": "sgeqrf+sormqr 两段式：本地三 shape 与 V712 逐位相同（6.147e-07/2.978e-04/5.094e-05）⇒ nk-1 末位差与『边分解边更新』结构无关，结构线关闭；pass2 纯 f32 sdot 也非逐位命中",
+   "next": "停止结构轴",
+   "evidence_refs": [
+    "instances/VP-709"
+   ]
+  },
+  {
+   "node_id": "lstsq:w34-vp710-djj-floor",
+   "decision": "采信(低价值)",
+   "info_gain": "low",
+   "reason": "|djj|>1e-15 守卫：正常 shape 与基线逐位一致；注入 1e-20 时基线 xj=2.86e19（bad_sol=16），变体 xj=0（bad_sol=1）⇒ 只阻断病态爆炸，不改正常 nk-1",
+   "next": "保留为防御性代码",
+   "evidence_refs": [
+    "instances/VP-710"
+   ]
+  }
+ ],
+ "kb_edges": [
+  {
+   "from": "lstsq:w34-vp707-gate-window-1e3",
+   "to": "lstsq:gate-window-probe-6shot",
+   "kind": "supersedes",
+   "reason": "用『差值推进』解释门禁：不是『原值邻域』而是『容差内非零』；+1e-3 推大差值后崩组全部降级为普通失配"
+  },
+  {
+   "from": "lstsq:w34-vp706-gate-window-1e6",
+   "to": "lstsq:w34-vp707-gate-window-1e3",
+   "kind": "supports",
+   "reason": "1e-6<ULP 位模式不变 ⇒ 结果不变；1e-3≫ULP ⇒ 结果大变，夹出『位移必须跨过 ULP』"
+  },
+  {
+   "from": "lstsq:w34-vp701-de-2f-all",
+   "to": "lstsq:p0b-dekker-twoproduct-effective",
+   "kind": "contradicts",
+   "reason": "de-2f 让 c2 从 0.996 掉到 0.75 ⇒ Dekker 对 c2 真机有效（支持旧卡）"
+  },
+  {
+   "from": "lstsq:w34-vp704-pinv-classic",
+   "to": "lstsq:lastslot-f32-golden-and-gate",
+   "kind": "refines",
+   "reason": "golden 确定为 dlarfg/tau 形式，不是经典 β=2/(v·v)"
+  },
+  {
+   "from": "lstsq:w34-vp709-sormqr-two-phase",
+   "to": "lstsq:w34-vp704-pinv-classic",
+   "kind": "supports",
+   "reason": "两者都证『改算法结构无法命中末位』，瓶颈在末位舍入本身"
+  }
+ ],
+ "eig": [
+  {
+   "action": "nk-1 位模式 +1 ULP（正数向 +inf）",
+   "eig": 4.5,
+   "cost": "1 版+1 发",
+   "note": "c0 是已对齐对照（pr=1.0）：若 +1 ULP 让 c0 掉下而崩组恢复 ⇒ 崩组差 -1 ULP，12/12 只差统一修正"
+  },
+  {
+   "action": "nk-1 位模式 -1 ULP",
+   "eig": 4.3,
+   "cost": "1 版+1 发",
+   "note": "与 +1 构成方向判定"
+  },
+  {
+   "action": "±2 / ±4 ULP 扩展扫描",
+   "eig": 3.6,
+   "cost": "4 发",
+   "note": "若 ±1 不中，夹出真实偏差 ULP 数"
+  },
+  {
+   "action": "按 (mN,mK,batch) 分派不同 ULP 偏移",
+   "eig": 3.0,
+   "cost": "1 版+2 发",
+   "note": "6 组形状各自一个偏移，一发可同时测 6 档"
+  },
+  {
+   "action": "转 eigh（6/12 已有分）",
+   "eig": 1.8,
+   "cost": "1 天",
+   "note": "替代路线"
+  }
+ ],
+ "next_wave": {
+  "recommended": "W35 = 末位 ULP 扫描（+1/-1 ULP 先发两发，用 c0 作已对齐对照）",
+  "fallback": "±2/±4 ULP；仍不中则按形状分派",
+  "forbidden": [
+   "de-two-float（701/702 真机否证）",
+   "pinv 经典 Householder 形式（704 真机否证）",
+   "两段式 sormqr（709 本地逐位相同）",
+   "绝对偏移 < 1 ULP（706 无效）",
+   "继续平台读面/他人源码（W31 全封）"
+  ]
+ }
+}

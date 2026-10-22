@@ -1,0 +1,32 @@
+{
+  "vp": "VP-203",
+  "verdict": "INCONCLUSIVE",
+  "evidence": [
+    "J1 PASS: diff -u W16-V70-normV/code/op_kernel/linalg_lstsq.cpp W17-V76-colscale/code/op_kernel/linalg_lstsq.cpp > instances/VP-203/evidence/diff.txt (123 行)；diff -rq 两个 code 目录只报 linalg_lstsq.cpp 不同，CMakeLists.txt/op_host/*/tiling.h 全 identical。改动集 = 0) A 每列 inf-范数扫描 + 1b) 按列 1/s_j 缩放 AT（AT0 保持原始）+ 回代写解时 x_j*=1/s_j，另加除零守卫（J5 要求）。",
+    "J2 PASS: bash tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V76-colscale/code VP-203 --build-only → rc=0（evidence/build.log 末行 rc=0，[3/3] --build-only）。",
+    "J3 PASS: bash tools/build_variant.sh .../W17-V76-colscale/code VP-203 --m=32 --n=16 --k=4 --batch=4 --cores=4 → [result] sol_worst_rel=5.218e-05 bad_sol=0 res_worst_rel=2.652e-07 bad_res=0 => PASS（evidence/sim_b4.log）。",
+    "J4 PASS(精度不退化): batch=1 同形状对比 V70 基线：32x16 → 7.769e-06 vs 8.238e-06（变体更小）；128x64 → 1.026e-04 vs 3.199e-04（3.12x 改善）（evidence/sim_b1_n16.log, sim_b1_n64.log, base_b1_n16.log, base_b1_n64.log）。",
+    "J4 PASS(κ(R) 对比): /tmp/vm3-VP-203-kappa（源码副本 evidence/kappa_check.cpp，复刻 harness Lcg/MakeMatrix，A 先量化 f32）→ 32x16: diag_ratio/κ1(R) 100 → 1.512865；128x64: 100 → 1.581240；换回原坐标 R_a*D 的对角比回到 100（evidence/kappa_before_after.txt）。",
+    "J5 PASS: 缩放因子守卫 `(sj > 1e-30f) ? 1.0f/sj : 1e30f`（kernel L180 缩放、L331 反缩放），回代除零守卫 `djj != 0.0f`（kernel L320-322）。手工注入每 batch 第 0 列全 0（/tmp/vm3-VP-203-zero-main.cpp，源码副本 evidence/zerocol_harness_main.cpp）→ 变体 [nan] nonfinite_sol_res=0（256 个解元素 + 16 个 res 全有限）；同注入跑 V70 基线 → nonfinite_sol_res=32、sol_worst_rel=inf（evidence/sim_zerocol.log, sim_zerocol_base.log）。",
+    "J6 INCONCLUSIVE: c11/c0/c1/c6/c8 的 pr 只能由平台提交获得；本实例纪律禁止提交（submit/worker.py 为唯一写者），submissions.jsonl 无 W16-W17 lstsq 记录。可用的只有 V70 平台基线（trial-ledger.jsonl: c0 pr=1.0, c2=0.7509765625, c6=0, c8=0, c11=0.99958333），缺 V76 的 after 值，无法判定 c11 是否改善，故不给猜测性结论。"
+  ],
+  "artifacts": [
+    "instances/VP-203/result.json",
+    "instances/VP-203/notes.md",
+    "instances/VP-203/evidence/diff.txt",
+    "instances/VP-203/evidence/build.log",
+    "instances/VP-203/evidence/sim_b4.log",
+    "instances/VP-203/evidence/sim_b1_n64.log",
+    "instances/VP-203/evidence/sim_b1_n16.log",
+    "instances/VP-203/evidence/base_b1_n64.log",
+    "instances/VP-203/evidence/base_b1_n16.log",
+    "instances/VP-203/evidence/kappa_before_after.txt",
+    "instances/VP-203/evidence/kappa_check.cpp",
+    "instances/VP-203/evidence/zerocol_harness_main.cpp",
+    "instances/VP-203/evidence/zerocol_build.sh",
+    "instances/VP-203/evidence/sim_zerocol.log",
+    "instances/VP-203/evidence/sim_zerocol_base.log"
+  ],
+  "cost_tokens_est": 48000,
+  "notes": "J1-J5 全部满足；J6 因禁止提交平台、无 V76 的 c11/c0/c1/c6/c8 pr 数据而无法判定，整实例按纪律落 INCONCLUSIVE（不猜）。变体代码在 /home/wzh/go/cannjudge/lstsq/work/W17-V76-colscale/code。"
+}

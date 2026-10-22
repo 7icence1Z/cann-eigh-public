@@ -1,0 +1,24 @@
+{
+  "vp": "L-05",
+  "verdict": "FAIL",
+  "verdict_scope": "假设被证伪（三条判据均已给出机器可判定证据；FAIL 表示『Re<8 时 ubT 的 Rt 排布与 DataCopyPad 源 c*Rt 导致列错位或越界』不成立）",
+  "evidence": [
+    "【源码事实】submit/code/op_kernel/linalg_lstsq.cpp: R=8（L55）、InitBuffer(tT,(alignUp8(R)*mN)*4+32)（L59）、Rt=alignUp8(Re)（L115）、写 ubT.SetValue(c*Rt+r, ubRow[r*mN+c])（L118）、读 DataCopyPad(mWs[atBase+c*mMp+i0], ubT[c*Rt], {1,Re*4})（L125-126）；B 分支同构（L142/L145/L152-153）。写入 stride 与读取 stride 同为 Rt，故不存在『排布/读取 stride 不一致』。",
+    "【判据1】cd instances/L-05/evidence && python3 analyze_ubt.py 16 4 32 33 ⇒ Re=1..8 时 Rt=alignUp8(Re) 恒为 8（alignUp8(1..8)=8）；ubT 写/读最大索引 = (mN-1)*Rt+(Re-1) = 120,121,122,123,124,125,126,127；B 分支（mK=4）最大索引 = 24..31；8/8 行 src_start_byte_offset_last_col=120*4=480B，480%32=0 ⇒ c*Rt 起点恒 32B 对齐。证据：evidence/ubt_index_analysis.json",
+    "【判据2】tT 请求容量 = alignUp8(8)*16*4+32 = 544 B = 136 floats（排布区 128 floats + 32B 尾巴）；判据1 的最大索引 127 < 128 ⇒ 不越界（含尾巴口径 127 < 136 亦不越界），8/8 行 over_capacity_layout=false、over_capacity_with_tail=false；GM 侧 mWs[c*mMp+i0] 写 Re 个：m=32(mMp=32) 最大索引 511 < 512；m=33(mMp=40) 最大 632 < 640，over=false（worst 落 i0=32,Re=1,c=15）。证据：evidence/ubt_index_analysis.json（verdict.any_over_capacity=false, any_gm_over=false）",
+    "【判据3·原版 m=33】S=/tmp/vm3-L-05/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/; VM3_VP=L-05 LSTSQ_CPU_SIM_OUT=/tmp/vm3-L-05/build bash $S/local/cpu_sim/build_and_run_lstsq.sh --m=33 --n=16 --k=4 ⇒ [cfg] m=33 n=16 k=4 batch=1 cores=1（块划分 i0=0,8,16,24,32 ⇒ Re=8,8,8,8,1，由 analyze_ubt.py 枚举）；[result] sol_worst_rel=5.223e-06 margin=0.017 bad_sol=0 res_worst_rel=1.732e-07 bad_res=0 => PASS；EXIT=0。证据：evidence/m33_run.log",
+    "【判据3·对照 m=32】同一 harness 同一二进制：--m=32 ⇒ [result] sol_worst_rel=3.298e-06 margin=0.013 bad_sol=0 res_worst_rel=1.718e-07 bad_res=0 => PASS；EXIT=0。m=33/m=32 的 solution 最大相对误差比 = 5.223e-06/3.298e-06 = 1.58x（同量级，无末块 Re=1 异常放大）。证据：evidence/m32_run.log",
+    "【反证·假设若成立则必被检出】在 /tmp 副本（/tmp/vm3-L-05-mut，非源树）把 L125/126/152/153 的 ubT[c*Rt] 改成 ubT[c*Re]（模拟『排布 stride ≠ 源 stride』）：m=33 ⇒ CheckTensorAlignment 报 DataCopyPad Local→Global 源地址必须 32B 对齐，current start address is 548（=137 floats*4，Re=1 时 c*1*4 非 32B 对齐），sol_worst_rel=1.000e+00 bad_sol=64 => FAIL（4 次重试均 FAIL）；同一变异 m=32（Re=8，c*Re==c*Rt）⇒ PASS sol_worst_rel=3.298e-06。⇒ 该错位模式在本 harness 中可被稳定检出，而原版 m=33 PASS，证明源码 c*Rt 与 c*Rt+r 的排布一致且正确。证据：evidence/m33_mut_stride_Re.log、evidence/m32_mut_stride_Re.log",
+    "【结论】假设的两个分支均被否定：①错位——写入 L118 与读取 L125 共用同一 stride Rt，Re<8 时 Rt 仍为 8，列边界 (mN-1)*Rt+Re-1 与写入完全重合；②越界——上界 127 < 128 floats 容量，GM 侧 m=33 最大 632 < 640；③真机症状不可由本点解释：m=33（含 Re=1 末块）仿真 PASS 且误差与 m=32 同量级。"
+  ],
+  "artifacts": [
+    "instances/L-05/evidence/ubt_index_analysis.json",
+    "instances/L-05/evidence/analyze_ubt.py",
+    "instances/L-05/evidence/m33_run.log",
+    "instances/L-05/evidence/m32_run.log",
+    "instances/L-05/evidence/m33_mut_stride_Re.log",
+    "instances/L-05/evidence/m32_mut_stride_Re.log"
+  ],
+  "cost_tokens_est": 14000,
+  "notes": "测法：①静态建模 ubT 索引（Rt=alignUp8(Re)、容量 544B）并对 GM 列主序写做逐块上界枚举；②tikicpulib CPU 仿真跑 m=33/m=32，比对 harness 的 sol_worst_rel（相对 fp64 golden，harness 不输出绝对值，故『最大误差』按同一相对口径比较）；③在 /tmp 副本做 stride 错位变异做敏感度反证。坑：harness 的 tT 容量含 +32B 尾巴，判越界需同时给『排布区 128 floats』与『含尾巴 136 floats』两个口径（两者都不越界）；mutation 必须先复制到 /tmp，改源树会污染 submit。复现：见 evidence/analyze_ubt.py 与两条 build_and_run_lstsq.sh 命令。"
+}

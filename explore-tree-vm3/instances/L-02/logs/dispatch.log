@@ -1,0 +1,41 @@
+===== 2026-10-18T09:20:12+08:00 dispatch L-02 =====
+===== 2026-10-18T10:02:59+08:00 dispatch L-02 =====
+===== 2026-10-18T10:07:28+08:00 exit rc=1 =====
+===== 2026-10-18T10:07:32+08:00 dispatch L-02 =====
+===== 2026-10-18T10:12:01+08:00 exit rc=1 =====
+===== 2026-10-18T10:12:02+08:00 dispatch L-02 =====
+===== 2026-10-18T10:16:31+08:00 exit rc=1 =====
+===== 2026-10-18T11:36:08+08:00 dispatch L-02 =====
+## 结论
+
+**L-02 verdict = FAIL**（判据 3 未满足）。产物已落盘并校验：`result.json` 合法 JSON、15 个 artifacts 全部存在、`notes.md` 已写，主仓 kernel 未被改动（sha256 仍为 `9670b2b8…f5029214`）。
+
+## 三条判据结果
+
+**判据 1（n*k%8）——完成**
+8 组里只有 `(n,k)=(1,1)` 的 `n*k=1 → %8=1`；其余 7 组均为 8 的倍数。任务书给的 `(16,4)`、`(48,1)` 分别是 64/48，**都不触发 pad 场景**。
+
+**判据 2（是否需要 alignUp8）——不需要，越界 0 字节**
+- `DataCopyExtParams.blockLen` 单位是**字节**（`kernel_struct_data_copy.h:206`）；
+- `DataCopyPadUB2GMImpl` 只断言 UB 侧地址 32B 对齐，padding 参数固定传 0，且仅 GM→UB 方向校验 `blockLen%sizeof(T)`（`kernel_operator_data_copy_impl.h:544-570`）；
+- 反汇编确认描述符中 blockLen 是 **21-bit 字节字段**（`and $0x1fffff`），粒度 1B；
+- canary 实测：blockLen=4/16/32/40B → GM 实际改写 4/16/32/40B，overhead 恒 0。
+- 若强行 alignUp8，多写 `(alignUp8(n*k)-n*k)*4`：`(1,1)=28B`、`(4,3,1)=20B`。
+
+**判据 3（修法 + 单位矩阵 case 仿真 PASS）——FAIL**
+按任务书实现 `blockLen=alignUp8(n*k)*4` + UB pad 区补零（`evidence/03-fix.diff`）后：
+- `--m=1 --n=1 --k=1` → **SIGSEGV**（`copy_ubuf_to_gm_align_b32 → PV_MEM::write → memcpy_s`），solution 读回全 0；
+- `--m=4 --n=3 --k=1`（n*k=3）→ 同样 SIGSEGV；
+- 仅把 harness 的 `sGM` 多分配 64B 后，同一修法两 case 均 PASS ⇒ 崩溃由多写的 28B/20B GM 越界直接造成，因果闭合。
+
+## 假设判定
+
+假设**被否证**：基线（原仓 kernel）在 `n*k=1`（`sol_worst_rel=0`）和 `n*k=3`（`1.64e-07`）两个非 8 倍数 case 均 PASS，solution 既无截断也无越界。`mN*mK*4` 是精确字节数，当前 `tSol` 也已按 `(n*k+7)/8*32+32` 预留 UB 空间（`linalg_lstsq.cpp:68`）。
+
+注：CPU 仿真为功能仿真，不能证明真机 507035 根因，也不能替代真机验证。
+===== 2026-10-18T11:41:36+08:00 exit rc=0 =====
+[dispatch] 清理转储 196K  /tmp/vm3-L-02/build-fixpad/npuchk
+[dispatch] 清理转储 16K  /tmp/vm3-L-02/canary/build/npuchk
+[dispatch] 清理转储 42M  /tmp/vm3-L-02/build-fix-k4/npuchk
+[dispatch] 清理转储 76K  /tmp/vm3-L-02/build-base/npuchk
+[dispatch] 清理转储 68K  /tmp/vm3-L-02/build-fix-1x1/npuchk

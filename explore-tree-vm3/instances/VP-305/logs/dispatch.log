@@ -1,0 +1,36 @@
+===== 2026-10-19T17:11:04+08:00 dispatch VP-305 =====
+本实例已完成。**结论先行**：假设的后半句（pivoting 会降低 C 最后一列的误差）被证伪，另外发现 W17-V73 有一个 P0 级 perm 实现缺陷。
+
+## 判据逐条
+
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| J1 3 组矩阵 + f32 两版 | ✅ | g0 列范数严格递增 1e-3..1e3（cond 1e6）、g1 随机列缩放 1e-6..1e6、g2 cond=1e8 + 列置换；seed=20261019，矩阵已落盘 |
+| J2 nswap>0 | ✅ | 三组 **32 / 56 / 59**（nopivot 恒 0） |
+| J3 C 相对误差 + sol_worst_rel | ✅ | 见下表 |
+| J4 是否改变 / 改善倍数 | ✅ | 改变：**4.456x / 2.984x / 1.384x**；改善倍数：**0.350x / 0.366x / 0.064x（全部恶化 2.7–15.8x）** |
+| J5 发车建议 | ✅ | **0 发**（省下 W19 的那 1 发） |
+
+三组核心数值（`evidence/pivot_static.json`）：
+
+| group | nswap | C[n-1][k-1] nopivot → v73 | C 相对误差（改善倍数） | sol_worst_rel（correct perm） |
+|---|---|---|---|---|
+| g0 严格递增 | 32 | 9.248e-02 → 5.046e-01 | 1.86e-7 → 5.32e-7（0.350x） | 4.375e-04（nopivot 4.164e-04） |
+| g1 随机缩放 | 56 | -3.114e-01 → 6.179e-01 | 1.08e-7 → 2.94e-7（0.366x） | 2.209e-04（4.666e-05） |
+| g2 cond 1e8 | 59 | -8.583e-01 → 3.299e-01 | 1.05e-7 → 1.65e-6（0.064x） | 1.254e-04（5.073e-05） |
+
+## 最高价值发现（P0）
+
+W17-V73 的 `perm[j] = pj`（`linalg_lstsq.cpp:209`，唯一写入点）**不追踪原始列号**。本地一触发 nswap>0 就露馅：三组 perm 均非合法置换（dup_slots=32/33/30，g0 头尾镜像 `63..56 | 56..63`），反置换后解 100% 错（sol_worst_rel 6.7e6 / 1.3e13 / 1.9e8，bad_sol 256/190/188）。W17 因 harness 的 `MakeMatrix` 列范数单调、nswap=0，这个 bug 从未暴露。即使修成 LAPACK 式 perm，全局 `sol_worst_rel` 仍无改善（0.952x / 0.211x / 0.404x）。
+
+可信度兜底：把 g0 dump 成 VP-206 兼容目录后跑其 `replica`，`bit_mismatch=0/256`（解与 QR 后 C 均逐位一致）。
+
+## 产物
+
+- `instances/VP-305/result.json`（合法 JSON，verdict=PASS，exploration.status=dead_end）
+- `instances/VP-305/notes.md`（9 行，含复现命令）
+- `instances/VP-305/evidence/`：`pivot_static.cpp/.json/.log` + 6 个矩阵 f32 + `replica206_crosscheck.log`
+- `cannjudge/lstsq/explore/lstsq/n05-pivot-static.md`（探索卡，含死路三件套）
+
+未提交任何平台接口，未改其它实例目录。
+===== 2026-10-19T17:16:09+08:00 exit rc=0 =====

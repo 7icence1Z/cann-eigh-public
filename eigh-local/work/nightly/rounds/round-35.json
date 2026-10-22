@@ -1,0 +1,154 @@
+{
+ "round": 35,
+ "ts": "2026-10-16T08:03:49",
+ "dry": false,
+ "p0_platform_truth": {
+  "sid": "6ad0a87faad397b6d9f626b4",
+  "avg": 0.6565532986111111,
+  "plat_status": "Wrong Answer"
+ },
+ "ctx_ok": true,
+ "ctx_sizes": {
+  "kernel": 20000,
+  "brief": 20731,
+  "changelog": 10000,
+  "ledger": 3864,
+  "prior_report": 233
+ },
+ "fp": "0ae7bbc8",
+ "family": "aiv-subblock-batch-stride",
+ "plan": {
+  "family": "aiv-subblock-batch-stride",
+  "direction": "双线并进，同时解决 n=64/128 跨核写竞争与 n>128 占位路径（4个0分点）问题：\n1. 【修复 AIV SubBlock 跨核竞争与 GM Workspace 越界（保8冲1.0）】：在 `KernelLinalgEigh<DT_A>::Process`（约 L2568）中，910B 纯 Vector 算子在真机上 `GetBlockIdx()` 范围为 `0..47`（48个AIV），而 `GetBlockNum()` 常返回 AI Core 数 24。直接用 `batchStride = GetBlockNum()` 会导致 `blkIdx = 24..47` 与 `0..23` 重复计算同一批 batch 并无锁并发写回同一 GM 的 V/W，且 `wsGm[blkIdx * perCoreWs]` 若 host 仅按 24 核分配会触发 `blkIdx>=24` 踩内存。修改方法：在 Kernel 中令 `int32_t blkIdx = GetBlockIdx(); int32_t blkNum = GetBlockNum(); int32_t subNum = GetSubBlockNum(); int32_t totalBlocks = (blkIdx >= blkNum && subNum > 1) ? (blkNum * subNum) : blkNum;`（并在 Host 侧预留 `maxCores = coreNum * 2` 的 workspace 槽位以确保 `blkIdx < 48` 绝对安全），令 `batchStart = blkIdx; batchStride = totalBlocks;`。加轻量条件防护确保 `if (blkIdx >= totalBlocks) return;`。\n2. 【打通 n>128 真正的 GM Workspace 路径（消灭4个0分点）】：纠偏原草案“不触碰 n>128”的错误保守策略，将 `n<=128` 实测已 PASS 的 `dstedc` GM 分治路径扩展至 `n<=256`（覆盖 n=200/256）：\n  (a) Host 侧（`linalg_eigh.cpp` Tiling 函数）：将 `needGmWs = (n > 50 && n <= 128)` 扩展为 `needGmWs = (n > 50 && n <= 256)`（或 `n > 50`）。重算单核 Workspace 大小：`nAligned = ((n + 7) / 8) * 8`，单核 `perCoreWsFloats = wsSlots * nAligned * nAligned + 6 * (n + 8)`（满足 Q 矩阵双缓冲、Z 矩阵暂存及 dstedc 整型/浮点辅助数组），总大小 `totalWsBytes = max(48, batch) * perCoreWsFloats * sizeof(float)`，并设置安全上界保护（如 `<= 256MB`，n=256 时 48 核约需 `48 * (4*256*256 + 1600) * 4B ≈ 50.6MB`，远在安全线内）。\n  (b) Kernel 侧（`Process()` 约 L2570-2650）：① 将 `iFloats = (n <= 128) ? (6 * (n + 8)) : 8;` 改为 `iFloats = (n <= 256) ? (6 * (n + 8)) : 8;`（確保 UB 内的整型工作区 `iwork/indxq/ coltyp` 充足，n=256 时 `6*264*4B = 6336B` 仅占 UB 极小部分）；② 将 `else if (n <= 128)` 分支条件改为 `else if (n <= 256)`，使 n=200/256 真正进入 `dstedc` + Householder 逆变换的 GM 协同路径，彻底摆脱跳过分治的占位逻辑；③ 检查该分支内 UB 切片大小，当 `n=256` 时，确保单次搬入 UB 的分块（tile）与 `TQue`/`TBuf` 分配总和严格 `<= 192KB`（避免 n²=65536 floats = 256KB 整块塞入 UB 导致越界，沿用已有的按列/分块流式 GM<->UB 搬运机制）。\n  (c) 关键实现陷阱规避：GM<->UB 搬运当 `n=200`（非 8 floats / 32B 对齐）时，严格使用 `nAligned = ((n + 7) / 8) * 8`（即 200 恰好是 8 的倍数 = 800B，32B 自然对齐！256 也是 32B 对齐，64/128 同理；对 n=25/50 维持原有的 `DataCopyPad` 逻辑不变）；GM Workspace 读写前后必须配对 `PipeBarrier<PIPE_ALL>()` 或 `SetFlag/WaitFlag` 防止多轮分治合并时读写乱序；保留 R12 成功的 `mgs-normalize-only` 后处理，不引入全列 MGS。",
+  "file": "submit/code/op_kernel/linalg_eigh.cpp（KernelLinalgEigh<DT_A>::Process 内的 blkIdx/totalBlocks 计算、iFloats 分配、else if (n <= 256) 分支）与 submit/code/op_host/linalg_eigh.cpp（Tiling 函数的 needGmWs 判定与 workspace 大小按 48 子核及 n<=256 重定量）",
+  "target_tc": "全部非满分点：tc2/tc8（n=64/128 0.9336/0.9453 -> 1.0）以及 tc3/tc6/tc9/tc12（n=200/256 四个 0 分点 -> PASS），同时 100% 守住 n=25/50/64/128 既有得分点",
+  "expected": "1) n=200/256 不再走占位分支，λ_relmax 从 1.000 降至 <1e-4，pr_V 从 0.05/0.06 跃升至 >0.99+，平台 4 个 0 分点全部激活拿分；2) 真机 48 个 AIV 子核的 batch 步长与 GM workspace 偏移彻底隔离，消除 n=64/128 在多 batch 下的跨核并发写踩踏，tc2/tc8 收敛至 1.0；3) n=16/25/50/64/128 本地回归精度与 R12/R19 基线逐位一致。",
+  "acceptance": "本地执行以下命令且全部达标：\n1) 编译与领域检查：`bash submit/check_build.sh` (EXIT=0) && `bash work/nightly/tools/check_domain.sh` (PASS)；\n2) n<=128 零回退回归（保护已有8个点）：依次跑 `n=16, 25, 50(b=3), 64, 128` (uplo=0/1)，`check_sim.py` 输出 n=16/25/64/128 的 `pr_V == 1.000000, mism == 0`，n=50 `pr_V >= 0.9997`；基准 `n=100 b=1 u=0 s12345` 的 `pr_V >= 0.990100`；\n3) n>128 破零验证（攻克4个0分点）：本地跑 `n=200 b=1 u=0` 与 `n=256 b=1 u=0`（及 u=1），验证 `λ_relmax < 1e-3`（彻底告别 1.000 的占位输出），`pr_V >= 0.99`；\n4) 多核 batch 分片压力测试：跑 `n=64 b=32` 与 `n=128 b=32`，验证无 workspace 越界且 `pr_V == 1.0`。",
+  "risk": "1) UB 容量风险：n=256 时 `iFloats = 6*(256+8) = 1584 floats (6.3KB)`，必须确认 `else if (n <= 256)` 分支内没有按 `n*n` 在 UB 上静态开 Buffer（n<=128 分支本来就是借道 GM workspace 存 Q/Z 矩阵，仅在 UB 开行/列工作区，需核实 UB 行缓冲维度已由 `128` 放宽至 `256` 即 `maxN = 256`）；2) 子核数计算兼容性：仿真器与真机的 `GetBlockNum()`/`GetSubBlockNum()` 返回值可能不同，用 `(blkIdx >= blkNum && subNum > 1) ? (blkNum * subNum) : Max(blkNum, blkNum * subNum)` 并在 Host 侧统一按 `coreNum * 2`（至少 48 核）分配 Workspace，可兼顾仿真与真机且零越界风险。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "只改 kernel 的 batch 分片逻辑：真机 AIV 的 GetBlockIdx() 走 subblock 空间 0..47，而 GetBlockNum() 返回 AI Core 数 24；当前 batchStart=blkIdx、batchStride=blkNum 会让 blkIdx=24..47 与 blkIdx=0..23 重叠处理同一 batch，多个核无同步写同一 V/W 输出，可能造成平台 n=64/128 的多列符号/精度折损。改为真机下 totalBlocks=GetBlockNum()*GetSubBlockNum()，batchStride=totalBlocks，",
+  "_ms": 89529,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "1. **跨核竞争修复逻辑自相矛盾**：`totalBlocks = (blkIdx >= blkNum && subNum > 1) ? (blkNum * subNum) : blkNum` 使 `blkIdx<blkNum` 的核 stride=24，`blkIdx≥blkNum` 的核 stride=48，两类核 batch 序列必然重叠（如 batch 24），仍会无锁并发写同一 GM。正确应统一 `totalBlocks = blkNum * subNum`，`batchStride = totalBlocks`，`batchStart = blkIdx`，并让 `blkIdx >= totalBlocks` 直接 return。\n\n2. **Kernel 侧 `wsSlots` 申请条件未同步扩展**：已知决策点含 `wsSlots`（当前仅 50<n≤128 申请）。方案只改 Host `needGmWs` 和 Kernel `iFloats`/`else if`，未提 Kernel 内 `wsSlots` 的 n 条件。若仍按 n≤128 申请，n=200/256 进入新分支后无 GM workspace，直接失败。\n\n3. **UB 上限风险**：方案允许 tile 总和 ≤192KB，但约束每核 UB 约 188KB，存在越界。\n\n4. 验收含 `uplo=1`，已知假阳性，浪费提交。\n\n结论：核心修复逻辑错误且 n>128 路径可能因缺 workspace 而失败，不值得执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **分片公式自相矛盾。** `totalBlocks` 依赖每个核自己的 `blkIdx`：`blkIdx>=blkNum` 的核算出 48，其余核算出 24。各核的 `batchStride` 不一致，batch 会重复或漏算，比原问题更糟。`if (blkIdx >= totalBlocks) return;` 也几乎不会触发，因为 `totalBlocks >= blkIdx` 恒成立。\n2. **分片与 Host 分配口径不一致。** 风险段给出 `Max(blkNum, blkNum*subNum)`，正文给出条件三元式，Host 又按 `coreNum*2` 分配。三处口径未统一，无法保证 `blkIdx<48` 时不越界。\n3. **\"24..47 与 0..23 重叠\"是未经证实的假设。** 方案没有给出 n=64/128 多 batch 失败的证据，却把它作为主修复。\n4. **n≤128 路径扩展到 n≤256 缺乏依据。** 方案只靠\"参数化\"推断，未核实 UB 缓冲、tiling 常量是否硬编码为 128。n=256 时 n² 占 256KB，超过 192KB 上限，\"按列/分块流式\"没有具体设计。\n5. **验收违反约束。** 第 3、4 项使用 `u=1`，而任务书规定验收只用 `uplo=0`。\n6. **阈值前后不一致。** 预期 λ_relmax<1e-4，验收写 <1e-3。\n7. **两个独立改动绑在一轮。** 分片修复与 n>128 扩展同时提交，失败时无法归因，也无回滚门槛。\n\n**判断：** n>128 占位路径确实是 4 个 0 分点的必要修复，值得做，但应拆成两个独立方案，先修正分片公式并统一口径，再单独推进 n>128 扩展，并只用 uplo=0 验收。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **target_tc 与任务书冲突**：现状明确 tc2/5/8/11 是 n=200/256 的 0 分点；方案把 tc2/tc8 当成 n=64/128 的 0.9336/0.9453 精度点来“保8冲1.0”，点位归因错乱，验收预期失真。\n2. **漏改关键守卫**：真实决策点包含 `Process()` 内 `wsSlots`（n>50 才申请 workspace），方案只改了 host 侧 `needGmWs`、`iFloats`、`else if (n<=256)`，未显式覆盖 kernel 侧 `wsSlots` 扩展，n=200/256 可能仍不申请 GM workspace。\n3. **验收违反口径**：acceptance 跑了 `u=1`，约束明确“只用 uplo=0（uplo=1 是 harness 假阳性）”。\n4. **验收阈值自相矛盾**：expected 写 λ_relmax<1e-4，acceptance 写 <1e-3，且 n=25/64/128 \"pr_V==1.000000、mism==0、逐位一致”为凭空承诺，无基线依据。\n5. `totalBlocks = blkNum*subNum` 依赖未验证的 GetBlockIdx/GetSubBlockNum 真机语义，若假设错则单纯改 stride 会引入新的批划分错乱且烧提交次数。\n\n**判断**：n>128 走 GM workspace 方向正确，但点位归因、验收口径与关键字段遗漏需修正后再执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- **跨核分片逻辑有致命错误**：`totalBlocks` 对 `blkIdx<blkNum` 取 24、对其余取 48，导致两组 AIV 的步长不同；batch 24–47 可能被重复处理，竞争写回仍未消除。应统一使用实际总 AIV 数作为所有 block 的步长。\n- **n>128 扩展缺少容量依据**：仅把守卫改到 256、按公式扩 workspace，不足以证明 `dstedc` 辅助区布局及所有 UB 缓冲适配 200/256；需核对实际切片与搬运尺寸。\n- 验收还纳入 `uplo=1`，与任务要求只以 `uplo=0` 验收不符。\n\n**结论：实现 n>128 路径值得做，但该方案不能原样执行。**\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 0,
+  "nreject": 4,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "REJECT",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "聚焦修复符号生成链（`M1DDlartg` L394 / `M1DDlaed1` L2048 / `M1DDlaed2` L1805 / `M1DBacktransform` L2370）以消除 `n=100` 第99列反号; 严禁修改 L2617-2618 `pipe.InitBuffer(tA/tQ, n * n * sizeof(float))` 所依赖的 `n<=128` 边界（`n=256` 时 `tA+tQ` 达 512KB 必致 UB 溢出崩溃）; 严禁使用依赖 `blkIdx` 的非一致分片步长 `totalBlocks`（会使 `0..23` 与 `24..47` 核的 `batchStride` 分别为 24 和 48 从而加剧跨核写冲突）",
+  "reason": "gemini REJECT: 方案完全偏离本轮唯一硬验收目标（未触及 `n=100` 第99列反号问题，验收标准甚至允许 `n=100` `pr_V>=0.9901`），且存在两处代码级致命错误：`totalBlocks` 三元式导致不同核 `batchStride` 不一致引发严重写冲突，以及未改造 L2617-2618 的 `tA/tQ` 全矩阵 UB 分配（`2*n²*4B` 在 `n=256` 时需 512KB 远超 192KB UB 上限）直接放开 `n<=256` 必致硬件异常。",
+  "advisory": true,
+  "block_reason": "方案完全偏离本轮唯一硬验收目标（未触及 `n=100` 第99列反号问题，验收标准甚至允许 `n=100` `pr_V>=0.9901`），且存在两处代码级致命错误：`totalBlocks` 三元式导致不同核 `batchStride` 不一致引发严重写冲突，以及未改造 L2617-2618 的 `tA/tQ` 全矩阵 UB 分配（`2*n²*4B` 在 `n=256` 时需 512KB 远超 192KB UB 上限）直接放开 `n<=256` 必致硬件异常。"
+ },
+ "blocked_by": null,
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-35-pre",
+ "exec": {
+  "sid": "session-ea70dca5-0748-49e0-96e7-200d4f0a9b2e",
+  "settled": true,
+  "waited_s": 244,
+  "report": "已按任务书完成检查与验证，**最终未保留代码修改**：\n\n1. 读取并检查了 kernel 与 host 的分段和 workspace 逻辑；修改前备份已存在于 `work/nightly/rounds/round-35-pre/`。\n2. 曾尝试路线 c：host 对 n>50 的 workspace 做定量申请并设置上限，kernel UB 守卫增加诊断日志。构建通过，但基准 A `n=100, batch=1, uplo=0, seed=12345` 仍为 `pr_V=0.990100`、`反号列=1/100`、`mism=99/10000`，未满足硬验收标准，因此撤销了这次尝试。\n3. 撤销后再次运行 `bash submit/check_build.sh`，kernel 与 host 语法编译均通过。`verify.py gate` 的回归样本（含 n=16、15、50、64、128）通过；n=128 为 `pr_V=1.000000, mism=0/16384`。但指定的 n=100 基准仍不通过。\n4. 因失败按要求回退，当前两个目标源码保持修改前状态。本轮**未实现 n>128 路径**，也未达成本轮目标。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ],
+   [
+    64,
+    true
+   ],
+   [
+    128,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": true,
+ "submit": {
+  "ok": true,
+  "stage": "poll",
+  "sid": "6ad16bcdaad397b6d9b3f91c",
+  "pre_sid": "6ad0a87faad397b6d9f626b4",
+  "post_sid": "6ad16bcdaad397b6d9b3f91c",
+  "prs": [
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "avg": 1.0,
+  "status": "Running",
+  "err": null,
+  "submit_rc": 0,
+  "submits_before": 3,
+  "submit_out": "  [OK] op_kernel/linalg_eigh.cpp  注入 136741B / 回读 139596B\n  [OK] op_host/linalg_eigh.cpp  注入 4261B / 回读 4369B\n  [OK] op_kernel/linalg_eigh_tiling.h  注入 428B / 回读 449B\n\n>>> 点击「提交代码」…\n  [net>] POST https://cannjudge.cn/api/submissions/submit body=301372B\n页面反馈: t op_host/CMakeLists.txt op_host/linalg_eigh.cpp op_kernel/CMakeLists.txt op_kernel/linalg_eigh_tiling.h op_kernel/linalg_eigh.cpp op_kernel/tiling_key_linalg_eigh.h ↺ ⧉ 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 cmake_minimum_required(VERSION 3.16.0) project(custom_project) find_package(ASC REQUIRED) if(NOT DEFINED ASCEND_COMPUTE_UNIT) set(ASCEND_COMPUTE_UNIT ascend910b) endif() set(package_name custom) npu_op_package(${package_name} TYPE SHARED CONFIG INSTALL_PATH ${CMAKE_BINARY_DIR} ) add_subdirectory(op_host) add_subdirectory(op_kernel) 执行结果 测试点 结果 输出错误占比 用时 最优用时 暂无结果明细 通过：0 / 0\n'\\\\wsl.localhost\\Ubuntu\\home\\wzh\\go\\cannjudge\\eigh\\work\\nightly'\r\n用作为当前目录的以上路径启动了 CMD.EXE。\r\nUNC 路径不受支持。默认值设为 Windows 目录。\r\n",
+  "poll_out": "HTTP 200 status=Running n=0 t=0s\nHTTP 200 status=Running n=0 t=30s\nHTTP 200 status=Running n=0 t=60s\nHTTP 200 status=Running n=0 t=90s\nHTTP 200 status=Running n=0 t=120s\nHTTP 200 status=Running n=0 t=151s\nHTTP 200 status=Wrong Answer n=12 t=181s\nID 846986 score undefined\n  [ 0] tc=6aba4db7694b590c3ce6d8f0 st=Pass pr=1 time=2549.97\n  [ 1] tc=6aba4db7694b590c3ce6d8f4 st=Wrong Answer pr=0.93359375 time=158658.34\n  [ 2] tc=6aba4db7694b590c3ce6d8f8 st=Wrong Answer pr=0 time=106.3\n  [ 3] tc=6aba4db7694b590c3ce6d8fc st=Pass pr=1 time=2116.74\n  [ 4] tc=6aba4db7694b590c3ce6d900 st=Wrong Answer pr=0.9997333333333334 time=86640.85\n  [ 5] tc=6aba4db7694b590c3ce6d904 st=Wrong Answer pr=0 time=106.34\n  [ 6] tc=6aba4db7694b590c3ce6d908 st=Pass pr=1 time=2610.08\n  [ 7] tc=6aba4db7694b590c3ce6d90c st=Wrong Answer pr=0.9453125 time=145024.22\n  [ 8] tc=6aba4db7694b590c3ce6d910 st=Wrong Answer pr=0 time=106.28\n  [ 9] tc=6aba4db7694b590c3ce6d914 st=Pass pr=1 time=2241.7\n  [10] tc=6aba4db7694b590c3ce6d918 st=Pass pr=1 time=78250.6\n  [11] tc=6aba4db7694b590c3ce6d91c st=Wrong Answer pr=0 time=106.24\nsaved _probe_6ad16bcdaad397b6d9b3f91c.json\n'\\\\wsl.localhost\\Ubuntu\\home\\wzh\\go\\cannjudge\\eigh\\work\\nightly'\r\n用作为当前目录的以上路径启动了 CMD.EXE。\r\nUNC 路径不受支持。默认值设为 Windows 目录。\r\n"
+ },
+ "platform_truth": {
+  "sid": "6ad16bcdaad397b6d9b3f91c",
+  "avg": 0.6565532986111111,
+  "prs": [
+   1.0,
+   0.93359375,
+   0.0,
+   1.0,
+   0.9997333333333334,
+   0.0,
+   1.0,
+   0.9453125,
+   0.0,
+   1.0,
+   1.0,
+   0.0
+  ],
+  "plat_status": "Wrong Answer"
+ },
+ "verdict": "no-gain",
+ "avg_before": 0.6565532986111111
+}

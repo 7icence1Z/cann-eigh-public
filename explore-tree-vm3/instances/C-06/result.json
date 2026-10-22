@@ -1,0 +1,27 @@
+{
+  "vp": "C-06",
+  "verdict": "PASS",
+  "evidence": [
+    "改动落地：/tmp/vm3-C-06-lane/variant/code/op_kernel/linalg_lstsq.cpp 中 `grep -c 'TBuf<'`=1（代码仅 `AscendC::TBuf<AscendC::TPosition::VECCALC> tAll;`，第64行）、`grep -n InitBuffer` 代码调用仅 1 处 `pipe.InitBuffer(tAll, totalBytes)`（第80行），原 tRow/tT/tCol/tC/tV/tX/tSol 与 7 次 InitBuffer 全部删除；`diff -u work/v13-mixguard/code/... variant/code/...` = +29/-15 行（patch 62 行）",
+    "切片写法：`AscendC::LocalTensor<float> ubAll = tAll.Get<float>();` 后 `ubAll[offRow/offT/offCol/offC/offV/offX/offSol]` 生成 7 个视图，未走“只合并三段”降级路线（CPU 仿真一次编译通过，无报错）",
+    "偏移对齐：每段字节数 = 原段元素×4 + 32B 尾巴（segRowB=rowAlloc*4+32, segTB=tAlloc*4+32, segColB=mMp*4+32 ×4, segSolB=(n*k+7)/8*32+32），天然 32B 对齐 ⇒ 7 个 float 偏移均为 8 的倍数；totalBytes = segRowB+segTB+4*segColB+segSolB = 原 7 段之和（b4: 288+288+4*96+160=1120B；b3: 544+544+4*160+288=2016B），满足“不小于”",
+    "1b 硬性 PRINTF：`grep -c PRINTF /tmp/vm3-C-06-lane/variant/code/op_kernel/linalg_lstsq.cpp` = 7（>=7，P0/P1/P2/P3/P4/P5/P9 全保留）；运行期 b4 日志 28 行 = 4 batch × 7 条、b3 日志 21 行 = 3 × 7 条",
+    "数值算法零改动：tsum_add / alpha=(a0>=0?-nrm:nrm) / vtv / beta=2/vtv / 回代方向 jj=n-1..0 / residuals 逐列 Σ(B-A·X)² 公式与 v13-mixguard 逐字一致（diff.patch 仅触及 UB 分配段）",
+    "2) 合规：`cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py /tmp/vm3-C-06-lane/variant/code` 退出码 0，输出 `✓ 提交红线（规则1+规则2）0 违规，可提交。`（规则1=0 规则2=0 规则3=0）",
+    "3) 本地两档：`bash /tmp/vm3-lane/build_and_check.sh /tmp/vm3-C-06-lane/variant c06` 输出 `[c06/b4] rc=0 [result] attempt=1 wall_ms=208.1 sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0 res_worst_rel=2.408e-07 margin=0.001 bad_res=0 => PASS`",
+    "3) 本地两档：同命令输出 `[c06/b3] rc=0 [result] attempt=1 wall_ms=426.0 sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0 res_worst_rel=1.718e-07 margin=0.001 bad_res=0 => PASS`（两档 => PASS 同时成立）",
+    "4) CHANGELOG：/tmp/vm3-C-06-lane/variant/CHANGELOG.md 已写，含改动摘要（+29/-15）、两档结果、真机预期信号（batch>=2 不再 507035；仍 507035 或 b>=1 的 P2 处崩溃则 falsifies）、复现命令"
+  ],
+  "artifacts": [
+    "instances/C-06/evidence/compliance.log",
+    "instances/C-06/evidence/build_and_check.log",
+    "instances/C-06/evidence/c06-b4.log",
+    "instances/C-06/evidence/c06-b3.log",
+    "instances/C-06/evidence/diff.patch",
+    "instances/C-06/evidence/CHANGELOG.md",
+    "instances/C-06/evidence/linalg_lstsq.cpp.c06",
+    "instances/C-06/notes.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "PASS 表示“改动满足判据 + 本地两档 PASS”，不等于已证明真机假设：真机 batch>1 是否仍 507035 需 submit/worker.py 串行提交后观测（本实例未提交）。切片写法一次编译通过，无需降级版本。"
+}

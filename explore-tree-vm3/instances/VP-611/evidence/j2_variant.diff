@@ -1,0 +1,71 @@
+--- /home/wzh/go/cannjudge/eigh/submit/code/op_kernel/linalg_eigh.cpp	2026-10-20 09:42:42.592083921 +0800
++++ op_kernel/linalg_eigh.cpp	2026-10-20 15:44:55.286057472 +0800
+@@ -551,6 +551,21 @@
+     }
+ }
+ 
++// [VP-611] dsteqr.f L266 DLANST('M')：子块 max(|D(L..LEND)|, |E(L..LEND-1)|)（hi 幅值）
++__aicore__ inline float M1DDlanstMaxV611(const TfCtx& t, int64_t DB, int64_t EB,
++                                        int64_t L, int64_t LEND) {
++    float an = 0.0;
++    for (int64_t k = L; k <= LEND; ++k) { const float a = tf_abs(tf_get(t, DB + k)); if ((float)a > an) an = (float)a; }
++    for (int64_t k = L; k <= LEND - 1; ++k) { const float a = tf_abs(tf_get(t, EB + k)); if ((float)a > an) an = (float)a; }
++    return an;
++}
++// [VP-611] dsteqr.f L272/L279 DLASCL('G',0,0,CFROM,CTO,...)：A *= CTO/CFROM（two-float 全精度）
++__aicore__ inline void M1DDlasclV611(const TfCtx& t, int64_t B, int64_t lo, int64_t hi,
++                                     float CFROM, float CTO) {
++    const TwoFloat cf = tf_mk((float)CFROM), ct = tf_mk((float)CTO);
++    for (int64_t k = lo; k <= hi; ++k) tf_set(t, B + k, tf_div(tf_mul(tf_get(t, B + k), ct), cf));
++}
++
+ // ============================================================================
+ __aicore__ inline void M1DDsteqr(const TfCtx& t, int64_t ZB, int64_t DB, int64_t EB,
+                                  int64_t CB, int64_t SB, int64_t n, int64_t ldZ) {
+@@ -562,6 +577,13 @@
+     const float EPS2F   = 1.2325951644078309e-32f;  // EPS_F^2
+     const float SAFMIN  = 1.1754944e-38f;           // FLT_MIN
+ 
++    // [VP-611] dsteqr.f L213-L218 缩放阈值。kernel 的 TwoFloat.hi 是 f32 ⇒ 与 hi 存储匹配的
++    //   f32 域：EPS=2^-23、SAFMIN=FLT_MIN（不沿用 EPS_F=2^-53：那会得 SSFMIN≈8.8e12 误trigger）
++    const float EPS_SC  = 1.1920928955078125e-07f;  // 2^-23 (L213)
++    const float EPS2SC  = 1.4210854715202004e-14f;  // EPS_SC^2 (L214)
++    const float SSFMAX  = SqrtScalar(1.0f / SAFMIN) / 3.0f;  // L217 ≈ 3.0744573e+18
++    const float SSFMIN  = SqrtScalar(SAFMIN) / EPS2SC;       // L218 ≈ 7.6293945e-06
++
+     const int64_t NMAXIT = n * 30;
+     int64_t JTOT = 0;
+     int64_t L1 = 1;
+@@ -587,6 +609,17 @@
+         int64_t L = L1, LSV = L, LEND = M, LENDSV = LEND;
+         L1 = M + 1;
+         if (LEND == L) continue;                       // 1×1 块
++        // [VP-611] dsteqr.f L264-L284：ANORM=DLANST('M') → ISCALE=1/2 → 正向 DLASCL(D/E)
++        const float ANORM = M1DDlanstMaxV611(t, DB, EB, L, LEND);
++        int64_t ISCALE = 0;
++        float SCFROM = 0.0, SCTO = 0.0;
++        if (ANORM == 0.0) continue;                                     // L268-269: GO TO 10
++        if (ANORM > SSFMAX) { ISCALE = 1; SCFROM = ANORM; SCTO = (float)SSFMAX; }        // L270-276
++        else if (ANORM < SSFMIN) { ISCALE = 2; SCFROM = ANORM; SCTO = (float)SSFMIN; }   // L277-283
++        if (ISCALE != 0) {
++            M1DDlasclV611(t, DB, L, LEND, SCFROM, SCTO);
++            M1DDlasclV611(t, EB, L, LEND - 1, SCFROM, SCTO);
++        }
+         if (tf_abs(tf_get(t, DB + LEND)) < tf_abs(tf_get(t, DB + L))) {
+             LEND = LSV; L = LENDSV;                    // 从对角元较小端开始
+         }
+@@ -710,6 +743,14 @@
+                 tf_set(t, EB + L - 1, G);
+             }
+         }
++        // [VP-611] dsteqr.f L513-L528 (140)：撤销缩放（块原始边界 LSV..LENDSV）
++        if (ISCALE == 1) {
++            M1DDlasclV611(t, DB, LSV, LENDSV, (float)SSFMAX, ANORM);
++            M1DDlasclV611(t, EB, LSV, LENDSV - 1, (float)SSFMAX, ANORM);
++        } else if (ISCALE == 2) {
++            M1DDlasclV611(t, DB, LSV, LENDSV, (float)SSFMIN, ANORM);
++            M1DDlasclV611(t, EB, LSV, LENDSV - 1, (float)SSFMIN, ANORM);
++        }
+     }
+ }
+ 

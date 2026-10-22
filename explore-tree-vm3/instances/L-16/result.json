@@ -1,0 +1,41 @@
+{
+  "vp": "L-16",
+  "verdict": "FAIL",
+  "evidence": [
+    "入口/构建：mkdir -p /tmp/vm3-L-16 && cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} /tmp/vm3-L-16/lstsq-{orig,fixed}（orig=原 kernel，fixed=加零列修法）；harness 在 local/cpu_sim/cpu_sim_main.cpp 增加 --zerocol=<j>（f32 量化前把 A 第 j 列整体置 0）、nf_sol/nf_res 非有限计数、golden 对 R 对角 0 按伪逆取 x_j=0；编译命令 LSTSQ_CPU_SIM_OUT=/tmp/vm3-L-16/build-{orig,fixed} bash local/cpu_sim/build_and_run_lstsq.sh --build-only（两次均 exit 0）；运行需先 source /home/wzh/go/ascend/cann/set_env.sh，否则报 libruntime_common.so not found",
+    "判据1（原始 kernel，零列）：bash run_case.sh /tmp/vm3-L-16/build-orig/app_cpu /tmp/vm3-L-16/run-orig-zc2 --m=16 --n=8 --k=1 --zerocol=3 --retries=1 ⇒ [zerocol] A 的第 3 列已整体置 0；[nonfinite] sol_nan_inf=4/8 res_nan_inf=1/1；[nonfinite] sol[0..7] = -nan -nan -nan inf -11.6285782 -3.67632008 53.3062286 -20.4395676；[result] sol_worst_rel=inf nf_sol=4 nf_res=1 => FAIL（日志 evidence/zerocol-orig-m16n8k1.log）",
+    "判据1 第二例（零列在第 0 列，k=4）：bash run_case.sh /tmp/vm3-L-16/build-orig/app_cpu /tmp/vm3-L-16/run-orig-zc3 --m=32 --n=16 --k=4 --zerocol=0 --retries=1 ⇒ [nonfinite] sol_nan_inf=4/64 res_nan_inf=4/4；sol[0..3] = -inf inf -inf inf；[result] sol_worst_rel=inf bad_sol=4 nf_sol=4 nf_res=4 => FAIL（evidence/zerocol-orig-m32n16k4-col0.log）",
+    "判据1 根因链（kernel 代码）：linalg_lstsq.cpp:167-176 对第 j 列算 ss/nrm/alpha/v0/vtv；整列为 0 时 nrm=0 → alpha=0、v0=0、vtv=0，beta=2/vtv 因 if(vtv>0)（行 187）不执行，故 beta=inf 并不出现；NaN/Inf 来自回代 linalg_lstsq.cpp:264 xj=ubX[j]/ubCol[j]=x/0 → ±inf，随后 xj*R(i,j) 的 inf*0 → NaN 污染 i<j 行。假设文字中的『beta=inf』不成立，但『alpha=0 导致输出 NaN』成立",
+    "判据2（修法，evidence/kernel-fix.diff，3 处）：①linalg_lstsq.cpp:187-190 新增 zeroCol=(nrm==0.0f && vtv==0.0f)，if(!zeroCol && vtv>0.0f) 显式跳过 Householder（不形成 beta=2/vtv）；②linalg_lstsq.cpp:244 ubCol.SetValue(j, zeroCol ? 0.0f : alpha) 显式把 R 对角置 0；③linalg_lstsq.cpp:267-269 djj=ubCol[jj]，xj=(djj==0.0f)?0.0f:ubX[jj]/djj（伪逆/最小范数语义，不除零）。对非零列 ①②③ 与原实现逐位等价（zeroCol 恒 false、djj≠0）",
+    "判据2 验证（fixed kernel 零列 PASS）：bash run_case.sh build-fixed/app_cpu ... --m=16 --n=8 --k=1 --zerocol=3 ⇒ [result] sol_worst_rel=5.631e-07 margin=0.003 bad_sol=0 res_worst_rel=1.101e-07 bad_res=0 nf_sol=0 nf_res=0 => PASS；--m=32 --n=16 --k=4 --zerocol=0 ⇒ sol_worst_rel=4.114e-06 margin=0.016 nf_sol=0 nf_res=0 => PASS（evidence/zerocol-fixed-*.log）",
+    "判据3（修法后普通 12 档回归，bash /tmp/vm3-L-16/batch12.sh，逐档参数取自 local/ref/manifest.json，逐档 --retries=1）⇒ PASS=9/12：G1/G2b/G2a/B_square/B_k1/B_batch3/B_k64/B_cond1e3/B_m1n1 PASS；FAIL=3/12：G3b(512x256x4)、G3a(768x384x4)、B_n1(64x1x4)。全部 12 档 nf_sol=0 nf_res=0（汇总 evidence/cases12-summary.json，原始日志 evidence/{G1,G2b,G2a,G3b,G3a,B_square,B_n1,B_k1,B_batch3,B_k64,B_cond1e3,B_m1n1}.log）。判据 3 字面要求『12 档仍 PASS』⇒ 不满足 ⇒ 本实例判 FAIL",
+    "判据3 归因（FAIL 与零列修法无关）：未改任何代码的 pristine 树跑 G3b：bash run_case.sh build-pristine/app_cpu ... --m=512 --n=256 --k=4 --cond=100 --seed=20261020 ⇒ sol_worst_rel=1.000e+00 margin=9920.606 bad_sol=1024 res_worst_rel=1.000e+00 margin=9768.398 bad_res=4 => FAIL，与 orig、fixed 三棵树逐位相同（evidence/g3b-pristine.log / g3b-orig-solo.log / g3b-fixed-solo.log）；G3a orig 与 fixed 亦逐位相同（margin=9925.997 bad_sol=1536，evidence/G3a.log / g3a-orig-solo.log）。B_n1 是已知 DMA 越界：[ERROR] ReportTensorSizeOverflow ... tensor size needs to be at least 128 bytes, while current tensor size is only 64 bytes（evidence/bn1-orig-solo.log）",
+    "判据3 附加探针：m=512 n=256 k=1 与 m=256 n=256 k=4 同样 sol 全 0（nf=0）⇒ 失败与 n≥256 的 solution 写回/UB 路径有关，与 k、m>n 无关；该缺陷属 v6 基线既有问题，不是本实例（零列/秩亏）修法引入（evidence/probe-g3b-k1.log / probe-n256.log）",
+    "判据3 零回归证明：同一 12 档用原 kernel 复跑（bash /tmp/vm3-L-16/batch12_orig.sh，APP=build-orig），summary 同样是 9 PASS/3 FAIL（G3a/G3b/B_n1）；用 python3 instances/L-16/evidence/compare12.py 去掉 wall_ms 后逐字比对两棵树的 [result] 行 ⇒ identical=12 different=0（evidence/regression-compare.json，原始日志 evidence/orig12/*.log 与 evidence/*.log），即修法对普通档输出零改变——这是『零回归』证据，但不改变判据 3 字面『12 档全 PASS』不成立的事实",
+    "纪律：未调用任何平台提交脚本/接口，未改 /home/wzh/go/cannjudge/lstsq 与其它实例目录；全部写操作限于 /tmp/vm3-L-16/* 与 instances/L-16/*；STOP 文件每步检查均不存在"
+  ],
+  "artifacts": [
+    "instances/L-16/result.json",
+    "instances/L-16/notes.md",
+    "instances/L-16/evidence/kernel-fix.diff",
+    "instances/L-16/evidence/harness-zerocol.diff",
+    "instances/L-16/evidence/zerocol-orig-m16n8k1.log",
+    "instances/L-16/evidence/zerocol-orig-m32n16k4-col0.log",
+    "instances/L-16/evidence/zerocol-fixed-m16n8k1.log",
+    "instances/L-16/evidence/zerocol-fixed-m32n16k4-col0.log",
+    "instances/L-16/evidence/cases12-summary.json",
+    "instances/L-16/evidence/regression-compare.json",
+    "instances/L-16/evidence/compare12.py",
+    "instances/L-16/evidence/batch12_orig.sh",
+    "instances/L-16/evidence/orig12/G3b.log",
+    "instances/L-16/evidence/batch12.sh",
+    "instances/L-16/evidence/summarize12.py",
+    "instances/L-16/evidence/g3b-pristine.log",
+    "instances/L-16/evidence/G3b.log",
+    "instances/L-16/evidence/G3a.log",
+    "instances/L-16/evidence/bn1-orig-solo.log",
+    "instances/L-16/evidence/probe-n256.log"
+  ],
+  "cost_tokens_est": 9000,
+  "notes": "零列/秩亏假设成立：整列 0 → nrm=0 → alpha=0、v=0、vtv=0，Householder 被 vtv>0 跳过（beta=inf 不出现），NaN/Inf 实际来自回代 x_j=ubX[j]/R[j][j]=x/0。修法（zeroCol 显式跳过 + R 对角置 0 + 回代 djj==0→x_j=0）使零列两例 nf=0 且 PASS，对非零列逐位等价。但判据 3 字面要求 12 档全 PASS，实测仅 9/12：G3a/G3b/B_n1 FAIL，且 pristine/orig/fixed 三棵树输出逐位相同（G3b sol margin=9920.606、bad_sol=1024；G3a margin=9925.997、bad_sol=1536），B_n1 为 DataCopyPad 128B>64B 越界——均为 v6 基线既有缺陷，非本修法引入。故按『任一条不满足即 FAIL』判 FAIL。（补充：notes/本地数值验收-20261017.md 7.2 的『12 档全 PASS』表紧接在 v2 三版对比之后，对应含迭代精化的 v2；当前 submit/code 头注释为 v6（UB 列缓冲），大 n 档回归未随之复核，这解释了记录与实测的差异——此句为文档时序推断，非本次实测结论。）"
+}

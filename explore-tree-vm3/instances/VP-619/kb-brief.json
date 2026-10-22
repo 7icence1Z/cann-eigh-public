@@ -1,0 +1,172 @@
+{
+ "query": "VP-619 VP-619 L7 · lstsq R=32 转置块（单变量验「DMA 次数↓ 是否反而变慢」） R=16 实测比 V228 慢 +29%（VP-604 预测 −10~−25%，预测反号）；若 R=32 仍慢，则「转置块行数越大越慢」（缓存/对齐效应），DMA 次数不是该段瓶颈。 J1 从 W24-V604-rtile 的 r32 目录取变体（已存在），核对与 V228 的 diff 只有 R 常量 2 行。\nJ2 语法/功能编译 rc=0；本地 dump 与 V228 bit 级相同（diff=0）。\nJ3 产 submit-candidate（campaign=lstsq，variant=W25-V619-r32），给出与 R=16 的同 shape time 对照表。\nJ4 判读规则：R=32 若 ≤ R=16 则「行数越大越慢」成立；若 > R=16 则 DMA 次数有效但收益被别的开销吃掉。\nnode_id=w25-l7-r32。\n 源：/home/wzh/go/cannjudge/lstsq/work/W24-V604-rtile/W24-V604-r32/code（已编译过）\n产出：/home/wzh/go/cannjudge/lstsq/work/W25-V619-r32/code（4 文件）\n编译/合规：bash /home/wzh/go/verimode3/tools/build_variant.sh <code> ",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W24:VP-604",
+   "claim": "V228 的 R（tile 行数==R 未分离）只有两处常量：L57 控 UB、L114 控 3 处转置循环步长。R=4/16/32：编译 rc=0，solution 与 V228 逐字节差异=0（sha256 同、residuals 同、含尾部块）⇒ 只改 DMA 分块不改数值。UB 6656/7680/11776/19968B≪196608B，R=32 不禁发。DMA 次数 4448/2224/1112/556，预期 R=16 −10~−25%、R=32 −15~−37.5%；R=4 负收益且写回 16B 非 32B 对齐（507035）。10-30% time 需真机 1 发/档。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 43
+    }
+   ],
+   "score": 0.201,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:lstsq:w25-l7-r32",
+   "claim": "裁决=采信（info_gain=mid）：R=32 990,877µs / R=16 990,951 / V228 991,098（Δ<0.03%）；pr 逐位不变；下一步：转置 DMA 非瓶颈；R 线关闭（supersedes w24-l4-rtile-scan）",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W25.json",
+     "line": null
+    }
+   ],
+   "score": 0.1118,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:VP-610",
+   "claim": "safe128（无 gm-ub-cache）基底重建行块 DMA 变体（VB 行整行 DataCopyPad + out 常驻 UB，54 行 diff）：编译 rc=0，CPU 域 4 shape（n=52/64/100、64b2 uplo=U）dump 与基底 bit 级一致（diff=0）。但上限不足：safe128 守护 n>128→return，tc2/5/8/11 恒 95µs；唯一真算的 n=64 backtransform 仅占≈5%，即使内层 6 次 GM 标量访问全清零也只≈−4.3%（131.7→126.1ms），达不到 ≥10% ⇒ 该路线在无缓存基底上同样无利，关闭。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 49
+    }
+   ],
+   "score": 0.0889,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W24:VP-609",
+   "claim": "eigh 无 const uint32_t R；转置块=M1DBacktransformGm 列块宽魔数 16(2487/2852)。R=4/16/32 编译 rc=0。n=200 UB 峰值 40128/59328/84928B，R=32 远低于 196608（余 56.8%），悬崖 R>96。DMA=n+ceil(n/R)(n-2)=10100/2774/1586；R16→R32 仅省 1.90MB(≤11.9ms)=75s 的 0.016% ⇒ 假设「time 主因=转置块 DMA 次数」否证（需 Δ>750ms 且单调）。n=256,b=4 双守卫 return(95µs/pr=0)。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 48
+    }
+   ],
+   "score": 0.1673,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:VP-603",
+   "claim": "V240 Axpy 向量化（+ubV[0,j) 清零）移植到 V228：编译 rc=0，solution+residuals dump 与 V228 逐位相同（1040B md5 1db025a3…，差异 0；另 2 组亦 0），diff 30 行。对齐：offset=0、512B 通过 CheckTensorAlignment，ubC[1] 负向对照 SIGABRT(addr 4708)。V228 同参数本地本就 FAIL（bad_sol=1 源自 lastslot 置 nk-1=0，去掉即 PASS），非移植回归；本地 wall_ms 反为基线 2 倍，time 与真机 pr 待真机。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 42
+    }
+   ],
+   "score": 0.1121,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:refuted-storage-medium-routes",
+   "claim": "已排除：UB 常驻缓存、VB 行 DMA、ZB 列 DMA 三条优化单次访问路线（在 eigh 上实测均负收益）；真机瓶颈是标量访存次数，应做算法级重组减少调用次数。",
+   "campaign": "lstsq",
+   "kind": "conclusion",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/lstsq-循环优化-下会话启动-20261017.md",
+     "line": 69
+    }
+   ],
+   "score": 0.1053,
+   "transfer": {
+    "to": "lstsq",
+    "scope": "performance",
+    "verdict": "portable"
+   }
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W25:VP-619",
+   "claim": "R=32 与 V228 仅差两行 R 常量(8u→32u)，编译 rc=0、UB 19968B、两 shape solution/residuals 逐位相同(diff=0)。R=32 真机 time 缺(实例不提交)⇒J4 未闭。只读实测 R=16 sum=990951µs vs pr 指纹相同的 V228 基线 991098µs，Δ=-0.015% ⇒ 否证「R=16 慢 +29%」(+78.4% 系对 V603-Axpy)；DMA 2224→1112 无收益 ⇒ 转置 DMA 非 lstsq 瓶颈。supersedes: wave:W24:lstsq:w24-l4-rtile-scan",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 58
+    }
+   ],
+   "score": 0.2175,
+   "transfer": null
+  },
+  {
+   "node_id": "eigh:transpose-tile-r-scan-plan",
+   "claim": "通过扫描const uint32_t R=4/16/32（在大case c2/c8与c0测试3发），可确认「转置块→DMA次数」是否为主因并由R=32验证UB悬崖。",
+   "campaign": "eigh",
+   "kind": "method",
+   "status": "observed",
+   "strength": "weak",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/03-性能设计/判题器机制复刻-lstsq-eigh-20261019.md",
+     "line": 158
+    }
+   ],
+   "score": 0.1482,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:lstsq:w24-l4-rtile-scan",
+   "claim": "裁决=存疑（info_gain=mid）：R 四档 bit 等价、DMA 4448→556、UB 19.9KB≪196.6KB；10–30% 待真机（VP-604/J4-ub-and-dma.md）；下一步：只发 R=16（弃 R=4，16B 非 32B 对齐 507035 风险），与 Axpy 合并 1 发",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W24.json",
+     "line": null
+    }
+   ],
+   "score": 0.0771,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [],
+ "kb": {
+  "cards": 224,
+  "edges": 100,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 4,
+  "refuted": 5,
+  "untested": 3,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

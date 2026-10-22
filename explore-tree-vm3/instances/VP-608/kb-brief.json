@@ -1,0 +1,136 @@
+{
+ "query": "VP-608 VP-608 B3 · 列均衡 ubS 双字 + invS 位掩码守卫 invS 的舍入/非有限是 nk-1 毒源的直接候选（只作用在 i=n-1 行） 本地两 shape PASS；invS 计算改双字，且 (bits&0x7F800000U)==0x7F800000U 时取 1.0f；\ndiff 局限在列均衡与回代缩放两段\n 基线 W32-V712；列均衡 ubS 用 hi/lo，invS 加位掩码守卫。\n",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W19:VP-306",
+   "claim": "列均衡+C 探针可组合且数值等价；C 仅变 2~16 ulp、C 端误差改善 ~1.44x，列均衡有效但收益在解端，毒值与列尺度弱相关。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 18
+    }
+   ],
+   "score": 0.1535,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W19:n06-colscale-probe",
+   "claim": "裁决=采信（info_gain=mid）：列均衡后 C 仅 ±2~16 ulp、C 端 ~1.44x 改善；毒值与列尺度弱相关。；下一步：并入列均衡主线，c11 真机 1 发待判。",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W19.json",
+     "line": null
+    }
+   ],
+   "score": 0.1518,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W23:VP-504",
+   "claim": "列均衡+置 nk-1=0 在 n*k=3072 复现 27-45 个超容差元素（≈平台 29），但按行均匀、按列不聚集（KS p=0.38-0.90，末 10 行 0-2 个）；单步残差校正与回代改行主序各只挪 ±3 个元素（净 -1/+1）⇒ c2 残余无结构性可修点，预期收益 0-1 个。副产物：dotdesc 与 axpy 逐位相同 ⇒ 只换循环嵌套顺序是 no-op，只有累加顺序改数值。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 75
+    }
+   ],
+   "score": 0.103,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W28:VP-664",
+   "claim": "CANN 9.0.0 的 camodel 覆盖实测：dav_3510（950PR）可启动（aclInit=0/setDevice=0/createCtx=0，soc_version=Ascend950PR_9589），但目标芯片 910B3 对应的 dav_2201 不可用（aclInit=500000、setDevice=107001）；在 dav_3510 下跑 ascend910b 自定义算子（aclnn）会在 setDevice 报 507033（模型/芯片不匹配）。⇒ camodel 不能替代 A2 验证 910B3 数值；aclnn runner 本身已编译通过（-lcust_op",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 71
+    }
+   ],
+   "score": 0.0616,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:VP-603",
+   "claim": "V240 Axpy 向量化（+ubV[0,j) 清零）移植到 V228：编译 rc=0，solution+residuals dump 与 V228 逐位相同（1040B md5 1db025a3…，差异 0；另 2 组亦 0），diff 30 行。对齐：offset=0、512B 通过 CheckTensorAlignment，ubC[1] 负向对照 SIGABRT(addr 4708)。V228 同参数本地本就 FAIL（bad_sol=1 源自 lastslot 置 nk-1=0，去掉即 PASS），非移植回归；本地 wall_ms 反为基线 2 倍，time 与真机 pr 待真机。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 42
+    }
+   ],
+   "score": 0.0538,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-614",
+   "claim": "eigh n=200 分块变体 W25-V614-n200tile 打包为 gate 候选：底 vN200opt(936c99bc)+R=80 行块搬，diff 5 hunk、数值核心零改动；tridiag DMA 59,697→1,068，batch 总 60,147→1,482(40.6×)，UB 179,328B；编译 rc=0、compliance 0 违规；b=1 seed=5 pr_V=1.0(0/40000)、seed=1 0.995075 同基线⇒块搬不改数值。整批预期 405-420s 超 181-412s 墙，真机 12/12 Fail⇒关闭 tridiag DMA 线。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 53
+    }
+   ],
+   "score": 0.0531,
+   "transfer": null
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W23:VP-501",
+   "claim": "golden 家族判定零额度不可判：G1(f64-SVD)==G1d==G2(f64-QR) 在 f32 输出逐位相同 ⇒ 1e-4/f32 框架下『SVD vs f64-QR』不可区分；签名复现三处硬失败（nk-1 本地无特殊性、c2 列均衡签名 CPU 不可复现、失配率仅在额外放大假设下对齐）⇒ INCONCLUSIVE。缺口：平台 c2/c8 原始 A/B 或随机种子（拿到即可同套脚本零额度定论）。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 72
+    }
+   ],
+   "score": 0.0677,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [],
+ "kb": {
+  "cards": 309,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 8,
+  "refuted": 3,
+  "untested": 1,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

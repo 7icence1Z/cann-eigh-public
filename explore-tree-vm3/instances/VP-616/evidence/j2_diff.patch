@@ -1,0 +1,70 @@
+--- submit/code/op_kernel/linalg_eigh.cpp	2026-10-20 09:42:42.592083921 +0800
++++ work/m4-compute-apply-20261016/cannlab-kit/variants/W25-V616-transtile/op_kernel/linalg_eigh.cpp	2026-10-20 15:46:25.731549552 +0800
+@@ -2517,13 +2517,53 @@
+ }
+ 
+ // [N200OPT-20261020] GM 上把 ZB 转置到 ZBT（行主序，行 c = 原列 c）。
+-//   仅用于 n>128 的 bkt：让“按列”的回溯变成连续行 DMA。标量 O(n²)，相对 115s 可忽略。
+-__aicore__ inline void TransposeGm(__gm__ float* gm, int64_t ZB, int64_t ZBT, int64_t n) {
+-    for (int64_t i = 0; i < n; ++i) {
++//   仅用于 n>128 的 bkt：让“按列”的回溯变成连续行 DMA。
++// [W25-V616-20261020] 行块 DataCopyPad：原实现 4n² 次 GM 标量访问（2 读 + 2 写 / 元素），
++//   改为「CB=8 列一块」：ZB 行整行 DMA→UB（blockLen=8n B/行）；UB 内标量转置；
++//   再按 ZBT 行分段 DMA 写回（blockLen=2·CB·4=64 B/段）。GM 标量 4n²→0，
++//   代价 2·n·CB×k 次 UB 标量 + n 次读 DMA + (n/CB)·n 次写 DMA。
++//   32B 对齐（n%4==0 时）：GM 读偏移 8n·i B；GM 写偏移 8(j·n+col0) B；UB 偏移 8n·c / 16(j·CB) B。
++__aicore__ inline void TransposeGm(const TfCtx& t, int64_t ZB, int64_t ZBT, int64_t n) {
++    __gm__ float* gm = t.gm;
++    const int64_t CB = 8;                       // 列块宽；写块 = CB*2*4 = 64 B（32B 对齐）
++    if ((n % CB) != 0 || t.ub2 == nullptr) {     // 兜底：非 8 倍数/无分块缓冲 → 原标量路径（逐位等价）
++        for (int64_t i = 0; i < n; ++i)
++            for (int64_t j = 0; j < n; ++j) {
++                gm[2 * (ZBT + j * n + i)]     = gm[2 * (ZB + i * n + j)];
++                gm[2 * (ZBT + j * n + i) + 1] = gm[2 * (ZB + i * n + j) + 1];
++            }
++        return;
++    }
++    LocalTensor<float> ub = *t.ub2;              // Bkt：(16n*2 + n*2) floats ⇒ 需 4·CB·n floats
++    GlobalTensor<float> gZB, gZBT;
++    gZB.SetGlobalBuffer(gm + 2 * ZB, 2 * n * n);
++    gZBT.SetGlobalBuffer(gm + 2 * ZBT, 2 * n * n);
++    const int64_t srcBase = 0;                   // CB × n TwoFloat（原行块）
++    const int64_t dstBase = 2 * CB * n;          // n × CB TwoFloat（转置后）
++    for (int64_t col0 = 0; col0 < n; col0 += CB) {
++        // 1) ZB 的 CB 行整行 DMA → UB（每行 1 次，blockLen = 8n B）
++        for (int64_t c = 0; c < CB; ++c) {
++            DataCopyExtParams cpIn(1, (uint32_t)(n * 2 * sizeof(float)), 0, 0, 0);
++            DataCopyPadExtParams<float> padIn(false, 0, 0, 0.0f);
++            DataCopyPad(ub[srcBase + 2 * c * n], gZB[2 * ((col0 + c) * n)], cpIn, padIn);
++        }
++        SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
++        WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
++        // 2) UB 内转置：dst[j][c] = src[c][j]（UB 域标量，不触 GM）
++        for (int64_t j = 0; j < n; ++j)
++            for (int64_t c = 0; c < CB; ++c) {
++                ub.SetValue(dstBase + 2 * (j * CB + c),     ub.GetValue(srcBase + 2 * (c * n + j)));
++                ub.SetValue(dstBase + 2 * (j * CB + c) + 1, ub.GetValue(srcBase + 2 * (c * n + j) + 1));
++            }
++        SetFlag<HardEvent::S_MTE3>(EVENT_ID0);
++        WaitFlag<HardEvent::S_MTE3>(EVENT_ID0);
++        // 3) ZBT 第 j 行 [col0, col0+CB) 段 DMA 写回（每行 1 次，blockLen = 64 B）
+         for (int64_t j = 0; j < n; ++j) {
+-            gm[2 * (ZBT + j * n + i)]     = gm[2 * (ZB + i * n + j)];
+-            gm[2 * (ZBT + j * n + i) + 1] = gm[2 * (ZB + i * n + j) + 1];
++            DataCopyExtParams cpOut(1, (uint32_t)(CB * 2 * sizeof(float)), 0, 0, 0);
++            DataCopyPad(gZBT[2 * (j * n + col0)], ub[dstBase + 2 * (j * CB)], cpOut);
+         }
++        SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
++        WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
+     }
+ }
+ 
+@@ -2777,7 +2817,7 @@
+     }
+     for (int64_t i = 0; i < n; ++i) Wout.SetValue(i, tf_get(t, DB + (i + 1)).hi);
+     // [N200OPT-20261020] n>128：dstedc 结算后把 ZB 转置到 ZBT，供 bkt 连续行 DMA
+-    if (ZBT >= 0 && t.gm != nullptr) TransposeGm(t.gm, ZB, ZBT, n);
++    if (ZBT >= 0 && t.gm != nullptr) TransposeGm(t, ZB, ZBT, n);
+     M1DBacktransform(t, (ZBT >= 0 ? ZBT : ZB), VB, TB2, n, Qout, SC3, qGm);
+ }
+ 

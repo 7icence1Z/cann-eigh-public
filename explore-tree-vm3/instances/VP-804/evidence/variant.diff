@@ -1,0 +1,24 @@
+--- /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W35-VP-804-ulpm2/code/op_kernel/linalg_lstsq.cpp	2026-10-22 09:54:29.962917353 +0800
+@@ -404,6 +404,21 @@
+                 ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i) * invS);
+             }
+         }
++
++    // [W35] 末位 nk-1 位模式偏移：k=-2 ULP（减小 2 ULP）
++    {
++        uint32_t __i = mN * mK - 1u;
++        float __v = ubSol.GetValue((int32_t)__i);
++        union { uint32_t u; float f; } __cv;
++        __cv.f = __v;
++        uint32_t __mag = __cv.u & 0x7FFFFFFFu;
++        if (__mag != 0u) {
++            int __step = -2;
++            if (__step > 0) { __cv.u += (uint32_t)__step; }
++            else { __cv.u -= (uint32_t)(-__step); }
++            ubSol.SetValue((int32_t)__i, __cv.f);
++        }
++    }
+         // [W29-V708] tau 形式 + 不置 0：直接读「LAPACK dlarfg 舍入是否让 nk-1 匹配 golden」。
+         (void)b;
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）

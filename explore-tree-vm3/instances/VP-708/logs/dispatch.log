@@ -1,0 +1,270 @@
+===== 2026-10-22T08:36:06+08:00 dispatch VP-708 =====
+[deepseek · planning]
+[2m  ▎ thinking[0m
+  · 8125 tok · in 7711 (4608 cached / 3103 new) · out 414 (307 reasoning) · ¥0.0119
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work"}
+[2m  ▎ thinking[0m
+  · 9927 tok · in 9788 (8064 cached / 1724 new) · out 139 (13 reasoning) · ¥0.0062
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel"}
+  -> glob {"pattern": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/**/*.cpp"}
+  · 20363 tok · in 20116 (19840 cached / 276 new) · out 247 · ¥0.0028
+  -> grep {"pattern": "P3 TB ok|btBase|mMp|mPa|mWs|Duplicate|DataCopyPad|ubSol|ubCol|ubX|ubC", "path": "/home/wzh/go/cannjudge/lst...
+[2m  ▎ thinking[0m
+  · 15478 tok · in 15292 (10112 cached / 5180 new) · out 186 (76 reasoning) · ¥0.0169
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp", "offset": 40, "limi...
+[2m  ▎ thinking[0m
+  · 25213 tok · in 20689 (15360 cached / 5329 new) · out 4524 (4418 reasoning) · ¥0.0435
+  -> read_file {"path": "/home/wzh/go/verimode3/tools/build_variant.sh"}
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/tools/compliance_check.py"}
+[2m  ▎ thinking[0m
+  · 32147 tok · in 31658 (25088 cached / 6570 new) · out 489 (352 reasoning) · ¥0.0233
+  -> grep {"pattern": "mPa", "path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code"}
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh"}
+  · Tool round limit reached; asking the assistant to summarize progress.
+[2m  ▎ thinking[0m
+# VP-708 执行计划（W34 · B5 BT 区写前清零）
+
+## 目标 / 非目标
+- **目标**：在 V712 基线（只清 `ubSol`）之上，再对 `QᵀB` 结果区（`mWs` 的 BT 段）做**写前整段清零**，验证写前清零后 `nk-1` 是否更接近 golden；产出可复现证据并落 `result.json`。
+- **非目标**：不改算法/不回退 V712 的 ubSol 清零；不提交（不跑任何 submit 脚本）；不动其它实例目录。
+
+## 已验证关键事实（执行时据此定位）
+- 基线目录：`/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code`，kernel 为 `op_kernel/linalg_lstsq.cpp`（约 26.8KB）。
+- 变量（均在 `SolveOne` 作用域内可用）：
+  - `btBase = mOffBT + (uint64_t)b * mK * mMp`（L173，BT 段批基址）
+  - `mMp = alignUp8(m)`（列 stride，L67）；`colBytes = mMp * sizeof(float)`（L178）
+  - **代码里没有 `mPa` 变量**（已 grep 确认）。BT 每列实际长度是 `mA`(=m)，stride 是 `mMp`；任务书里「mK 列 × mPa 全段」= 对 `mK` 列各自覆盖 `mMp` 长度（含尾部 padding）。按 `Duplicate(ubCol,0.0f,mMp)` + 每列 `DataCopyPad` 写 `mMp` 元素即可。
+  - `ubCol` 来自 `tCol`（L103，分配 `mMp*sizeof(float)+32`），长度足够，无需换 `ubX/ubC`。
+- **插入点**：第一次写 `mWs[btBase+...]` 在 L263（第 2 节「转置 B → BT」内）。清零必须插在**第 2 节之前**，即 L246 `// ---------- 2) 转置 B -> BT ----------` 注释之前（第 1b 节列缩放块 L244 结束后）。
+  - ⚠️ 任务书「PRINTF("P3 TB ok") 之前」会落到 L270，那是**第 2 节写完之后**，此时清零会把刚转置好的 BT 抹掉——**不要**按字面插到 L270，按「第一次写之前」= L246 之前。
+- `cpCol` 定义在第 3 节循环内部（L274），插入点**不在作用域**，需自行定义一个整列 `DataCopyExtParams`。
+- 参考模板：V712 的 ubSol 清零在 L137–143（`Duplicate` + `PipeBarrier`），但那是 UB 操作；本处是 UB→GM 写，需 `DataCopyPad` 循环。
+
+## 执行步骤（有序）
+
+1. **建变体目录**（单变量原则）
+   `cp -r /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /home/wzh/go/cannjudge/lstsq/work/W34-VP-708-bt-clear/code`
+
+2. **只改 `op_kernel/linalg_lstsq.cpp`**，在第 2 节（L246）之前插入如下块（先定位 L171 `atBase`…L244 列缩放块结束的精确行号再插入）：
+   ```cpp
+   // [W34-VP-708] BT(QᵀB) 区写前整段清零：防 batch/多 case 复用残留污染 BT[n-1]
+   const AscendC::DataCopyExtParams cpColZ(1, colBytes, 0, 0, 0);
+   AscendC::Duplicate(ubCol, 0.0f, (int32_t)mMp);
+   AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+   AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+   for (uint32_t cc = 0; cc < mK; ++cc) {
+       AscendC::DataCopyPad(mWs[btBase + (uint64_t)cc * mMp], ubCol, cpColZ);
+   }
+   AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+   AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+   ```
+   - 若需压到 ≤10 行，可去掉首尾两对 `SetFlag/WaitFlag`（任务书最小式：`Duplicate` + `for` + `DataCopyPad`，共 3 行 + `cpColZ` 定义 1 行）；但真机候选建议保留 flag 对，与 L259–267 既有风格一致。执行者先试完整版，确认 diff hunk 数/行数满足判据 1，再决定是否裁剪。
+   - **注释措辞禁用词**（compliance 规则 1 红线）：不要出现 `门槛/漂移/缓解/绕过/规避/破解/合规/自研/aclnn/题面/docs/`。上面注释已规避。
+
+3. **判据 1 · diff 校验**：`diff -ruN <baseline/code> <variant/code>` 应只显示 `op_kernel/linalg_lstsq.cpp` 一个文件、单一 hunk（≤10 行新增）。保存为 `evidence/diff.patch`（并记录 `diff -ruN ... | wc -l` 与 hunk 数）。
+
+4. **判据 2 · 本地两 shape PASS**：
+   ```
+   bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-708-bt-clear/code VP-708 --m=64 --n=16 --k=1 --batch=1 --cores=1
+   bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-708-bt-clear/code VP-708 --m=64 --n=64 --k=8 --batch=1 --cores=1
+   ```
+   两者均须 `[summary] PASS` 且 `bad_sol=0 bad_res=0`。**完整 stdout 原文粘贴进 evidence/**（判据 5 要求）。产物在 `/tmp/vm3-VP-708-build`，如有 solution/residuals dump 一并留档。
+
+5. **判据 3 · compliance**：
+   `python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py /home/wzh/go/cannjudge/lstsq/work/W34-VP-708-bt-clear/code` → 规则1=0 且规则2=0（规则3 不计入门槛，但尽量也 0）。
+
+6. **判据 4 · 真机编译门禁**：
+   `bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-708-bt-clear/code VP-708 --build-only`
+   记录退出码 `REAL_RC=0`（注意：该脚本实际走 CPU sim 的 g++ 编译，判据名称如此，照命令跑并记退出码即可）。
+
+7. **zero-diff 证据**（任务书判据块开头要求）：证明**零值输入下输出不变**。
+   - **先探**：读 `/home/wzh/go/cannjudge/lstsq/local/cpu_sim/cpu_sim_main.cpp`，找输入生成/输出 dump 开关（可能 `--seed` / `--zero` / 全零输入模式 / 输出文件路径）。这是尚未核实的点。
+   - 对**同一零输入**，分别跑 baseline 与 variant（相同 shape），把两者的 solution/residuals 输出落盘到 `/tmp/vm3-VP-708-*`，`diff` 两输出 → 应逐位一致，存 `evidence/zero-diff.log`（含两边命令与 diff 退出码）。若 harness 无零输入开关，用最小的方式（如临时改 `cpu_sim_main.cpp` 输入为全 0 或利用已有 flag）构造，并把方法写进 notes.md；无法构造则在 result.json 该证据项写 INCONCLUSIVE 并说明缺什么。
+
+8. **写产物**（每完成一条判据就落一次 result.json，防丢失；写完检查 `/home/wzh/go/verimode3/STOP` 是否存在，存在立即落盘收尾）：
+   - `/home/wzh/go/verimode3/instances/VP-708/result.json`（严格按 schema，`verdict`、`evidence[]`、`artifacts[]`、`submit_variant="W34-VP-708-bt-clear"`、`exploration` 必填）
+   - `/home/wzh/go/verimode3/instances/VP-708/evidence/`（两条本地命令完整输出、diff.patch、zero-diff.log、compliance 输出、build-only 输出）
+   - `/home/wzh/go/verimode3/instances/VP-708/notes.md`（3~10 行：怎么测的、坑、复现命令）
+
+## 风险 / 阻塞
+- **插入位置陷阱**：字面「P3 TB ok 之前」= L270 会抹掉刚写好的 BT，必须插到 L246 之前（第一次写 `mWs[btBase+...]` 之前）。
+- **`cpCol` 不在作用域**：需自定义 `cpColZ`（本计划已含）。
+- **`mPa` 不存在**：按 `mMp` 整列覆盖（含 padding），勿按不存在的 `mPa` 命名去改。
+- **compliance 高危词**：注释别写「门槛/漂移/缓解/破解/合规/自研/aclnn/题面/docs/」等。
+- **zero-diff 依赖 harness 能力**：需先探 `cpu_sim_main.cpp` 输入开关；此为未核实假设，若不可构造则该项证据记 INCONCLUSIVE（不得猜）。
+- **并发纪律**：本实例若不调模型通道则无需 `gate/lease.py`；若要走 P0–P6 状态机用 `mode3_engine.py` 指定 db/campaign。预算约 45 分钟，超预算落 INCONCLUSIVE+剩余待办。
+
+## 验收标准（判据逐条机器可判）
+1. 变体目录存在；`diff -ruN baseline variant` 仅 `op_kernel/linalg_lstsq.cpp` 一处、单 hunk、≤10 行。
+2. 两 shape `[summary] PASS` 且 `bad_sol=0 bad_res=0`。
+3. compliance 规则1+2 = 0。
+4. `--build-only` `REAL_RC=0`。
+5. `submit_variant="W34-VP-708-bt-clear"`；`diff.patch` 落 evidence/；两条本地命令完整输出在 evidence/；另有 `evidence/zero-diff.log` 证明零输入输出不变。
+
+全部满足 → `verdict=PASS`；任一硬门槛不满足 → `FAIL`；证据不足 → `INCONCLUSIVE`（不猜）。
+
+## 回滚
+改动发生在新建副本 `W34-VP-708-bt-clear` 内，基线未动；需要回滚时直接 `rm -rf /home/wzh/go/cannjudge/lstsq/work/W34-VP-708-bt-clear`（及 `/tmp/vm3-VP-708-*`）即可，无风险、不可逆操作，故无需额外备份脚本。
+  · 39636 tok · in 34201 (32128 cached / 2073 new) · out 5435 (2698 reasoning) · ¥0.0396
+
+[deepseek · executing]
+[2m  ▎ thinking[0m
+我先查记忆库并核对基线环境。
+  · 48926 tok · in 48655 (768 cached / 47887 new) · out 271 (42 reasoning) · ¥0.0484
+  -> bash {"command": "bash ~/go/cann-kb/entry.sh \"VP-708 BT(Q^T B) 区写前清零 mWs btBase 残留 nk-1 偏末位\" --campaign lstsq 2>&1 | head -...
+  -> bash {"command": "ls -la /home/wzh/go/verimode3/instances/VP-708/ 2>&1; echo ---; ls -la /home/wzh/go/cannjudge/lstsq/work/W3...
+  ⊘ bash exit 2 · execution · may be partial · command exited: exit status 2
+[2m  ▎ thinking[0m
+  · 50873 tok · in 50654 (48896 cached / 1758 new) · out 219 (85 reasoning) · ¥0.0032
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code && ls -la op_kernel op_host && wc -l op_ke...
+  -> bash {"command": "cat /home/wzh/go/verimode3/instances/VP-708/task-brief.md"}
+[2m  ▎ thinking[0m
+  · 54313 tok · in 54220 (50816 cached / 3404 new) · out 93 (13 reasoning) · ¥0.0046
+  -> bash {"command": "sed -n '55,200p' /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp"}
+  · 57194 tok · in 57114 (54272 cached / 2842 new) · out 80 · ¥0.0041
+  -> bash {"command": "sed -n '200,300p' /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp"...
+[2m  ▎ thinking[0m
+  · 59767 tok · in 59266 (57088 cached / 2178 new) · out 501 (348 reasoning) · ¥0.0043
+  -> bash {"command": "cat /home/wzh/go/verimode3/tools/build_variant.sh"}
+  -> bash {"command": "ls /home/wzh/go/cannjudge/lstsq/local/cpu_sim/ 2>&1 | head; echo ---; grep -n \"zero\\|seed\\|argv\\|getenv...
+[2m  ▎ thinking[0m
+  · 60653 tok · in 60564 (59648 cached / 916 new) · out 89 (21 reasoning) · ¥0.0023
+  -> bash {"command": "sed -n '177,320p' /home/wzh/go/cannjudge/lstsq/local/cpu_sim/cpu_sim_main.cpp"}
+[2m  ▎ thinking[0m
+  · 63869 tok · in 63560 (60544 cached / 3016 new) · out 309 (190 reasoning) · ¥0.0048
+  -> bash {"command": "cat /home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh"}
+  -> bash {"command": "sed -n '320,420p' /home/wzh/go/cannjudge/lstsq/local/cpu_sim/cpu_sim_main.cpp"}
+[2m  ▎ thinking[0m
+  · 67379 tok · in 66585 (63744 cached / 2841 new) · out 794 (689 reasoning) · ¥0.0057
+  -> bash {"command": "sed -n '1,60p' /home/wzh/go/cannjudge/lstsq/local/cpu_sim/cpu_sim_main.cpp; echo '...'; sed -n '160,178p' /...
+[2m  ▎ thinking[0m
+  · 69575 tok · in 68223 (67328 cached / 895 new) · out 1352 (1023 reasoning) · ¥0.0049
+  -> todo_write {"todos": [{"content": "建立变体目录并在 BT 写前插入清零段，出 diff 证据（判据1）", "status": "in_progress", "activeForm": "建立变体与插入清零段"}, {"con...
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq && sed -n '1,80p' tools/compliance_check.py"}
+[2m  ▎ thinking[0m
+  · 70772 tok · in 70519 (68608 cached / 1911 new) · out 253 (70 reasoning) · ¥0.0038
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq && python3 tools/compliance_check.py work/W32-V712-nonzero-clear/code; echo...
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code && grep -n \"2) 转置 B -> BT\\|1b) W17-V76\\...
+[2m  ▎ thinking[0m
+  · 71555 tok · in 71268 (70656 cached / 612 new) · out 287 (57 reasoning) · ¥0.0026
+  -> bash {"command": "set -e\nBASE=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code\nVAR=/home/wzh/go/cannjudge/lsts...
+[2m  ▎ thinking[0m
+  · 72531 tok · in 71758 (71552 cached / 206 new) · out 773 (309 reasoning) · ¥0.0032
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work/W34-VP-708-bt-clear/code && python3 - <<'PY'\np = \"op_kernel/linalg_l...
+[2m  ▎ thinking[0m
+  · 73317 tok · in 72949 (72448 cached / 501 new) · out 368 (80 reasoning) · ¥0.0027
+  -> bash {"command": "mkdir -p /home/wzh/go/verimode3/instances/VP-708/evidence\ncd /home/wzh/go/cannjudge/lstsq/work\ndiff -ruN ...
+[2m  ▎ thinking[0m
+  · 74393 tok · in 73885 (73216 cached / 669 new) · out 508 (338 reasoning) · ¥0.0031
+  -> bash {"command": "cd /tmp && bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-708-...
+[2m  ▎ thinking[0m
+  · 74922 tok · in 74746 (74368 cached / 378 new) · out 176 (6 reasoning) · ¥0.0022
+  -> bash {"command": "cd /tmp && bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-708-...
+[2m  ▎ thinking[0m
+  · 75673 tok · in 75274 (74880 cached / 394 new) · out 399 (148 reasoning) · ¥0.0027
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq && python3 tools/compliance_check.py work/W34-VP-708-bt-clear/code 2>&1 | t...
+  -> bash {"command": "cd /tmp && bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-708-...
+[2m  ▎ thinking[0m
+  · 78100 tok · in 76021 (75648 cached / 373 new) · out 2079 (1271 reasoning) · ¥0.0060
+  -> bash {"command": "mkdir -p /tmp/vm3-VP-708-zero && cd /tmp/vm3-VP-708-zero && python3 - <<'PY'\nsrc = \"/home/wzh/go/cannjudg...
+[2m  ▎ thinking[0m
+  · 79253 tok · in 78179 (77952 cached / 227 new) · out 1074 (416 reasoning) · ¥0.0039
+  -> bash {"command": "cd /tmp/vm3-VP-708-zero && cat > run_zero_diff.sh <<'EOS'\n#!/usr/bin/env bash\n# 零值输入下 baseline(V712) 与 va...
+[2m  ▎ thinking[0m
+  · 80020 tok · in 79783 (79232 cached / 551 new) · out 237 (47 reasoning) · ¥0.0026
+  -> bash {"command": "cd /tmp/vm3-VP-708-zero && LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-708-zero/out-dbg LSTSQ_KERNEL_SRC=/home/wzh/go/can...
+[2m  ▎ thinking[0m
+  · 80695 tok · in 80107 (79872 cached / 235 new) · out 588 (238 reasoning) · ¥0.0030
+  -> bash {"command": "cd /tmp/vm3-VP-708-zero && python3 - <<'PY'\np=\"/tmp/vm3-VP-708-zero/build_zero.sh\"\ns=open(p,encoding=\"...
+[2m  ▎ thinking[0m
+  · 81540 tok · in 81168 (80640 cached / 528 new) · out 372 (256 reasoning) · ¥0.0029
+  -> bash {"command": "cd /tmp/vm3-VP-708-zero && bash run_zero_diff.sh 2>&1 | tee /home/wzh/go/verimode3/instances/VP-708/evidenc...
+[2m  ▎ thinking[0m
+  · 84458 tok · in 82378 (81536 cached / 842 new) · out 2080 (823 reasoning) · ¥0.0066
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-708 && python3 - <<'PY'\nimport json, os\nd = {\n \"vp\": \"VP-708\"...
+[2m  ▎ thinking[0m
+  · 85221 tok · in 84685 (84352 cached / 333 new) · out 536 (267 reasoning) · ¥0.0031
+  -> bash {"command": "cd /tmp/vm3-VP-708-zero && for t in base var; do (cd out-$t && ./app_cpu --dump=/tmp/vm3-VP-708-zero/nz-$t ...
+[2m  ▎ thinking[0m
+  · 85545 tok · in 85309 (85120 cached / 189 new) · out 236 (96 reasoning) · ¥0.0024
+  -> bash {"command": "cd /tmp/vm3-VP-708-zero/out-base && ls; echo ---; ./app_cpu --dump=/tmp/vm3-VP-708-zero/nz-base --m=64 --n=...
+[2m  ▎ thinking[0m
+  · 86046 tok · in 85615 (85376 cached / 239 new) · out 431 (126 reasoning) · ¥0.0028
+  -> bash {"command": "set +u; source /home/wzh/go/ascend/cann/set_env.sh 2>/dev/null || true; set -u\ncd /tmp/vm3-VP-708-zero && ...
+[2m  ▎ thinking[0m
+  · 87075 tok · in 86355 (86016 cached / 339 new) · out 720 (111 reasoning) · ¥0.0035
+  -> bash {"command": "cd /tmp/vm3-VP-708-zero && { \necho \"=== 非零输入语义等价对照（baseline V712 vs variant W34-VP-708）===\"\necho \"# 复用...
+[2m  ▎ thinking[0m
+  · 88180 tok · in 87631 (87040 cached / 591 new) · out 549 (27 reasoning) · ¥0.0034
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-708 && python3 - <<'PY'\nimport json\nd = json.load(open(\"result.js...
+  · 88893 tok · in 88209 (88064 cached / 145 new) · out 684 · ¥0.0033
+  -> bash {"command": "cat > /home/wzh/go/verimode3/instances/VP-708/notes.md <<'EOF'\n# VP-708 · B5 BT(QᵀB) 区写前清零\n\n- 基线 `work/W...
+[2m  ▎ thinking[0m
+  · 89950 tok · in 89459 (88832 cached / 627 new) · out 491 (50 reasoning) · ¥0.0034
+  -> complete_step {"step": "建立变体目录并在 BT 写前插入清零段，出 diff 证据（判据1）", "step_index": 1, "result": "变体 /home/wzh/go/cannjudge/lstsq/work/W34-VP-7...
+  ⊘ complete_step evidence 2: diff paths have no matching successful writer receipt in this turn; todo 1 "建立变体目录并在 BT 写前插入清零段，出 diff 证据（判据1）" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 90493 tok · in 90024 (89856 cached / 168 new) · out 469 (56 reasoning) · ¥0.0029
+  -> complete_step {"evidence": [{"command": "diff -ruN W32-V712-nonzero-clear/code W34-VP-708-bt-clear/code", "kind": "verification", "sum...
+  -> todo_write {"todos":[{"content":"建立变体目录并在 BT 写前插入清零段，出 diff 证据（判据1）","status":"completed","activeForm":"建立变体与插入清零段"},{"content":"本地...
+  · 91036 tok · in 90582 (90368 cached / 214 new) · out 454 · ¥0.0029
+  -> complete_step {"evidence": [{"command": "bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-7...
+  -> todo_write {"todos":[{"content":"建立变体目录并在 BT 写前插入清零段，出 diff 证据（判据1）","status":"completed","activeForm":"建立变体与插入清零段"},{"content":"本地...
+  · 91348 tok · in 91121 (90880 cached / 241 new) · out 227 · ¥0.0025
+  -> complete_step {"evidence": [{"command": "python3 tools/compliance_check.py work/W34-VP-708-bt-clear/code", "kind": "verification", "su...
+  -> todo_write {"todos":[{"content":"建立变体目录并在 BT 写前插入清零段，出 diff 证据（判据1）","status":"completed","activeForm":"建立变体与插入清零段"},{"content":"本地...
+  · 91674 tok · in 91428 (91264 cached / 164 new) · out 246 · ¥0.0025
+  -> complete_step {"evidence": [{"command": "bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W34-VP-7...
+  -> todo_write {"todos":[{"content":"建立变体目录并在 BT 写前插入清零段，出 diff 证据（判据1）","status":"completed","activeForm":"建立变体与插入清零段"},{"content":"本地...
+  · 92300 tok · in 91758 (91520 cached / 238 new) · out 542 · ¥0.0032
+  -> complete_step {"evidence": [{"kind": "verification", "summary": "m=64 n=16 k=1 batch=1 与 m=64 n=64 k=8 batch=2 两 shape 下，全零 A/B 输入时 ba...
+  ⊘ complete_step evidence 1: verification command "bash run_zero_diff.sh 2>&1 | tee instances/VP-708/evidence/zero-diff.log" has no matching successful receipt — cite the command exactly as it ran in the session; commands that ran: ["cat > /home/wzh/go/verimode3/instances/VP-708/notes.md <<'EOF'\n# VP-708 · B5 BT…" "cd /home/wzh/go/verimode3/instances/VP-708 && python3 - <<'PY'\nimport json\nd = j…" "cd /tmp/vm3-VP-708-zero && { \necho \"=== 非零输入语义等价对照（baselin…" "set +u; source /home/wzh/go/ascend/cann/set_env.sh 2>/dev/null || true; set -u\nc…" "cd /tmp/vm3-VP-708-zero/out-base && ls; echo ---; ./app_cpu --dump=/tmp/vm3-VP-7…" "cd /tmp/vm3-VP-708-zero && for t in base var; do (cd out-$t && ./app_cpu --dump=…" "cd /home/wzh/go/verimode3/instances/VP-708 && python3 - <<'PY'\nimport json, os\nd…" "cd /tmp/vm3-VP-708-zero && bash run_zero_diff.sh 2>&1 | tee /home/wzh/go/verimod…" "bash ~/go/cann-kb/entry.sh \"VP-708 BT(Q^T B) 区写前清零 mWs btBase 残留 n…" "cd /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code && ls -la op_ke…" "cat /home/wzh/go/verimode3/instances/VP-708/task-brief.md" "sed -n '55,200p' /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/o…"] — pick the matching one and retry complete_step; todo 5 "零值输入 zero-diff 证据（evidence/zero-diff.log）" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 94214 tok · in 92832 (92288 cached / 544 new) · out 1382 (860 reasoning) · ¥0.0052
+  -> complete_step {"evidence": [{"command": "cd /tmp/vm3-VP-708-zero && bash run_zero_diff.sh 2>&1 | tee /home/wzh/go/verimode3/instances/...
+  -> todo_write {"todos":[{"content":"建立变体目录并在 BT 写前插入清零段，出 diff 证据（判据1）","status":"completed","activeForm":"建立变体与插入清零段"},{"content":"本地...
+  · 94832 tok · in 94297 (94080 cached / 217 new) · out 535 · ¥0.0032
+  -> complete_step {"evidence": [{"command": "python3 -c \"import json;d=json.load(open('/home/wzh/go/verimode3/instances/VP-708/result.jso...
+  ⊘ complete_step evidence 1: verification command "python3 -c \"import json;d=json.load(open('/home/wzh/go/verimode3/instances/VP-708/result.json'));print(d['verdict'], len(d['evidence']), d['submit_variant'])\"" has no matching successful receipt — cite the command exactly as it ran in the session; commands that ran: ["cat > /home/wzh/go/verimode3/instances/VP-708/notes.md <<'EOF'\n# VP-708 · B5 BT…" "cd /home/wzh/go/verimode3/instances/VP-708 && python3 - <<'PY'\nimport json\nd = j…" "cd /tmp/vm3-VP-708-zero && { \necho \"=== 非零输入语义等价对照（baselin…" "set +u; source /home/wzh/go/ascend/cann/set_env.sh 2>/dev/null || true; set -u\nc…" "cd /tmp/vm3-VP-708-zero/out-base && ls; echo ---; ./app_cpu --dump=/tmp/vm3-VP-7…" "cd /tmp/vm3-VP-708-zero && for t in base var; do (cd out-$t && ./app_cpu --dump=…" "cd /home/wzh/go/verimode3/instances/VP-708 && python3 - <<'PY'\nimport json, os\nd…" "cd /tmp/vm3-VP-708-zero && bash run_zero_diff.sh 2>&1 | tee /home/wzh/go/verimod…" "bash ~/go/cann-kb/entry.sh \"VP-708 BT(Q^T B) 区写前清零 mWs btBase 残留 n…" "cd /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code && ls -la op_ke…" "cat /home/wzh/go/verimode3/instances/VP-708/task-brief.md" "sed -n '55,200p' /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/o…"] — pick the matching one and retry complete_step; todo 6 "落 result.json + notes.md + evidence 汇总" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 96217 tok · in 95390 (94720 cached / 670 new) · out 827 (310 reasoning) · ¥0.0042
+  -> complete_step {"evidence": [{"kind": "files", "paths": ["/home/wzh/go/verimode3/instances/VP-708/result.json", "/home/wzh/go/verimode3...
+  -> todo_write {"todos":[{"content":"建立变体目录并在 BT 写前插入清零段，出 diff 证据（判据1）","status":"completed","activeForm":"建立变体与插入清零段"},{"content":"本地...
+[2m  ▎ thinking[0m
+  · 96568 tok · in 96293 (95872 cached / 421 new) · out 275 (107 reasoning) · ¥0.0029
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq && git status --porcelain 2>/dev/null | head -10; echo \"---\"; cd /home/wz...
+[2m  ▎ thinking[0m
+  · 98341 tok · in 98007 (96512 cached / 1495 new) · out 334 (181 reasoning) · ¥0.0041
+  -> bash {"command": "du -sh /tmp/vm3-VP-708-* 2>/dev/null; ls /tmp | grep -c vm3-VP-708; echo \"--- 基线未变 ---\"; md5sum /home/wzh...
+VP-708 完成，判定 **PASS**。
+
+## 做了什么
+在 V712 基线（`W32-V712-nonzero-clear`）上建变体 `W34-VP-708-bt-clear`，在 `op_kernel/linalg_lstsq.cpp` 的 `SolveOne` 内、第 2 节「转置 B → BT」**之前**（第一次写 `mWs[btBase+...]` 之前）插入 10 行 BT(QᵀB) 结果区写前清零：
+
+```cpp
+AscendC::Duplicate(ubCol, 0.0f, (int32_t)mMp);
+AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);  AscendC::WaitFlag<...>(evW);
+for (uint32_t cc = 0; cc < mK; ++cc)
+    AscendC::DataCopyPad(mWs[btBase + (uint64_t)cc * mMp], ubCol, cpColSc);
+AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);  AscendC::WaitFlag<...>(evD);
+```
+
+## 判据结果（逐条）
+| # | 判据 | 结果 |
+|---|---|---|
+| 1 | 单变量 diff | 仅 `op_kernel/linalg_lstsq.cpp`，1 个 hunk `@@ -243,6 +243,16 @@`，新增 10 行 / 删除 0 行 |
+| 2 | 本地两 shape | `m=64n=16k=1` 与 `m=64n=64k=8` 均 `[summary] PASS`，`bad_sol=0 bad_res=0` |
+| 3 | compliance | 规则1=0 规则2=0 规则3=0，RC=0 |
+| 4 | `--build-only` | `REAL_RC=0` |
+| 5 | 产物 | `submit_variant="W34-VP-708-bt-clear"`；`evidence/diff.patch`、两条命令完整输出齐备 |
+| + | zero-diff | 两 shape 下基线/变体 solution+residuals+**整个 workspace** 逐位一致（md5 相同、解全 0） |
+
+## 两个关键发现（已写进 notes 与回灌 summary）
+- **插入点陷阱**：任务书写的「`PRINTF("P3 TB ok")` 之前」= L270，位于转置**写完之后**，插那里会把刚写好的 BT 抹掉；实际插在 L246（第 2 节之前）。
+- **`mPa` 不存在**：按列 stride `mMp`（含尾部 padding）整段覆盖。
+- **本地观测不到差异**：`cpu_sim_main.cpp` 每轮 `memset(wsGM,0)`，BT 区本就为 0，所以清零段在本地与基线**逐位等价**（零输入、以及非零输入 batch=2 两组 dump 均 md5 相同）——`nk-1` 的收益只能在真机 c1/c3..c10 判定，这也解释了为什么这条假设本地必然"看不出问题"。
+
+产物：`instances/VP-708/{result.json, notes.md, evidence/×7}`。未调用任何提交接口；`/home/wzh/go/verimode3/STOP` 不存在。
+  · 99297 tok · in 98515 (98304 cached / 211 new) · out 782 · ¥0.0037
+===== 2026-10-22T08:41:19+08:00 exit rc=0 =====

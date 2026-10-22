@@ -1,0 +1,50 @@
+{
+  "vp": "VP-307",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 build/reproduce: cp instances/VP-307/evidence/dump_curve.cpp /tmp/vm3-VP-307-work/ && g++ -std=c++17 -O2 -ffp-contract=off -fno-fast-math dump_curve.cpp -o dump_curve && ./dump_curve --dir=/tmp/vm3-VP-206-dump/d_n64_m128 --m=128 --n=64 --k=4 --out=c64.json --txt=c64.txt (same for d_n128_m256 --m=256 --n=128 and d_n64_m128_cond1e6; inputs are VP-206's dumped A.f32/B.f32, seed=20261017)",
+    "J1 f32 replica fidelity on every shape (the step-dumping copy is still the kernel): bit_mismatch=0/256 (n64_m128), 0/512 (n128_m256), 0/256 (n64_m128_cond1e6) vs CPU-sim sol.f32, max_abs=0.000e+00 => the per-step curve is produced by bit-exact kernel arithmetic",
+    "J1 reference validity: normalized-v f64 vs long-double same-sequence, last row colnorm-normalized max = 3.07e-17 / 5.30e-17 / 1.54e-16; VP-206 harness HouseholderLstsq64 (unnormalized v, beta=2/vtv) vs normalized-v f64, column max = 7.37e-16 / 7.06e-16 / 3.99e-16 => f64 reference itself is exact to 1e-16",
+    "J2 n=64 (m=128,k=4,cond=100): column-L2 relative error e_colnorm(j) = 3.735e-08 (j=0) -> 1.992e-07 (j=32) -> 3.346e-07 (j=63), growth 8.96x over 64 steps, linear fit R2=0.9695, slope 3.694e-09/step (evidence/error_curve.json .shapes.n64_m128_cond100.steps)",
+    "J2 n=128 (m=256,k=4,cond=100): e_colnorm(j) = 2.710e-08 (j=0) -> 2.570e-07 (j=64) -> 3.693e-07 (j=127), growth 13.63x, linear fit R2=0.9606, slope 2.582e-09/step; n=64 cond=1e6: 3.735e-08 -> 2.963e-07, R2=0.8784",
+    "J2 maximum-jump step: n=64 j*=0 with delta=+3.735e-08, which is a boundary artifact (e_before=0, ratio_to_median=8.12); n=128 j*=76 with delta=+2.781e-08, ratio_to_median=11.85; max|delta|/mean|delta| = 5.34 / 7.11 / 5.69 and only 1 / 2 / 1 steps exceed 5x the mean step => no order-of-magnitude jump anywhere, the curve is a near-linear ramp",
+    "J3 v_hat normalization evidence: vrest_frac = sqrt(sum_{i>j} V_i^2) with V normalized, i.e. the fraction of the Householder vector living in the residual rows, is ~0.70 at essentially every step (0.7017 at j=0, 0.6656 at j=63 for n=64; 0.7017 at j=76, 0.6869 at j=127 for n=128) because m/n=2; V_j stays O(1) (0.712, -0.746, -0.712, -0.727); nv/nrm = 1.425 (j=0) / 1.493 (j=63)",
+    "J3 w magnitude evidence: w_last/||C_col|| = 0.270 (j=0), 0.0235 (j=63 n64), 0.295 (j=76 n128), 0.334 (row argmax 100 n128); |w_last| = 1.116, 0.085, 1.966, 2.144; every w is a compensated (tsum_add) dot product over m-j = 65..129 terms",
+    "J3 c magnitude evidence: ||C_col|| (last column, rows 0..n-1) = 4.125 -> 3.617 (n64) and 6.660 (n128); final C[n-1][k-1]: n64 f32=-5.322058797e-01 vs f64=-5.322063887e-01 (abs 5.090e-07, rel 9.565e-07, colnorm 1.407e-07), n128 f32=2.551617026e-01 vs f64=2.551616201e-01 (abs 8.251e-08, rel 3.234e-07, colnorm 1.312e-08)",
+    "J3 mechanism quantification (this is the injection step, not one j but every j): per-step error injected into row j's update, d_upd_err[j] = (f32 row-j update error) / ||C_col||, has mean 3.78e-08 (n64) / 3.21e-08 (n128) / 3.35e-08 (n64 cond1e6) and max 1.63e-07@j62 / 1.17e-07@j118 / 1.28e-07@j27; corr(final row error, |d_upd_err[that row's freezing step]|) = 0.665 / 0.723 / 0.753, while corr(final row error, resid_err) is only 0.413 / 0.369 / 0.059",
+    "J3 last-step coupling detail (n=64): at j=63 d_upd_err=1.443e-07 and the residual-row coupling bound 2|V_j|*resid_err(before) = 2*0.746*4.067e-07 = 6.07e-07, observed/bound = 0.24; e_n1 jumps 3.508e-09 -> 1.407e-07 (40.1x). But n=128 j=127 shows only 1.3x (d_upd_err=3.37e-09, resid_before=3.94e-07) => the 40x is data/shape-specific, not a general last-step amplifier",
+    "J4 no single step dominates: single_step_injection[j] (f64 everywhere except step j in f32) max/sum = 0.051 (n64), 0.025 (n128), 0.067 (n64 cond1e6); top injections 1.930e-08@j53 / 1.104e-08@j47 / 2.965e-08@j63 against totals 3.774e-07 / 4.427e-07 / 4.439e-07",
+    "J4 single-step protection is unstable and therefore infeasible: n64 baseline 1.407e-07, best 2.538e-08@j0 (82.0% reduction) but median reduction only 11.7%; n128 baseline 1.312e-08, best 1.097e-09@j49 (91.6%) but median -26.4% (worse than baseline) and worst 7.217e-08 (5.5x baseline); n64 cond1e6 best 3.307e-09@j1 (88.8%) with median 0.0%; the optimal j moves 0/2 -> 49 -> 1 across shapes => 单步保护不可行",
+    "J4 explicit statement: the error is uniform accumulation (linear ramp R2=0.96, every step injects a comparable 3.2-3.8e-08 mean, no step above 7.7x mean), so there is no single injection step to protect; the fix must be applied along the whole Householder RHS sweep",
+    "J5 n0x experiment recommendation (1 shot, no single-step variant): keep V (normalized v_hat) and AT in f32 with the existing tsum_add, but store and update the RHS columns C in two-float (hi/lo f32) inside the Householder loop, i.e. C = C_hi + C_lo with compensated C = C - V*w; cost ~2x flops on the k-column B path plus one extra k*mp buffer; predicted: each update rounding drops from 2^-24 to ~2^-48, removing the dominant per-step injection d_upd_err ~3e-08 and taking the accumulated 3.3e-07 to <=1e-08",
+    "J5 acceptance criteria for the 1-shot run: |C32 - C64| colnorm <= 1e-7 and final C[n-1] rel error <= 1e-6 on n64_m128 and n128_m256, no new hard target (|dx| > 1e-4 + 1e-4|x64|) at n=200,k=4,m=200 cond=1e6, and kernel time growth <= 1.5x; do NOT spend the shot on a single-step (j*) two-float patch because j* is not identifiable (n64 j*=0 is a boundary artifact, n128 j*=76 has ratio 11.85 and inject[76] is not the maximum)",
+    "scope/compliance: read-only on instances/VP-206 (only copied), writes only under /tmp/vm3-VP-307-work and instances/VP-307; no platform submission, no model channel, cost_tokens_est=0; STOP absent at every checkpoint"
+  ],
+  "artifacts": [
+    "instances/VP-307/evidence/error_curve.json",
+    "instances/VP-307/evidence/dump_curve.cpp",
+    "instances/VP-307/evidence/c64.json",
+    "instances/VP-307/evidence/c128.json",
+    "instances/VP-307/evidence/c64c.json",
+    "instances/VP-307/evidence/curve_n64_m128_cond100.txt",
+    "instances/VP-307/evidence/curve_n128_m256_cond100.txt",
+    "instances/VP-307/evidence/curve_n64_m128_cond1e6.txt",
+    "instances/VP-307/evidence/summary.json",
+    "instances/VP-307/evidence/summary.txt",
+    "instances/VP-307/evidence/j3.json",
+    "instances/VP-307/evidence/show.py",
+    "instances/VP-307/evidence/summarize.py",
+    "instances/VP-307/evidence/j3.py",
+    "instances/VP-307/evidence/run.sh",
+    "instances/VP-307/notes.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "Hypothesis verdict: REFUTED. C[n-1][k-1] error is NOT produced by one amplified Householder step; it is a uniform accumulation of per-step RHS-update rounding (linear ramp R2=0.96, mean per-step injection 3.2-3.8e-08, max single-step injection only 2.5-6.7% of the total). The structural reason is that m/n=2 keeps vrest_frac ~0.70 at every step, so every Householder vector carries ~70% of its energy in the residual rows and every step's compensated w dot product (65..129 terms) injects the same order of error into the current row. The 40x jump of e_n1 at j=63 for n=64 is a data-specific coupling of residual-row error into the last row (d_upd_err 1.44e-07 vs bound 6.07e-07, ratio 0.24) and disappears at n=128 (1.3x), so it cannot be used as a repair target. Consequence for W19: single-step two-float protection is infeasible; the next shot should make the C (RHS) storage/update two-float across the whole Householder sweep.",
+  "exploration": {
+    "node_id": "n07-c-pollution",
+    "parent": "n-k3-c-last",
+    "status": "done",
+    "card": "explore/lstsq/n07-c-pollution.md",
+    "summary": "C[n-1][k-1] 误差非单步放大而是每步 RHS 更新舍入的均匀累积（线性 R2=0.96，单步注入最大仅占 2.5-6.7%），j* 不可识别，单步保护不可行，应改全程 two-float C 更新。"
+  }
+}

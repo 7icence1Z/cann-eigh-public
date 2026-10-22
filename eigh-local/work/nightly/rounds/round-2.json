@@ -1,0 +1,50 @@
+{
+ "round": 2,
+ "ts": "2026-10-14T23:24:27",
+ "dry": true,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "本轮只做一件事：把 n>50 的 GM workspace 分片改成 host/kernel 同源的 32B 对齐切片，并把 n>128 的 return 上界改为 n>256；同时用 n=128 canary 门禁先证明/修复已知整列损坏。具体：host tiling 按 C=min(batch, coreNum) 设置 blockDim；rawPerBatch=(14*n*n+25*n+208)*4+1392；perBatch=align_up(rawPerBatch,512)；batchesPerCore=ceil(batch/C)；perCore=align_up(perBatch*batchesPerCore+512,512)；workspaceBytes=C*perCore；host 若 n>256 或 workspaceBytes>EIGH_GM_BUDGET(建议192MB) 则不启动/回退。kernel 端：n>256 return；n>50 复用现有 TfCtx GM 路径，切片基址=workspace+blkIdx*perCore，每片尾 512B 写 canary；batch>coreNum 时每核 for b=blkIdx; b<batch; b+=blkNum 顺序复用同一切片。n<=128 分支字节/调用顺序不变。",
+  "file": "kernel: linalg_eigh.cpp 的 KernelLinalgEigh::Process 中 n>128 guard 与 n>50 GM 切片基址；host: linalg_eigh_tiling.h/.cpp 的 workspace 分配与 blockDim/tiling 校验（同名 perBatch/perCore 公式）。",
+  "target_tc": "tc2/8(n=256,batch=4)、tc5/11(n=200,batch=2)；回归 tc1/7(n=64) 与 n=128 本地用例。",
+  "expected": "若 n=128 整列损坏来自 GM 切片未对齐/尾片越界，则 canary 门禁通过后，n=200/256 可复用同一 GM 路径，tc2/8/tc5/11 从 0 提升到 pr=1.0；tc1/7 不退化。若 n=128 canary 无触发，则本方向只作为失败定位，不提交 n>128。",
+  "acceptance": "本地命令：./build.sh && ./test_eigh --n 128 --batch 16 --iters 100 --tol 1e-5 --canary --compare numpy；./test_eigh --n 64 --batch 8 --iters 100 --tol 1e-5 --canary；./test_eigh --n 200 --batch 2 --iters 20 --tol 1e-5 --canary；./test_eigh --n 256 --batch 4 --iters 20 --tol 1e-5 --canary。判据：所有 canary 全零；与 numpy.linalg.eigh 的 precision_ratio==1.0；最大正交误差<1e-4；特征值排序无 NaN/Inf；n=64/128 基线不降。本地通过不等于平台通过；平台只提交一次验证 tc2/8/tc5/11，失败则回退 n>128 return。",
+  "risk": "主要风险是 n=128 根因不在 GM 切片而对齐/边界修复无效；workspace 公式外推 n=200/256 仍可能偏小；batch>coreNum 循环若与现有 M1D 段复用冲突会污染下一批；n=256 的 UB 临时量可能超限。缓解：canary 门禁失败即不扩 n>128，host n<=256+预算硬限，n<=128 字节不变，失败回退。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash",
+  "_ms": 194828,
+  "_attempt": 3
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- 根因假设与已破解事实冲突：GM 分片越界已排除，改对齐/尾片边界大概率无效。\n- 512B 尾 canary 只能测尾越界，无法证明“整列损坏”来自切片；列损坏可在片内/跨 batch，canary 可全零仍错。\n- n=256 的 UB 风险未量化：若任一步有 n*n float 临时量即 256KB > 188KB，tc2/8 仍会失败。\n- host 公式若对 n>50 全量生效，会改 n=64/128 workspace 布局，与“n<=128 字节不变”矛盾，基线可能退化。\n- 平台只提交一次，但本地无法覆盖平台失配；先验证已排除方向，收益低、风险高。\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷（要点）**\n\n- **前提已被排除**：已破解事实写明\"GM 分片越界\"已排除，但方案整体假设 n=128 整列损坏源于 GM 切片未对齐或尾片越界。核心假设与已知事实直接冲突，本轮工作大概率在验证一个已被否定的原因。\n- **自相矛盾**：方案称\"n<=128 分支字节/调用顺序不变\"，但 kernel 改动覆盖 n>50 的 GM 切片基址，而 50<n≤128 恰好在这个范围内，且 n=128 正是出问题的用例。改动实际会影响 n=128。\n- **canary 判别力不足**：canary 全零只能说明尾片未越界，无法区分\"切片对齐无效\"和\"根因在别处\"。方案自己也承认 n=128 canary 可能不触发，但仍把它当作唯一门禁。\n- **batch>coreNum 复用未解决**：同一切片顺序复用与现有 M1D 段的冲突只写在风险里，没有给出隔离或证明方法，可能污染后续 batch。\n- **平台与本地失配未处理**：本地全绿而平台 tc4 仅 1.99%，方案却期望平台 tc2/8/tc5/11 直接到 pr=1.0，缺少对失配机制的解释。\n- **n=200/256 的 UB 与 workspace 外推无验证**：workspace 公式对 n=256 的偏小风险只标注未消除；UB 超限也未估算。\n- 次要：标题写\"32B 对齐\"，公式实际按 512 对齐，描述不一致。\n\n**是否值得执行**：按现方案不值得。它依赖已排除的假设，且改动波及已正常工作的 n 区间。若要保留，应先作为纯诊断执行：只加 n=128 canary 与 tile 边界打点，不改 n>128 return，也不改 n>50 切片，先确认整列损坏的真实位置，再决定是否扩展。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷**\n\n- **门禁前提与已破解事实冲突**：事实已明确“GM 分片越界”排除、且本地全绿——n=128 本地并无可复现的“整列损坏”，canary 预期恒不触发。方案自己的退出条款（canary 不触发则不提交 n>128）意味着本轮大概率退化为纯对齐重构，核心目标（tc2/8/tc5/11）原样空转。\n- **收益论证无根**：平台 tc4 1.99% 的根因未定位（真机浮点差异已排除），却假设同一 GM 路径扩 n 后 tc2/8/tc5/11 直接 pr=1.0，纯属外推。\n- **UB 硬约束遗漏**：n=256 时单矩阵 n²×4B=256KB>188KB，方案只把 UB 超限列为风险、零缓解，未证明 TfCtx/分块在 n>128 可行即放宽 return 边界。\n- **细节矛盾**：宣称“n≤128 字节/调用顺序不变”，但改 n>50 切片基址/对齐恰覆盖 tc1/7 的 GM 路径；direction 写 32B 对齐、公式按 512B，口径不一；仅改基址而不动 TfCtx 内部布局可能越片写入，file 范围偏窄。\n\n**判断**：主要赌注押在已被排除的根因上，门禁失效、UB 未验证。对齐同源与 canary 可留作无侵入探针，但“以对齐修复换 4 用例满分”的因果链不成立，应先定位平台失配根因。方案原样不值执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": false,
+  "npass": 0,
+  "nreject": 3,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "REJECT"
+  ],
+  "reason": "critics 0PASS/3REJECT"
+ },
+ "verdict": "rejected"
+}

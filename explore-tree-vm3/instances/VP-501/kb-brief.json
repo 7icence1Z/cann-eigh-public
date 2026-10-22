@@ -1,0 +1,164 @@
+{
+ "query": "VP-501 VP-501 g01-golden-family · golden 算法族判定（SVD vs f32-QR 顺序，零额度） 平台 golden 在病态方向（nk-1）上与我们的 f32 QR 分歧；若 golden 来自 f64 SVD（numpy lstsq 默认 gelss）或 f32 LAPACK sgeqrf 朴素顺序，则本地可复现「除 nk-1 外全对」的签名。 J1 用 numpy float64 生成 cond≤1e3 的数据（多 seed：1/20261017/42/7），按平台 total 反推的 6 组 shape 各生成 3 组。\nJ2 计算三条候选 golden：G1=f64 SVD lstsq→f32；G2=f64 QR(gelsy)→f32；G3=numpy f32 顺序 QR（朴素 sdot/saxpy，非补偿）→f32。\nJ3 用我们的 kernel f32 顺序（含 tsum_add 补偿）作为「我们」，按 rel/abs 1e-4 统计每组的匹配数。\nJ4 找出哪个候选能复现：8 组 total-1、c2≈3042、c11≈2 只写 /tmp/w23/vp501 与 notes/W23-VP501-golden-family.md，不改 work/ 与 submit/。\nshape 反推：total∈{64,512,3072,45,300,2400}；约束 m<=1024,n<=512,k<=64,batch<=32。\n证据：matrices.py / match_table.json / report.md\n",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "shared:compile-time-shape-specialization",
+   "claim": "编译期 shape 特化：Host 用 shape 选 S_CODE 使 kernel 得 constexpr，适用于 6 个 total 档（64/512/3072/45/300/2400）及 6 个 n 档（16/15/64/50/256/200）。",
+   "campaign": "shared",
+   "kind": "method",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-外部账号-复用经验-20261019.md",
+     "line": 60
+    }
+   ],
+   "score": 0.1874,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:no-viable-pass-route",
+   "claim": "lstsq 当前无可行 Pass 路线：精度（全链/单点 two-float、朴素 sgels、f32 SVD 全族）、结构（扁平函数+单次 InitBuffer）、同步（NO_RACE）、门禁规避（0/±1/10/100/2×/4× 与残差干预）五类全部真机排除；仅剩外部信息（平台原始 A/B、rank1 实现）或转 eigh（4/12 Pass、73.32%）。",
+   "campaign": "lstsq",
+   "kind": "conclusion",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md",
+     "line": 108
+    },
+    {
+     "file": "Desktop/CANNJudge-证据索引-20261020.md",
+     "line": 1
+    }
+   ],
+   "score": 0.1819,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:judge-criteria-and-local-qr",
+   "claim": "lstsq 要求 12 个 testcase 的 solution 与 residuals 均满足 atol≤1e-4 且 rtol≤1e-4 全 Pass 才有分（禁调完整库、CPU 回退、残差开方）；本地 Householder QR 对拍 f64 误差 1e-14、f32 1.7e-5（余量 6×）。",
+   "campaign": "lstsq",
+   "kind": "platform_rule",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/goal-card.md",
+     "line": 18
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/goal-card.md",
+     "line": 46
+    }
+   ],
+   "score": 0.1431,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "eigh:non-dstedc-chain-100pct-correct",
+   "claim": "已排除：除dstedc本身外全链（dsteqr、自研tridiag及回溯）100%正确且0反号的绝对化结论。",
+   "campaign": "eigh",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/discussion/brief-dlaed2-sort.md",
+     "line": 7
+    }
+   ],
+   "score": 0.066,
+   "transfer": null
+  },
+  {
+   "node_id": "eigh:mantissa-only-scan-flaw-and-no-printf",
+   "claim": "已排除：仅扫尾数bits（45~24）不改f64 EPS而宣布「浮点假说被证伪」的结论（实验缺陷）；且平台无stdout，PRINTF侧信道不可用。",
+   "campaign": "eigh",
+   "kind": "method",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/CHANGELOG.md",
+     "line": 276
+    }
+   ],
+   "score": 0.0575,
+   "transfer": {
+    "to": "lstsq",
+    "scope": "channel",
+    "verdict": "portable"
+   }
+  },
+  {
+   "node_id": "eigh:ub-limit-and-scipy-driver-trap",
+   "claim": "已排除：n=64 靠省掉 QL/AB 段实现全 UB 及 scipy evr/ev 驱动；纯 UB 上限为 n=56（n=57 需 189844B > 188416B），且对照必须显式用 driver='evd'。",
+   "campaign": "eigh",
+   "kind": "conclusion",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-工作流钩子.md",
+     "line": 33
+    },
+    {
+     "file": "Desktop/CANNJudge-工作流钩子.md",
+     "line": 679
+    },
+    {
+     "file": "Desktop/CANNJudge-工作流钩子.md",
+     "line": 686
+    }
+   ],
+   "score": 0.0571,
+   "transfer": null
+  }
+ ],
+ "untested": [],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "lstsq:lastslot-f32-golden-and-gate",
+   "to": "lstsq:lastslot-nan-and-div-rounding-refuted",
+   "kind": "supports",
+   "reason": "V215将末行置0使8个case从0跃升至近1且排除NaN/除法舍入，支持唯一缺口在末槽触发整case 0的结论"
+  },
+  {
+   "from": "lstsq:lastslot-f32-golden-and-gate",
+   "to": "eigh:two-float-48bit-golden-sign",
+   "kind": "cross_problem",
+   "reason": "lstsq真机证实golden为纯f32（加two-float反降分），而eigh的golden为f64轨迹必须用two-float保符号，数值路线不可互迁。"
+  },
+  {
+   "from": "lstsq:lastslot-f32-golden-and-gate",
+   "to": "lstsq:gate-window-probe-6shot",
+   "kind": "supports",
+   "reason": "六发测绘把「门禁安全区随 case 不同」细化为「原值附近极窄邻域之外全部安全」，并排除量级/符号/残差三类解释；与 golden=纯 f32 的结论互为两面"
+  },
+  {
+   "from": "shared:compile-time-shape-specialization",
+   "to": "eigh:testcase-exact-shapes-cracked",
+   "kind": "cross_problem",
+   "reason": "eigh破解出的6个精确n档（16/15/64/50/256/200）直接用于shared编译期shape特化"
+  }
+ ],
+ "kb": {
+  "cards": 184,
+  "edges": 92,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 11,
+  "refuted": 3,
+  "untested": 0,
+  "superseded": 1
+ },
+ "kb_unavailable": false
+}

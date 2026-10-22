@@ -1,0 +1,30 @@
+{
+  "vp": "C-09",
+  "verdict": "PASS",
+  "evidence": [
+    "判据1 落点：cp -r /home/wzh/go/cannjudge/lstsq/work/v13-mixguard/code /tmp/vm3-C-09-lane/variant/code；唯一改动文件 code/op_kernel/linalg_lstsq.cpp，diff -u 结果 +6/-3（9 行改动；含头与上下文共 20 行），见 evidence/diff-op_kernel-linalg_lstsq.cpp.diff",
+    "判据1 改后代码（L89-101）：`const uint32_t blk = (uint32_t)AscendC::GetBlockIdx(); if (blk >= mUsed) { return; } if (blk < mBatch) { AscendC::PRINTF(\"P1 solve b=%d\\n\", (int32_t)blk); SolveOne(blk, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); AscendC::PRINTF(\"P9 done b=%d\\n\", (int32_t)blk); }`，原 for(uint32_t b=blk; b<mBatch; b+=mUsed) 循环已被整体删除（diff 中唯一删除块）",
+    "判据1 前提核实（host 侧）：/tmp/vm3-C-09-lane/variant/code/op_host/linalg_lstsq.cpp:45-48 `uint32_t used = (tiling->batch < num_cores_aiv) ? tiling->batch : num_cores_aiv; tiling->usedCores = used; context->SetBlockDim(used);` ⇒ blockDim == mUsed == min(batch,cores)，batch<=blockDim 时与循环版等价；batch>blockDim 会漏 batch[blockDim,batch)（已写入 CHANGELOG 前提段）",
+    "判据1b：grep -c PRINTF /tmp/vm3-C-09-lane/variant/code/op_kernel/linalg_lstsq.cpp => 7（= 基线 7，要求 >=7；P0/P1/P2/P3/P4/P5/P9 全保留）",
+    "判据1b 数值算法未动：diff -u 仅命中 Process() 的循环段，tsum_add(L18/L189/L195/L198/L217/L238/L322)、alpha(L192/L252)、beta(L203/L219/L240)、回代与 residuals 公式零改动（脚本另行 grep 核对行号仍为基线位置）",
+    "判据2：cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py /tmp/vm3-C-09-lane/variant/code => EXIT=0，输出『✓ 提交红线（规则1+规则2）0 违规，可提交。』『规则1 0 / 规则2 0 / 规则3 0』（evidence/compliance.log）",
+    "判据3 (b4)：bash /tmp/vm3-lane/build_and_check.sh /tmp/vm3-C-09-lane/variant c09 => `[c09/b4] rc=0 [result] attempt=1 wall_ms=194.7 sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0 res_worst_rel=2.408e-07 margin=0.001 bad_res=0 => PASS`（evidence/build_and_check.log、c09-b4.log）",
+    "判据3 (b3)：同上 => `[c09/b3] rc=0 [result] attempt=1 wall_ms=397.0 sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0 res_worst_rel=1.718e-07 margin=0.001 bad_res=0 => PASS`（evidence/c09-b3.log）",
+    "判据3 覆盖核对（证明每核只进一次 SolveOne）：grep -o 'P1 solve b=[0-9]' evidence/c09-b4.log | sort | uniq -c => b=0/1/2/3 各 1 次（共 4）；c09-b3.log => b=0/1/2 各 1 次（共 3）；P9 done 同计数；P0 行显示 b4 `blkNum=4` 出现 4 次（blk=0,1,2,3）、b3 `blkNum=3` 出现 3 次（blk=0,1,2）",
+    "判据4：写 /tmp/vm3-C-09-lane/variant/CHANGELOG.md（4258 B，副本 evidence/CHANGELOG.md），含改动摘要（+6/-3、关键代码块、PRINTF=7）、★前提（SetBlockDim=min(batch,cores)，batch>blockDim 会漏 batch）、两档结果原文、batch 覆盖核对、真机预期信号、falsifies",
+    "边界：未调用任何平台提交脚本/接口；写入仅 /home/wzh/go/verimode3/instances/C-09/、/tmp/vm3-C-09-lane/、/tmp/vm3-lane/（共享 lane 日志目录）；STOP 文件不存在（每步后 ls /home/wzh/go/verimode3/STOP => 无输出）"
+  ],
+  "artifacts": [
+    "instances/C-09/result.json",
+    "instances/C-09/notes.md",
+    "instances/C-09/evidence/diff-op_kernel-linalg_lstsq.cpp.diff",
+    "instances/C-09/evidence/compliance.log",
+    "instances/C-09/evidence/build_and_check.log",
+    "instances/C-09/evidence/c09-b4.log",
+    "instances/C-09/evidence/c09-b3.log",
+    "instances/C-09/evidence/CHANGELOG.md",
+    "instances/C-09/evidence/linalg_lstsq.cpp.variant"
+  ],
+  "cost_tokens_est": 16000,
+  "notes": "判据 1/1b/2/3/4 全部满足 => PASS。结构事实：本地两档本身就是『每核恰好 1 个 batch』（b4: mUsed=4=batch；b3: mUsed=3=batch），循环版在此良态下也只迭代一次，因此本地 PASS 只证明『去循环后数值与基线同档一致、每核恰好进 SolveOne 一次』，并不直接证明真机问题被修好——假设的最终判定需真机 pr / P1-P9 打点。变体源码留在 /tmp/vm3-C-09-lane/variant/code（未提交）。语义收窄：batch>blockDim 会漏 batch，本平台 judge 两档不触发。"
+}

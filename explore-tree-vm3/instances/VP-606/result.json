@@ -1,0 +1,38 @@
+{
+  "vp": "VP-606",
+  "verdict": "PASS",
+  "evidence": [
+    "插入：python3 variant/apply_x2b.py work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp <out> → added_barriers=5（原 2 + 新增 3），幂等脚本，锚点唯一性有 assert",
+    "diff: diff -u work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp variant/code/op_kernel/linalg_lstsq.cpp → 仅 2 个 hunk（@@ -313,6 +313,8 @@ / @@ -324,7 +326,11 @@），新增 3 行 AscendC::PipeBarrier<PIPE_ALL>(); + 3 行注释，全部落在 if (mA >= 64u && mA < 256u) 块内（L308-334），无算法/控制流/数据流改动 → evidence/x2b-kernel.diff",
+    "编译: LSTSQ_KERNEL_SRC=variant/code/op_kernel/linalg_lstsq.cpp bash local/cpu_sim/build_and_run_lstsq.sh --build-only → build_rc=0（g++ 全通过，无 error/warning 阻断）→ evidence/build-variant.log",
+    "shape1 变体: ... --m=64 --n=16 --k=4 → [summary] PASS, sol_worst_rel=2.492e-06 margin=0.022 bad_sol=0, res_worst_rel=2.910e-08 bad_res=0 → evidence/run-variant-m64n16k4.log",
+    "shape2 变体: ... --m=200 --n=50 --k=4 → [summary] PASS, sol_worst_rel=1.115e-04 margin=0.074 bad_sol=0, res_worst_rel=6.287e-08 bad_res=0 → evidence/run-variant-m200n50k4.log",
+    "基线对照（同 harness 同 shape）: --m=64 --n=16 --k=4 → PASS sol_worst_rel=2.492e-06；--m=200 --n=50 --k=4 → PASS sol_worst_rel=1.115e-04；与变体数值逐位相同（PipeBarrier 在 CPU 功能仿真上无数值影响，符合预期）→ evidence/run-baseline-*.log",
+    "门控外不外溢: --m=300 --n=64 --k=4（mA>=256 走标量路径）变体 PASS sol_worst_rel=3.010e-05 / 基线 PASS 3.010e-05 逐位相同 → evidence/run-{variant,baseline}-m300n64k4-outside-gate.log",
+    "基线只读未改: md5sum work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp = 204015026ef6991345baff243865cf69（实验前后一致）"
+  ],
+  "artifacts": [
+    "instances/VP-606/result.json",
+    "instances/VP-606/variant/code/op_kernel/linalg_lstsq.cpp",
+    "instances/VP-606/variant/apply_x2b.py",
+    "instances/VP-606/evidence/x2b-kernel.diff",
+    "instances/VP-606/evidence/build-variant.log",
+    "instances/VP-606/evidence/run-variant-m64n16k4.log",
+    "instances/VP-606/evidence/run-variant-m200n50k4.log",
+    "instances/VP-606/evidence/run-baseline-m64n16k4.log",
+    "instances/VP-606/evidence/run-baseline-m200n50k4.log",
+    "instances/VP-606/evidence/run-variant-m300n64k4-outside-gate.log",
+    "instances/VP-606/evidence/run-baseline-m300n64k4-outside-gate.log",
+    "instances/VP-606/notes.md"
+  ],
+  "cost_tokens_est": 18000,
+  "notes": "判据字面达成：本地两 shape（m=64n16k4、m=200n50k4，均满足 64<=mA<256 门控）变体 PASS，diff 仅 3 条 PipeBarrier<PIPE_ALL> 新增且全部落在门控 if 块内，算法/控制流未动。诚实边界：tikicpulib 是功能仿真，不建模 AIC/AIV 乱序，故本 PASS 只证明「补全栅栏不改变数值、不破坏两 shape」，无法证明也无法否证「真机乱序导致 w 错」；真机需平台提交验证。另埋一个判断：w27 已把 c2 精度退化(0.9902→0.7513)归因为树形归约误差，且 c2 的 mA>=256 走标量分支、不属于本门控，因此补栅栏对 c2 无望改善；若真机 w 错只出现在 n<256 的 c1/c5/c11，则本变体才有意义。变体未放入 cannjudge/lstsq/work/（纪律 §四.2 只允许写 instances 与 /tmp），故 submit_variant 留空；如主控要入队，需将 instances/VP-606/variant/code 复制为 lstsq/work/W33-VP606-x2b-pipebarrier/code，再用 gate --variant W33-VP606-x2b-pipebarrier。",
+  "submit_variant": "",
+  "exploration": {
+    "node_id": "lstsq:vp-606-x2b-pipebarrier",
+    "parent": "lstsq:w27-l1-dotvec-full",
+    "status": "done",
+    "summary": "X2b：在 W32-V712 的 64<=mA<256 向量分支内（Mul 前/ReduceSum 后/Axpy 前）各补 1 条 PipeBarrier<PIPE_ALL>，diff 仅 3 行栅栏+注释，算法与门控外路径零改动。本地 CPU 仿真两 shape m=64n16k4、m=200n50k4 均 PASS（sol_worst_rel 2.492e-06 / 1.115e-04），与基线逐位相同；门控外 m=300n64k4 亦逐位相同(3.010e-05)，无外溢。结论：补全栅栏不改变数值（tikicpulib 不建模乱序，真机能否修 w 错未证）；且 c2 精度退化(0.9902→0.7513)属 mA>=256 标量路径的树形归约误差，补栅栏对其无望。",
+    "card": ""
+  }
+}

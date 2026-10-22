@@ -1,0 +1,38 @@
+{
+  "vp": "L-07",
+  "verdict": "FAIL",
+  "criteria_met": "3/3",
+  "hypothesis_confirmed": false,
+  "evidence": [
+    "【判决口径】判据 1/2/3 全部执行且全部满足（3/3）。三条判据的结论一致指向：回代段只使用下标 0..n-1，m=33（mMp=40）时每列尾部 [33,40) 的 7 个 float 从不参与回代，且 m=33 误差与 m=32 同量级。⇒ 假设『尾部脏数据参与回代』不成立，本 VP 按『PASS=假设成立』语义判 FAIL（该根因从 507035 候选集排除）。",
+    "【代码基线】md5sum /tmp/vm3-L-07/work/submit/code/op_kernel/linalg_lstsq.cpp /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp ⇒ 两者均为 a6e586e92b18b145785716b981642741（本节全部结论针对该版本，348 行）。复现：mkdir -p /tmp/vm3-L-07/work && cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} /tmp/vm3-L-07/work/",
+    "【判据1 静态】python3 instances/L-07/evidence/inst_index_trace.py /tmp/vm3-L-07/work/submit/code/op_kernel/linalg_lstsq.cpp /tmp/vm3-L-07/index_bounds.json ⇒ 回代段（4) 回代，行 252-273）共 7 个 ubX/ubCol 访问点：264 ubX.GetValue(jj)、264 ubCol.GetValue(jj)、265 ubX.SetValue(jj)、267 ubX.SetValue(i)、267 ubX.GetValue(i)、267 ubCol.GetValue(i)、271 ubX.GetValue(i)；下标表达式只有 jj 与 i 两种。全文件计数 ubX_GetValue=3 ubX_SetValue=2 ubCol_GetValue=8 ubCol_SetValue=1（另 4 个 ubCol.GetValue 在 QR 段 i∈[j,m-1]，2 个在 residuals 段 i∈[n,m-1]，均为有效行）。",
+    "【判据2 静态】回代段循环头只有 4 个：253 `for (c=0;c<mK;++c)`（列选择，只用于 bCol 地址）；259 `for (int32_t jj=(int32_t)mN-1; jj>=0; --jj)` ⇒ jj∈[0,n-1]；266 `for (uint32_t i=0;i<(uint32_t)jj;++i)` ⇒ i∈[0,jj-1]⊆[0,n-2]；270 `for (uint32_t i=0;i<mN;++i)` ⇒ i∈[0,n-1]。无一个循环以 mMp/mA 为上界。",
+    "【判据2 布局算术】python3 instances/L-07/evidence/layout_arith.py ⇒ m=33: mMp=alignUp8(33)=40, colBytes=160, 每列尾部 tail_floats=7(28B)，tail=[33,40)⊂本列槽 [j*40,(j+1)*40)，下一列从 (j+1)*40 开始 ⇒ 尾部不含任何其它列数据（假设措辞中的『AT 的其它列残值』在布局上不成立），且 tail 与回代下标区间 [0,15] 无交集（tail_overlaps_backsub_idx=False）；tX/tCol 分配 40*4+32=192B ≥ 160B，无 UB 溢出。",
+    "【判据1&2 动态守卫生效验证】bash instances/L-07/evidence/run_dyn.sh（在 /tmp 副本给 7 个访问点套 l07_get/l07_set，任何 idx>=n 即计数并记录实际最大下标）⇒ m=32(n=16,mp=32): [L07DBG] maxXIdx=16 maxColIdx=16 violX=0 violCol=0 nlane=544；m=33(n=16,mp=40): [L07DBG] maxXIdx=16 maxColIdx=16 violX=0 violCol=0 nlane=544。即 mMp 从 32 涨到 40，实际访问到的最大下标仍是 16(=n)，越界访问 0 次，访问点次数完全相同（544）。数值与未插桩二进制逐位一致（sol_worst_rel 3.298e-06 / 5.223e-06）。",
+    "【判据3 对拍】bash instances/L-07/evidence/run_pair3.sh（同一二进制 sha256:b5c5594b…，m=32 vs m=33，3 个 seed）⇒ seed=20261017: 3.298e-06 vs 5.223e-06（margin 0.013/0.017）；seed=1: 1.945e-06 vs 1.265e-05（0.009/0.018）；seed=2: 3.393e-05 vs 4.061e-06（0.018/0.010）。六次全部 bad_sol=0 bad_res=0 PASS；最大误差出现在 m=32(seed=2)=3.39e-05，m=33 三次均未超过该值，无系统性劣化，两者都在容差 1e-4+1e-4|ref| 的 2% 以内。",
+    "【决定性反证：workspace 毒化】bash instances/L-07/evidence/run_poison.sh + cmp_poison.sh（/tmp 副本 harness 加 --ws-poison/--dump，整块 workspace 预填后跑 m=33）⇒ 预填 0x00000000 / 0x7fc00000(NaN) / 0x7149f2ca(1e30f) 三种初值的 solution+residuals 数据行完全逐字节相同（data_sha256=4a29df12732ce4d660662887a05a01f46b2126354d1867a69062f7331c245568，各 68 行），NaN 版输出中 nan/inf 出现 0 次。若回代读入尾部 7 个 NaN/1e30，解必然被污染；实测位等 ⇒ 尾部不参与任何计算。",
+    "【真实但无害的观察（非本假设）】kernel 从未写 workspace 的 padding 行 [m,mMp)（transpose 只按 Re 写前 m 行），而 166/256/261/290/300/309 行都按 colBytes=mMp*4 整列搬入并在 244/207/229 行整列回写，因此会把**未初始化 GM** 的 padding 在 UB 与 GM 间搬运。它不影响任何下标 0..n-1 的结果（毒化实验已证），但对 MSAN 类工具属未初始化读；如需洁癖可在 transpose 两段之后把每列 [m,mMp) 清零，属可选清理、与 507035 无关。"
+  ],
+  "artifacts": [
+    "instances/L-07/evidence/01_index_trace.log",
+    "instances/L-07/evidence/01_index_bounds.json",
+    "instances/L-07/evidence/inst_index_trace.py",
+    "instances/L-07/evidence/02_dyn_index_guard.log",
+    "instances/L-07/evidence/run_dyn.sh",
+    "instances/L-07/evidence/patch_dyn_kernel.py",
+    "instances/L-07/evidence/03_ws_poison.log",
+    "instances/L-07/evidence/03_dump_m33_ws0.txt",
+    "instances/L-07/evidence/03_dump_m33_wsNaN.txt",
+    "instances/L-07/evidence/run_poison.sh",
+    "instances/L-07/evidence/cmp_poison.sh",
+    "instances/L-07/evidence/patch_cpu_sim_harness.py",
+    "instances/L-07/evidence/04_pair_3seeds.log",
+    "instances/L-07/evidence/run_pair3.sh",
+    "instances/L-07/evidence/05_layout_table.log",
+    "instances/L-07/evidence/05_layout_table.json",
+    "instances/L-07/evidence/layout_arith.py"
+  ],
+  "cost_tokens_est": 42000,
+  "notes": "判据 3/3 满足，但结论是『假设不成立』：回代下标只有 jj/i，上界 n-1；m=33(mMp=40) 时实际访问最大下标 16(=n)、越界 0 次；workspace 预填 NaN/1e30 与预填 0 的 solution+residuals 逐字节相同。按 L-01 的『PASS=假设成立/CONFIRMED』口径判 FAIL（该假设排除）。真实代码里确有一处未初始化 padding 被整列 DMA 搬运（colBytes=mMp*4），但不参与计算，建议仅作可选清理。判据 1/2 的『满足』含义见 evidence 第 1 条：三条判据本身是取证步骤，不是假设成立的正面证据。"
+}

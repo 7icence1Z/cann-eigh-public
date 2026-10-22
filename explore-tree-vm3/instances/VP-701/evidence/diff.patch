@@ -1,0 +1,36 @@
+diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp /home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code/op_kernel/linalg_lstsq.cpp
+--- /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code/op_kernel/linalg_lstsq.cpp	2026-10-22 08:04:15.938133876 +0800
+@@ -16,10 +16,8 @@
+ 
+ // 无分支补偿累加（TwoSum / Knuth）
+ __aicore__ inline void tsum_add(float &sum, float &comp, float x) {
+-    const float t = sum + x;
+-    const float bb = t - sum;
+-    comp += (sum - (t - bb)) + (x - bb);
+-    sum = t;
++    sum += x;
++    comp = 0.0f;
+ }
+ 
+ // [W32-V712 / P0b] Dekker TwoProduct：把 a*b 拆成精确的 p + e（f32 双字），
+@@ -28,17 +26,8 @@
+ //   `t1 - p` 若被编译器融合成 FMA(ah,bh,-p)，结果反而更精确（FMA 下该项就是精确残差），
+ //   所以这里不需要 volatile 阻断。
+ __aicore__ inline void tsum_mul(float &sum, float &comp, float a, float b) {
+-    const float p = a * b;
+-    constexpr float SPLIT = 4097.0f;      // 2^12 + 1
+-    const float ca = SPLIT * a;
+-    const float ah = ca - (ca - a);
+-    const float al = a - ah;
+-    const float cb = SPLIT * b;
+-    const float bh = cb - (cb - b);
+-    const float bl = b - bh;
+-    const float e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+-    tsum_add(sum, comp, p);
+-    comp += e;
++    sum += a * b;
++    comp = 0.0f;
+ }
+ 
+ // [W29-V707] LAPACK dlapy2：sqrt(x^2+y^2) 的安全缩放版（与 snrm2/dlapy2 的舍入对齐）

@@ -1,0 +1,20 @@
+=== 非零输入语义等价对照（baseline V712 vs variant W34-VP-708）===
+# 复用 zero-harness 已编译二进制（同一 cpu_sim_main_zero.cpp，未传 --zero）
+source /home/wzh/go/ascend/cann/set_env.sh
+cd /tmp/vm3-VP-708-zero/out-base && ./app_cpu --dump=/tmp/vm3-VP-708-zero/nz-base --m=64 --n=64 --k=8 --batch=2 --cores=1
+cd /tmp/vm3-VP-708-zero/out-var  && ./app_cpu --dump=/tmp/vm3-VP-708-zero/nz-var  --m=64 --n=64 --k=8 --batch=2 --cores=1
+cmp nz-base.{sol,res,ws} nz-var.{sol,res,ws}
+
+[base]
+  app_cpu --m=64 --n=64 --k=8 --batch=2 --cores=1  (已在上方运行；此处重放输出见 result)
+[var]
+  app_cpu --m=64 --n=64 --k=8 --batch=2 --cores=1  (已在上方运行；此处重放输出见 result)
+[result] base: sol_worst_rel=2.978e-04 margin=0.249 bad_sol=0 res_worst_rel=0 bad_res=0 => PASS
+[result] var : sol_worst_rel=2.978e-04 margin=0.249 bad_sol=0 res_worst_rel=0 bad_res=0 => PASS
+
+  sol IDENTICAL md5=43261771b8cb91c22450cd0da1470360 bytes=4096
+  res IDENTICAL md5=aceb486e7e4b2d2f1c5f2328b503502b bytes=96
+  ws IDENTICAL md5=c9d8c01a6fd6f009d3fc6fe4295d0af6 bytes=74752
+
+结论：本地 cpu_sim 每轮 memset(wsGM,0)（cpu_sim_main.cpp: memset(wsGM,0,wsBytes)），BT 区本就为 0，
+      故写前清零在本地对 solution/residuals/workspace 全无影响（逐位一致）⇒ 数值收益只能由真机（workspace 复用/多 case）体现。

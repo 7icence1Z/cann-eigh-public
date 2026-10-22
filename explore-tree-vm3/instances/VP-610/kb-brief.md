@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`wave:W23:g14-gate-mapping` 裁决=采信（info_gain=high）：门禁测绘 6 发定论：安全=0/±1/+10/+100/2×/4×；触发=原值、±1e-4 邻域、two-float〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W23.json〕；`eigh:eval-metric-and-sim-baseline` eigh 平台判分口径为 rtol=atol=5e-3（THRESH=1e-4）下逐列符号匹配率 precision_ratio，12 个测试点全 Pass 为〔Desktop/CANNJudge-总库/01-核心资产/eigh工程/discussion/brief-n24-port.md〕；`lstsq:gate-window-probe-6shot` 门禁测绘 6 发定论：ubSol[nk−1]/solution[n*k-1] 取 0/±1/+10/+100/2×原值/4×原值 全部安全（8 case=tot〔Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md〕
+- **已排除（24h 内不要再试）**：`lstsq:refuted-18-subs-and-20-probes` 已排除：平台按 batch 调 kernel、读写路径、核数、UB 容量/累积、清零、屏障、DataCopy、dtype/bf16 等（18 发与基线逐位相同）〔Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-交接-20261018-晚.md〕；`eigh:dlaed3-deltab-overlap` 已排除：M1DDlaed3 的 deltab = DLAMBDAB + k + 24 会覆盖 DLAMBDA 段。〔Desktop/CANNJudge-总库/02-资料/交接与快报/第14-16轮-dsh协作-20261014/报告-方向3-高层轨迹.md〕；`wave:W25:VP-611` ISCALE 非 n=50 2% 反号主因：LAPACK 原样常量(SSFMAX 2.2e153/SSFMIN 3e-123)在 f32-hi 域永不触发，输出〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **未测**：（无命中）
+- 库规模：309 卡 / 106 边

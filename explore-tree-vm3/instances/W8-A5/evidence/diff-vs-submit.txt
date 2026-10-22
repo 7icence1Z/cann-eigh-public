@@ -1,0 +1,17 @@
+--- submit/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:47:09.057539512 +0800
++++ work/W8-A5-blk-authority/code/op_kernel/linalg_lstsq.cpp	2026-10-18 14:54:37.229483734 +0800
+@@ -87,10 +87,12 @@
+         // MIX 防护：tiling 的 usedCores 是唯一权威逻辑块数。MIX 下 GetBlockNum() 可能返回
+         // AIC 逻辑块数，而物理 AIV 是其两倍，用它做步长会让同一 batch 被多块重复处理。
+         const uint32_t blk = (uint32_t)AscendC::GetBlockIdx();
+-        if (blk >= mUsed) {
++        if (blk >= mBatch) {
+             return;
+         }
+-        for (uint32_t b = blk; b < mBatch; b += mUsed) {
++        const uint32_t bnRaw = (uint32_t)AscendC::GetBlockNum();
++        const uint32_t step = (bnRaw == 0u) ? 1u : bnRaw;
++        for (uint32_t b = blk; b < mBatch; b += step) {
+             AscendC::PRINTF("P1 solve b=%d\n", (int32_t)b);
+             SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
+             AscendC::PRINTF("P9 done b=%d\n", (int32_t)b);

@@ -1,0 +1,35 @@
+VP-410 · J1 写回点扫描（静态证据）
+=====================================
+底版：/home/wzh/go/cannjudge/lstsq/work/W21-V240-vecaxpy/code
+（任务书写的 /home/wzh/go/verimode3/work 不存在；实际位置由
+  find /home/wzh -maxdepth 4 -type d -name '*V240*' 定位）
+
+md5 op_kernel/linalg_lstsq.cpp = 839d3413639fef55b3296231f56f6ae3
+（与 reports/W21-RESULTS-20261019.md 第四节记录的 md5 839d3413… 一致 ⇒ 确为 V240 底版）
+
+命令：grep -n "ubSol\|mSolGm\|DataCopyPad\|cpS\|Axpy" op_kernel/linalg_lstsq.cpp
+关键行（原文件行号）：
+  288  ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i));      # 回代结果写 UB（标量）
+  295  DataCopyExtParams cpS(1, mN * mK * (uint32_t)sizeof(float), 0, 0, 0);
+  296  AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);           # UB -> GM，n*k floats，唯一一处
+  318  const float xj = ubSol.GetValue((uint64_t)j * mK + (uint32_t)c);  # residuals 段从 UB 读，非 GM
+
+结论 1：V240 中 `mSolGm` 的写入只有 1 处（L296），**不存在“ubSol→GM 的重复段”**。
+证据：grep -c "DataCopyPad(mSolGm" => 1（唯一）；全树 149 个变体扫描中，只有
+  work/C-10 出现 2 处（第 2 处在 L522 的探测分支，不在主路径），
+  work/W15-V47/V49/V50/V51 出现 2 处但为 if/else 互斥分支（cp1 vs cpS）。
+
+结论 2：另一处“同源数据写两遍”的候选是转置段的 AT/AT0 与 BT/BT0 双写：
+  L144  DataCopyPad(mWs[atBase  + c*mMp + i0], ubT[c*Rt], cpOut);
+  L145  DataCopyPad(mWs[at0Base + c*mMp + i0], ubT[c*Rt], cpOut);   # 同一份 ubT 再写一次
+  L169  DataCopyPad(mWs[btBase  + c*mMp + i0], ubT[c*Rt], cpOut);
+  L170  DataCopyPad(mWs[bt0Base + c*mMp + i0], ubT[c*Rt], cpOut);   # 同上
+但这**不是可删的冗余**：AT/BT 在 Householder QR 中被原地修改（L232/L254/L263），
+残差段（L304-340，仅 m>n 时执行）必须读未经修改的原始副本，所以 AT0/BT0 是语义必需。
+要删除它必须把残差段改为直接从输入 mAinGm/mBinGm 按行读；此时 GM 起始地址为
+i0*mN*4 / i0*mK*4 字节，当 n 或 k 不是 8 的倍数时不满足 32B 对齐（kernel 头注释 L6 的硬约束），
+存在真机 507035 风险，且需重写 ~40 行循环 —— 在 30 分钟预算内未完成。
+
+结论 3：solution 的 n*k 中不存在“非必要元素”：本地判题器按 batch*n*k 全量比对
+（VP-107 evidence/J3_run_partial2of4.log：只写一半 batch 时 bad_sol=128 == 2*16*4），
+故“只写必要元素”在 n*k 这一层无可削减空间。

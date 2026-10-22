@@ -1,0 +1,103 @@
+[finish] length
+
+[reasoning]
+This is a detailed LAPACK dlaed1/dlaed2 semantics question. I need to reason about the actual pointer/invariant: INDXQ in dlaed1 on entry holds ranks of cutting points within each subproblem (IQ), and its semantics.
+
+Let me recall actual LAPACK sources.
+
+**dlaed2.f** (compute merged eigensystem of two tridiagonal sets):
+
+Entry: IUPQ=D... Actually signature: DLAED2(K, N, N1, D, Q, LDQ, INDXQ, RHO, DLAMBDA, W, Z, INDX, INDXC, INDXP, COLTYP, INFO).
+
+Entry: ID (density): IUPQ=D... On entry, D(1:N) contains eigenvalues of two submatrices ("the leading N1 and trailing N2"), Q is identity matrix if COMPQ... INDXQ: on entry contains the permutation which sorts the eigenvalues of the subproblem 1 and 2 (ascending). Actually: "INDXQ: On entry, the permutation which separately sorts the first N1 and N2 eigenvalues of D into ascending order. On exit, the permutation which sorts all eigenvalues of D into ascending order."
+
+So INDXQ on entry has the property: it's the product of two independent ascending permutations on positions 1..N1 and N1+1..N. I.e., INDXQ(1..N1) is a permutation of 1..N1, INDXQ(N1+1..N) permutation of N1+1..N with +N1 base... Actually within block 2, entries stored as values in N1+1..N.
+
+Then `DO I=N1P1,N: INDXQ(I) = INDXQ(I)+N1` — wait, that would double-shift. Hmm, let me recall actual code. Actually I think it's:
+
+```
+DO 10 I = N1P1, N
+   INDXQ( I ) = INDXQ( I ) + N1
+```
+
+Hmm. If the second block's ranks are stored as 1..N2 (relative), then +=N1 makes them absolute. But above I wrote INDXQ = dlamrg output... no — in dlaed2, INDXQ comes from the parent's IQ: in dlaed0, each level's subproblems sorted; in dlaed1,输入 INDXQ = IQ(:,1) which came from the "rank-1 perturbation" divisions done at lower level? Let me recall dlaed0: it recursively calls dlaed1, and for the non-recursive "smlsiz" case it calls dlaed1 where Q already contains eigenvectors of subproblems computed by _ dsteqr_ stored... Actually dlaed0 bottom case calls dsteqr on subblocks and stores ranks: IQ is integer work array, IQ(1,I)=ICOMPQ... In dlaed1, INDXQ entries are "ranks" within each subproblem: for eigenvalue j, INDXQ(j) = its position in the sorted order of its own subproblem (via pointer array stored separately, ZFFTST... hmm).
+
+Precise: dass In dlaed1:
+
+```
+DO 20 J = 1, N
+   I = INDXQ( J )
+   ... DLAMBDA( I ) = ...
+```
+
+Hmm, actually the actual dlaed1 code:
+
+```
+*     Set up the basic Merged eigensystem: eigenvalues of the two subblocks
+DO 10 I = 1, N1
+   DLAMBDA(I) = D(I)
+DO I = N1P1, N
+   DLAMBDA(I) = D(I)
+...
+CALL DLAED3( K, N, N1, D, Q, LDQ, RHO, DLAMBDA, INDXQ*C...
+```
+
+Let me actually reconstruct from memory of dlaed1.f:
+
+```fortran
+      CALL DLAED2( K, N, N1, D, Q, LDQ, INDXQ, RHO, Z, ... 
+```
+
+no wait, order is: DLAED2 called first? No: dlaed1 does:
+
+1. Form Z (diff vectors) from Q, compute rho.
+2. DLAED2/find K: `CALL DLAED2( K, N, N1, D, Q, LDQ, INDXQ, RHO, Z, DLAMBDA, W, S, INDX, INDXC, INDXP, COLTYP, INFO )` — actually DLAED2 signature: (K, N, N1, D, Q, LDQ, INDXQ, RHO, DLAMBDA, W, Z work... INDX, INDXC, INDXP, COLTYP). It computes Z normalized eigenvector of rank-1 update, and DLAMBDA sorted merged eigenvalues (with deflation moved to end, first K are undeflated in two-block form? Actually DLAMBDA from dlaed2 is sorted ascending? Its doc: "DLAMBDA: On exit ... copy of the first K entries ... the eigenvalues corresponding to the non-deflated". Hmm.
+
+After DLAED2, K = number of non-deflated. Then CALL DLAED3(K, N, N1, D, Q, LDQ, RHO, DLAMBDA, S work INDX, COLTYP, W, ...). DLAED3: "DLAMBDA: contains a copy of the first K eigenvalues which will be used by DLAED4 as needed... On exit, DLAMBDA contains the new (i.e. after the merge) eigenvalues sorted..." DLAED4 requires DLAMBDA sorted ascending — the doc: "a copy of the first K eigenvalues... in high", D: On exit the eigenvalues... The DLAMBDA used in roots — "The first K elements... used in roots to define the Givens rotations (DLAMBDA( I ) each? )". Its doc: "DLAMBDA ... an array of K with the copy... the modified (deflated) K eigen-values of the rank-1 modified matrix which are to be used by DLAED3 in ... DLAED3 computes the K eigenvectors of ..."
+
+Then DLAED4 loop with INDX indices.
+
+Rather than perfectly reconstruct, focus on the specific "contradiction" raised: user claims INDXQ at dlaed1 entry equals dlamrg output of the previous level — wrong. Let's get semantics right.
+
+In dlaed1 (called by dlaed0 with ID subproblem index), inputs: D	 eigenvalues of the two subproblems, each already sorted ascending (D(1:N1) ascending, D(N1P1:N) ascending), ID, Q (eigenvectors, rank-1 update vectors in columns N1P1..N2), INDXQ(output: the permutation which though it sorts D ascending? doc: "INDXQ: On entry, the permutation which separately sorts the first N1 and N2 eigenvalues into ascending order. On exit, the permutation which reorders the merged eigenvalues..."), i.e. RHO, S, INDXQ, IQ, INDX, W, Z are scratch. Output INDXQ = permutation sorting merged eigenvalues of D ascending (DLAMRG(N1, N2, D, 1,1) but based on... aft D contains merged sorted eigenvalues).
+
+And in dlaed2, the same INDXQ input semantics apply: separate ascending permutations per block. So the " StringWriter +=N1" issue becomes: INDXQ(second block) contains values 1..N2 representing a rank-1 index relative to block 2? In dlaed1 the INDXQ (from dlaed0 IQ) for second subblock: dlaed0 stores for each subproblem the permutation from dsteqr as ranks within the subproblem, 1..size. For subblock 2 starting at position n1+1 in global D, its ranks are 1..N2. So in dlaed2, `INDXQ(I)+N1` converts block-2 relative ranks to global indices. That is exactly right: for I in N1P1..N, INDXQ(I) ranges 1..N2 (relative), so +=N1 gives N1+1..N. And the first block positions 1..N1 have INDXQ values 1..N1 absolute already. So the assumption DOES hold: it's positional — INDXQ positions I≤N1 correspond to block1 eigenvalues, positions I>N1 correspond to block2. The += N1 is by position, and it's the VALUE stored that's relative. So there's no contradiction with "前K个可能含>N1的值" — that claim conflates dlamrg output (which is indeed a merged sort permutation) with INDXQ input to dlaed2.
+
+But wait — in dlaed1, before calling dlaed2, is INDXQ the dlamrg output of previous level or the IQ ranks? Look at dlaed1.f: at start:
+
+```fortran
+      DO 20 J = 1, N
+      IQ( IUPQ, 1 )... 
+```
+
+Hmm不符. Let me recall dlaed1.f more concretely (Reference LAPACK):
+
+```fortran
+      IF( N.EQ.1 ) ...
+*     ID = 1  ... first level
+      IUPQ = ... 
+      INDXQ( J ) ...:
+*     Copy leading eigenvalues of the two subblocks:
+      DO 10 I = 1, N1
+         DLAMBDA(I)... 
+```
+
+Actual dlaed1.f (from memory, fairly reliable):
+
+```fortran
+*     Form the z-vector: Z... TLVLS>N? 
+      IZ = 1
+      CALL DCOPY( N, Q( 1, IQ1 ), LDQ, Z, 1 )  -- no, Z = diff of E? Actually Z(I) = Q(I, N1) - Q(I, N1+1)
+      DO 20 I = 1, N1
+         Z( I ) = Q( I, N1 )
+   20 CONTINUE
+      DO 30 I = N1P1, N
+         Z( I ) = Q( I, N1P1 )
+   30 CONTINUE
+*     ... normalize? compute rho
+      DNRM = DNRM2( N, Z, 1 )
+      RHO = 2.0 / abs DNRM... hmm
+```
+
+Actually RHO = 2*NRM2... and then Z normalized by S? In dlaed1: RHO = 2.0d0 * DNRM( ... )? something like that; then CALL DLAED2? No — dlaed1: after forming Z and rho, it calls DLAED3 directly if K known? No, K comes from DLAED2. Sequence: DLAED1 computes Z, rho; then `CALL DLAED2( K, N, N1, D, Q, LDQ, INDXQ, RHO, DLAMBDA, W, Z, INDX, INDXC, INDXP
+[usage] {'prompt_tokens': 1642, 'completion_tokens': 4000, 'total_tokens': 5642, 'prompt_tokens_details': {'cached_tokens': 0, 'cache_write_tokens': None}, 'completion_tokens_details': {'reasoning_tokens': 2400}}

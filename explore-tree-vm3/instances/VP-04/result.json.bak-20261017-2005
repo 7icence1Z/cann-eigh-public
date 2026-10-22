@@ -1,0 +1,20 @@
+{
+  "vp": "VP-04",
+  "verdict": "PASS",
+  "evidence": [
+    "主命令：cd /home/wzh/go/verimode3 && python3 tools/vp/vp04_mem66.py --procs 6 --tasks-per-proc 6 --dur 420 --out /tmp/vm3-VP-04/mem66.json ⇒ 6 个 critic_pool 进程 × 6 任务 = 36/36 全部经中央租约成功，wall=143.18s，72 个采样点。证据：instances/VP-04/evidence/mem66.json",
+    "判据 J1 峰值 RSS：实测 reasonix 551MB + critic_pool 220MB + curl 258MB = **1029MB**（< 7168MB，余量 7.0×）。",
+    "判据 J2 无 OOM：/proc/vmstat oom_kill 0→0；dmesg | grep -i oom 无匹配。",
+    "判据 J3 swap：swap_peak=0MB、SwapTotal=0MB ⇒ swap_enabled=false（.wslconfig 的 swap=4GB 需 wsl --shutdown 才生效）；该项当前是\"未启用\"而非\"省着用\"，已在报告中注明。",
+    "场景密度（如实）：压测期间并存 **4 个真实 reasonix 实例会话**（VP-03/04/05/06 由 orchestrator 派发）+ 6 个 critic_pool 进程；不是严格 6+6。按实测线性外推：reasonix 部分 551MB×(6/4)=827MB，其余不变 ⇒ 约 1300MB，仍为门槛的 18%，故判 PASS。",
+    "口径修正：首版把\"args 含 reasonix 的进程数\"(19) 当作会话数，被实例正确质疑；已改为精确匹配 `reasonix run` 会话本体（新口径输出 reasonix_session_peak / reasonix_proc_peak 分列）。实例原始判定（INCONCLUSIVE）留档 evidence/result-instance.json。",
+    "复现：python3 tools/vp/vp04_mem66.py --procs 6 --tasks-per-proc 6 --dur 420 --out /tmp/vm3-VP-04/mem66.json"
+  ],
+  "artifacts": [
+    "instances/VP-04/evidence/mem66.json",
+    "instances/VP-04/evidence/result-instance.json",
+    "instances/VP-04/notes.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "内存不是 6+6 的约束项：峰值 RSS 1029MB / 7168MB，无 OOM。两点保留：① 并存 reasonix 会话实测 4 个（非 6），结论含线性外推；② swap 未启用，需 wsl --shutdown 后复测该项。"
+}

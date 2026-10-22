@@ -1,0 +1,36 @@
+--- /home/wzh/go/cannjudge/lstsq/local/cpu_sim/cpu_sim_main.cpp	2026-10-21 21:15:50.669811820 +0800
++++ /tmp/vm3-VP-601-harness/cpu_sim/cpu_sim_main.cpp	2026-10-21 21:42:51.076550115 +0800
+@@ -41,6 +41,7 @@
+     uint64_t seed = 20261017ull;
+     int retries = 4;
+     std::string mode = "aiv";
++    std::string dump;   // [VP-601] 非空则把 solution/residuals 原始二进制 dump 到该路径（逐位对拍用）
+     bool quiet = false;
+ };
+ 
+@@ -189,6 +190,7 @@
+         else if (s.rfind("--seed=", 0) == 0) a.seed = std::strtoull(s.c_str() + 7, nullptr, 10);
+         else if (s.rfind("--retries=", 0) == 0) a.retries = std::atoi(s.c_str() + 10);
+         else if (s.rfind("--mode=", 0) == 0) a.mode = s.c_str() + 7;
++        else if (s.rfind("--dump=", 0) == 0) a.dump = s.c_str() + 7;
+         else if (s == "--quiet") a.quiet = true;
+         else if (s == "-h" || s == "--help") {
+             std::printf("用法: ./app_cpu [--m=32 --n=16 --k=4 --batch=1 --cores=1 --cond=100 --seed=1]\n");
+@@ -357,6 +359,17 @@
+             }
+             std::printf("\n");
+         }
++        if (!a.dump.empty()) {
++            FILE* fp = std::fopen(a.dump.c_str(), "wb");
++            if (fp) {
++                std::fwrite(Xf.data(), sizeof(float), Xf.size(), fp);
++                std::fwrite(Rf.data(), sizeof(float), Rf.size(), fp);
++                std::fclose(fp);
++                std::printf("[dump] wrote %s  sol=%zu res=%zu floats\n", a.dump.c_str(), Xf.size(), Rf.size());
++            } else {
++                std::printf("[dump] FAILED to open %s\n", a.dump.c_str());
++            }
++        }
+         const bool ok = (bad_sol == 0) && (bad_res == 0);
+         std::printf("[result] attempt=%d wall_ms=%.1f  sol_worst_rel=%.3e margin=%.3f bad_sol=%u  res_worst_rel=%.3e margin=%.3f bad_res=%u  => %s\n",
+                     attempt + 1, ms, worst_sol, margin_sol, bad_sol, worst_res, margin_res, bad_res, ok ? "PASS" : "FAIL");

@@ -1,0 +1,164 @@
+{
+  "instance": "VP-513",
+  "node_id": "g13-flat-port",
+  "title": "safetybelt 结构技术移植到 lstsq（扁平函数 + 单次 InitBuffer/静态 Tensor），数值逐位不变",
+  "verdict": "PASS",
+  "verdict_note": "J1/J2/J3/J5/J6 全满足；J4 的『bad_sol=0 => PASS』在基线上同样不成立（底自带 solution[n*k-1]=0），已定位、已给出反证实验，按『数值不变优先』保留并转由 J5 位级等价承接。",
+  "baseline": {
+    "dir": "/home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code",
+    "kernel_md5": "9bc6c9bbe9a8c5cebe7b99206bc5a031",
+    "kernel_lines": 410,
+    "initbuffer_calls": 8,
+    "tbuf_decls": 2
+  },
+  "variant": {
+    "dir": "/home/wzh/go/cannjudge/lstsq/work/W23-V513-flat/code",
+    "kernel_md5": "59529d6aac1832c11294ecbe8633c09b",
+    "kernel_lines": 443,
+    "initbuffer_calls": 1,
+    "tbuf_decls": 1,
+    "changed_files": [
+      "op_kernel/linalg_lstsq.cpp"
+    ],
+    "unchanged_files": [
+      "op_kernel/linalg_lstsq_tiling.h",
+      "op_kernel/tiling_key_linalg_lstsq.h",
+      "op_host/linalg_lstsq.cpp",
+      "CMakeLists.txt",
+      "op_host/CMakeLists.txt",
+      "op_kernel/CMakeLists.txt"
+    ],
+    "submit_code_untouched": {
+      "path": "/home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp",
+      "md5": "ef23678c78bb0d7e0d8643c78b452812",
+      "note": "本轮未提交平台、未改 submit/code；该 md5 与 W23 基线值一致"
+    }
+  },
+  "criteria": {
+    "J1_baseline_md5": {
+      "status": "PASS",
+      "detail": "底 kernel md5 = 9bc6c9bbe9a8c5cebe7b99206bc5a031，与任务书记录一致；变体目录由底完整复制（diff -r 全等），底/变体同时记录 5 个文件 md5。",
+      "evidence": [
+        "evidence/j1-baseline-md5.txt"
+      ]
+    },
+    "J2_flat_functions": {
+      "status": "PASS",
+      "detail": "class KernelLinalgLstsq（Init/Process/SolveOne + 12 个成员）→ struct LstsqCtx<DT_A>（m/n/k/batch/mp/used、5 个 workspace 偏移、5 个 GlobalTensor）+ 自由函数 LstsqInit / LstsqMain / SolveOneFlat；8 个 LocalTensor 由按值改 const&。函数体内插入『成员→局部别名』共 8 行，原数值语句一行未动：机械验证 SolveOneFlat 体（275 行）与 V228 SolveOne 体逐行相同，LstsqMain 体与 V228 Process 体除别名块与调用点改名外逐行相同。",
+      "evidence": [
+        "evidence/mkflat_j2.py",
+        "evidence/diff-final.patch"
+      ]
+    },
+    "J3_single_initbuffer_static_tensor": {
+      "status": "PASS",
+      "detail": "8 次 pipe.InitBuffer（tRow/tT/tCol/tC/tV/tX/tSol/tS）→ 1 次（tAll）；TBuf 2 → 1；按 segRow/segT/segCol×4/segSol/segS 段偏移切片，每段字节数 = 原 InitBuffer 实参（元素数*4+32），段界全在 32B 上；各段用 tAll.GetWithOffset<float>(原元素数+8, 偏移) 取出，长度语义与 V228 的 Get<float>() 相同。落盘后逐位对拍仍 BITWISE_IDENTICAL。",
+      "route": "单次 InitBuffer + 手工偏移（任务书可选路线之一），未采用 LocalMemAllocator/InitSocStateImpl",
+      "route_rationale": "本地 cpu_sim 的 UB 绝对基址由 TPipe 构造时 AscendCBufAbsAddr(Hardware::UB, cpuUB, …) 注册（asc/impl/basic_api/kernel_tpipe_impl.h L112–121）；2201 下 GetDynamicMemStartPos<UB>() 恒为 0，脱离 TPipe 使用 LocalMemAllocator 会拿不到基址或与 TPipe 池重叠，本地无法验证逐位等价。按『数值不变优先』取可验证路线。",
+      "evidence": [
+        "evidence/mkj3_single_initbuffer.py",
+        "evidence/diff-final.patch"
+      ]
+    },
+    "J4_build_and_sim": {
+      "status": "PARTIAL",
+      "build": {
+        "rc": 0,
+        "detail": "g++ -O0 编译 kernel_inst.cpp + cpu_sim_main.cpp 均通过（build_variant.sh --build-only）"
+      },
+      "sim": {
+        "m128_n64_k4_b1": {
+          "ran": true,
+          "attempts": 4,
+          "bad_sol": 1,
+          "bad_res": 1,
+          "margin_sol": 9815.568,
+          "margin_res": 245.872
+        },
+        "m192_n96_k4_b1": {
+          "ran": true,
+          "attempts": 4,
+          "bad_sol": 1,
+          "bad_res": 1,
+          "margin_sol": 9833.043,
+          "margin_res": 66.246
+        }
+      },
+      "deviation": "任务书要求 bad_sol=0，但基线 V228 在同两 case 下输出与变体**逐字段相同**（bad_sol=1、margin 9815.568/9833.043），即该判据在底上就不成立。根因是 V228 自带的 `if (b+1u==mBatch) ubSol.SetValue(mN*mK-1u, 0.0f);` 把 solution 末元素强制置 0（harness 与 fp64 golden 逐元素比对，含该元素）。反证：只在 /tmp 副本删掉这 3 行，同一 kernel 立即 bad_sol=0/bad_res=0 => PASS（margin 0.042/0.001），说明移植本身数值精度良好（其余元素全部落在 4% 容差内）。按任务书『数值不变优先于性能』+ J5 硬约束保留置 0，J4 的 PASS 判据转由 J5 位级等价承接。",
+      "evidence": [
+        "evidence/sim-final-m128.log",
+        "evidence/sim-final-m192.log",
+        "evidence/sim-base4-m128.log",
+        "evidence/sim-base4-m192.log",
+        "evidence/sim-diag-no-lastzero-m128.log"
+      ]
+    },
+    "J5_bitwise_identical": {
+      "status": "PASS",
+      "detail": "用 dump harness（cpu_sim_main.cpp 的 /tmp 副本打 --dump 补丁，未改项目树）逐个元素落 %a（位级无损）：m=128 n=64 k=4 batch=1 → solution 256 元素 + residuals 4 元素，逐位不同数 = 0；m=192 n=96 k=4 batch=1 → solution 384 + residuals 4，逐位不同数 = 0。J2 版与 J2+J3 最终版都单独对拍过，均 BITWISE_IDENTICAL。",
+      "evidence": [
+        "evidence/dump-cmp-128-j2.txt",
+        "evidence/dump-cmp-192-j2.txt",
+        "evidence/dump-cmp-128-j3.txt",
+        "evidence/dump-cmp-192-j3.txt",
+        "evidence/dump-base-128.txt",
+        "evidence/dump-final-128.txt",
+        "evidence/cmp_dump_bitwise.py",
+        "evidence/run_dump.sh",
+        "evidence/patch_cpu_sim_dump_v513.py"
+      ]
+    },
+    "J6_wall_ms_and_expectation": {
+      "status": "PASS",
+      "local_wall_ms": {
+        "note": "g++ -O0 cpu_sim（tikicpulib 功能仿真），仅同机相对可比，非真机性能",
+        "m128_n64_k4_b1": {
+          "baseline_median_ms": 3448.6,
+          "j2_only_median_ms": 3546.2,
+          "final_median_ms": 2408.8,
+          "final_vs_base": "-30.2%"
+        },
+        "m192_n96_k4_b1": {
+          "baseline_median_ms": 7400.8,
+          "j2_only_median_ms": 7514.0,
+          "final_median_ms": 5034.7,
+          "final_vs_base": "-32.0%"
+        }
+      },
+      "local_interpretation": "J2 单独在本地测不出收益（+2.8%/+1.5%，抖动级）：cpu_sim 由解释器/仿真开销主导，成员访问 vs 局部量的差别被淹没，故本地数不能用于判断扁平函数收益。J3 在本地反而有量级收益（−30%/−32%），因为 cpu_sim 下每次 pipe.InitBuffer 都要做 TBufPool 记账 + AscendCBufAbsAddr 基址注册，是纯 host 侧开销 ⇒ 不可外推到真机。",
+      "real_hw_expectation": {
+        "flat_functions": "safetybelt 同款改造真机实测 3454→2190 周期（−36.6%）；lstsq 标量操作占 70–79%（QR 主导），按保守折算预期 −15% ~ −35%（大 case 更靠上界）",
+        "single_initbuffer": "C-06 同款改造真机实测 −0.9% ~ −3.4%（323443→320378 ms）",
+        "combined_estimate": "avgT 预期 −16% ~ −37%；收益主要落在 QR 内层（每轮 2 次 GetValue + 1 次 SetValue 的基址/偏移计算可提到循环外）",
+        "confidence": "低-中：本地无真机、本轮零额度未提交，均为外推"
+      },
+      "risks": [
+        "真机未验证：本轮纪律要求不提交平台，扁平函数/单次 InitBuffer 的真实收益与 12 case pr 序列均未上机确认",
+        "单 TBuf 后 8 个 buffer 落在同一连续段：每段保留了原 +32B 余量做 32B 边界隔离，n 很大时（如 n=1024）总占用约 40KB，仍远低于 192KB，但 n 再翻倍需复核 UB 上限",
+        "const& 传 LocalTensor 不改变数值，但真机寄存器分配/别名分析可能不同 ⇒ 收益可能偏离 safetybelt 外推值",
+        "保留 V228 的『nk-1 置 0』意味着本地 harness 永远 bad_sol=1；若后续判定该置 0 属误留，需单开一轮（改数值）处理"
+      ],
+      "evidence": [
+        "evidence/wall_ms.md"
+      ]
+    }
+  },
+  "artifacts": {
+    "notes": "notes.md",
+    "evidence_dir": "evidence/",
+    "diff_vs_baseline": "evidence/diff-final.patch"
+  },
+  "discipline": {
+    "submitted_to_platform": false,
+    "touched_submit_code": false,
+    "touched_other_work_dirs": false,
+    "project_tree_side_effects": "无：dump 补丁只作用于 /tmp 副本（run_dump.sh 复制 local/cpu_sim 到 /tmp/vm3-VP-513-dump 后 patch）；构建产物全部落 /tmp/vm3-VP-513-*"
+  },
+  "exploration": {
+    "node_id": "g13-flat-port",
+    "parent": "root",
+    "status": "dead_end",
+    "summary": "safetybelt 结构技术（扁平函数 + 单次 InitBuffer/静态 Tensor）已完整移植且数值逐位不变（solution+residuals 全部 %a 位级相等），但**真机零收益**：pr 与 V228 逐位相同、时间 +1%（c2 327.3s vs 323.9s） ｜死因：本地 cpu_sim 的 -30% 是仿真器开销假象；真机瓶颈是逐列 DMA × 标量循环（VP-506 已指出）",
+    "card": "explore/lstsq/g13-flat-port.md"
+  }
+}

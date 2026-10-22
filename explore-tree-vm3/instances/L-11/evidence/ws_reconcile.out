@@ -1,0 +1,46 @@
+== 常规域枚举 (10800 组) ==
+  m=1 n=1 k=1 b=1 | mp_host=8 mp_kernel=8 | host=1152B kernel_end=128B(32 elems) | diff=1024B | maxWriteEx=32 elems (end=32) | slack_vs_maxWrite=1024B
+  m=1 n=1 k=2 b=1 | mp_host=8 mp_kernel=8 | host=1216B kernel_end=192B(48 elems) | diff=1024B | maxWriteEx=48 elems (end=48) | slack_vs_maxWrite=1024B
+  m=1 n=1 k=8 b=1 | mp_host=8 mp_kernel=8 | host=1600B kernel_end=576B(144 elems) | diff=1024B | maxWriteEx=144 elems (end=144) | slack_vs_maxWrite=1024B
+  m=1 n=1 k=9 b=1 | mp_host=8 mp_kernel=8 | host=1664B kernel_end=640B(160 elems) | diff=1024B | maxWriteEx=160 elems (end=160) | slack_vs_maxWrite=1024B
+  m=1 n=1 k=64 b=1 | mp_host=8 mp_kernel=8 | host=5184B kernel_end=4160B(1040 elems) | diff=1024B | maxWriteEx=1040 elems (end=1040) | slack_vs_maxWrite=1024B
+  m=1 n=1 k=256 b=1 | mp_host=8 mp_kernel=8 | host=17472B kernel_end=16448B(4112 elems) | diff=1024B | maxWriteEx=4112 elems (end=4112) | slack_vs_maxWrite=1024B
+  m=1 n=2 k=1 b=1 | mp_host=8 mp_kernel=8 | host=1216B kernel_end=192B(48 elems) | diff=1024B | maxWriteEx=48 elems (end=48) | slack_vs_maxWrite=1024B
+  m=1 n=2 k=2 b=1 | mp_host=8 mp_kernel=8 | host=1280B kernel_end=256B(64 elems) | diff=1024B | maxWriteEx=64 elems (end=64) | slack_vs_maxWrite=1024B
+count=10800
+diff_bytes(host-kernel) min=1024 max=1024 (应为恒 1024)
+slack 最小值(hostBytes - maxWriteEx*4)=1024 B
+mismatch_mp_host_vs_kernel=0
+write_beyond_host=0 write_beyond_kernel_end=0
+
+== 关键样例 ==
+m=512 n=256 k=8 b=1 | mp=512 | host=1082368B kernel_end=270336 elems=1081344B | diff=1024B | maxWriteEx=270336 elems | host_slack=1024B
+m=512 n=256 k=8 b=3 | mp=512 | host=3245056B kernel_end=811008 elems=3244032B | diff=1024B | maxWriteEx=811008 elems | host_slack=1024B
+m=512 n=256 k=8 b=32 | mp=512 | host=34604032B kernel_end=8650752 elems=34603008B | diff=1024B | maxWriteEx=8650752 elems | host_slack=1024B
+m=513 n=256 k=8 b=1 | mp=520 | host=1099264B kernel_end=274560 elems=1098240B | diff=1024B | maxWriteEx=274560 elems | host_slack=1024B
+m=511 n=256 k=8 b=1 | mp=512 | host=1082368B kernel_end=270336 elems=1081344B | diff=1024B | maxWriteEx=270336 elems | host_slack=1024B
+m=64 n=1 k=8 b=3 | mp=64 | host=14848B kernel_end=3456 elems=13824B | diff=1024B | maxWriteEx=3456 elems | host_slack=1024B
+m=1000 n=255 k=9 b=2 | mp=1000 | host=4225024B kernel_end=1056000 elems=4224000B | diff=1024B | maxWriteEx=1056000 elems | host_slack=1024B
+m=1 n=1 k=1 b=1 | mp=8 | host=1152B kernel_end=32 elems=128B | diff=1024B | maxWriteEx=32 elems | host_slack=1024B
+m=7 n=7 k=7 b=7 | mp=8 | host=7296B kernel_end=1568 elems=6272B | diff=1024B | maxWriteEx=1568 elems | host_slack=1024B
+m=4096 n=512 k=256 b=4 | mp=4096 | host=100664320B kernel_end=25165824 elems=100663296B | diff=1024B | maxWriteEx=25165824 elems | host_slack=1024B
+
+== alignUp8 pad 影响（假设一侧漏乘 mp 用 m）==
+m=1 -> mp=8(mp-m=7) 仅A/B列pad的元素差=3696 elems = 14784 B
+m=7 -> mp=8(mp-m=1) 仅A/B列pad的元素差=528 elems = 2112 B
+m=8 -> mp=8(mp-m=0) 仅A/B列pad的元素差=0 elems = 0 B
+m=9 -> mp=16(mp-m=7) 仅A/B列pad的元素差=3696 elems = 14784 B
+m=511 -> mp=512(mp-m=1) 仅A/B列pad的元素差=528 elems = 2112 B
+m=512 -> mp=512(mp-m=0) 仅A/B列pad的元素差=0 elems = 0 B
+m=513 -> mp=520(mp-m=7) 仅A/B列pad的元素差=3696 elems = 14784 B
+m=1000 -> mp=1000(mp-m=0) 仅A/B列pad的元素差=0 elems = 0 B
+
+== uint32 回绕边界（kernel alignUp8 vs host size_t 对齐）==
+m=0xfffffff8 kernel_mp=4294967288 host_mp=4294967288 ok
+m=0xfffffff9 kernel_mp=0 host_mp=4294967296 <== MISMATCH
+m=0xfffffffa kernel_mp=0 host_mp=4294967296 <== MISMATCH
+m=0xfffffffb kernel_mp=0 host_mp=4294967296 <== MISMATCH
+m=0xfffffffc kernel_mp=0 host_mp=4294967296 <== MISMATCH
+m=0xfffffffd kernel_mp=0 host_mp=4294967296 <== MISMATCH
+m=0xfffffffe kernel_mp=0 host_mp=4294967296 <== MISMATCH
+m=0xffffffff kernel_mp=0 host_mp=4294967296 <== MISMATCH

@@ -1,0 +1,38 @@
+{
+  "vp": "VP-703",
+  "verdict": "PASS",
+  "evidence": [
+    "判据1 PASS: diff -ruN W32-V712-nonzero-clear/code W34-VP-703-de-2f-scalar/code -> 仅 op_kernel/linalg_lstsq.cpp 一个文件（diff -rqN 只报 1 行差异），hunk=3：@@ -16,10 +16,8 @@ (tsum_add: TwoSum 5 行 -> sum+=x; comp=0)、@@ -28,17 +26,8 @@ (tsum_mul: Dekker TwoProduct 11 行 -> sum+=a*b; comp=0)、@@ -305,7 +294,7 @@ (门控 -if (mA >= 64u && mA < 256u) +if (false))；patch 落 evidence/diff.patch",
+    "判据2 PASS shape1: bash tools/build_variant.sh <var> VP-703 --m=64 --n=16 --k=1 --batch=1 --cores=1 -> rc=0, [summary] PASS, wall_ms=604.4, sol_worst_rel=1.162e-06 margin=0.010 bad_sol=0, res_worst_rel=5.965e-08 margin=0.001 bad_res=0",
+    "判据2 PASS shape2: bash tools/build_variant.sh <var> VP-703 --m=64 --n=64 --k=8 --batch=1 --cores=1 -> rc=0, [summary] PASS, wall_ms=7739.3, sol_worst_rel=2.295e-04 margin=0.083 bad_sol=0, res_worst_rel=0.000e+00 margin=0.000 bad_res=0",
+    "额外 shape PASS（任务书要求）: bash tools/build_variant.sh <var> VP-703 --m=128 --n=64 --k=8 --batch=1 --cores=1 -> rc=0, [summary] PASS, wall_ms=8628.2, sol_worst_rel=1.170e-04 margin=0.099 bad_sol=0, res_worst_rel=2.215e-07 margin=0.002 bad_res=0",
+    "判据3 PASS: python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py <var> -> rc=0，四文件均 (r1=0 r2=0 r3=0)，汇总『规则1 0 / 规则2 0 / 规则3 0，提交红线（规则1+规则2）0 违规』",
+    "判据4 PASS: bash tools/build_variant.sh <var> VP-703 --build-only -> [1/3] 实例化包装 [2/3] 编译 → /tmp/vm3-VP-703-build [3/3] --build-only，跳过运行；REAL_RC=0；产物 /tmp/vm3-VP-703-build/app_cpu (2125048B)、kernel.o (2434048B) 存在。注：该门禁实际是 set -e 下 g++ 编译 tikicpulib CPU 仿真工程（kernel_inst.cpp / cpu_sim_main.cpp / link app_cpu），tools/ 与 gate/ 下无 ccec 真机编译包装（与 VP-702 记录一致）",
+    "判据5 PASS: result.json 写 submit_variant=W34-VP-703-de-2f-scalar；evidence/diff.patch 落盘；evidence/run_m64_n16_k1.log 与 evidence/run_m64_n64_k8.log 为两条命令的完整输出（含 [cfg]/P0-P9/[result]/[summary] 全文），另存 run_m128_n64_k8.log",
+    "对照-精度（同一 harness，三变体同 shape 对比）: 64x16x1 sol_worst_rel 基线 W32-V712 6.147e-07 -> VP-701(de2f) 2.468e-06 -> VP-703(de2f+gateOFF) 1.162e-06（较 VP-701 改善 2.1x）; 64x64x8 2.978e-04 -> 1.851e-04 -> 2.295e-04（较 VP-701 差 24%，margin 0.101->0.083）; 128x64x8 5.094e-05 -> 1.233e-04 -> 1.170e-04（较 VP-701 好 5%）",
+    "对照-耗时（VP-701 -> VP-703 仅差门控一行）: 64x16x1 901.5 -> 604.4 ms (-33.0%)、64x64x8 13177.2 -> 7739.3 ms (-41.3%)、128x64x8 14581.6 -> 8628.2 ms (-40.8%)；即关 64..256 向量门控走标量 tsum_mul 分支在仿真侧反而大幅缩短 wall_ms，复现 W33 VP-602 的『反降 41.6%』方向",
+    "结论: 三 shape 全 PASS 且 bad_sol=0 bad_res=0，去掉 two-float 与关闭 64..256 门控可正交叠加且不破坏精度门禁；但本地 fp64 golden 下关门控的精度变化无一致方向（+2.1x / -24% / +5%），不足以证明『树形归约导致与 BLAS 顺序不等价』，也不足以证明与真机 scipy sgels 逐位等价"
+  ],
+  "artifacts": [
+    "instances/VP-703/result.json",
+    "instances/VP-703/notes.md",
+    "instances/VP-703/evidence/diff.patch",
+    "instances/VP-703/evidence/run_m64_n16_k1.log",
+    "instances/VP-703/evidence/run_m64_n64_k8.log",
+    "instances/VP-703/evidence/run_m128_n64_k8.log",
+    "instances/VP-703/evidence/compliance.log",
+    "instances/VP-703/evidence/build_only.log",
+    "instances/VP-703/evidence/baseline_control.log",
+    "instances/VP-703/evidence/vp701_control.log"
+  ],
+  "cost_tokens_est": 22000,
+  "notes": "5 条判据 + 额外 128x64x8 shape 全部满足 → PASS。变体 = W32-V712 基线上正交叠加 VP-701(tsum_add/tsum_mul 退回纯 f32，comp=0) 与 VP-602(门控 if(false) 走标量 tsum_mul)，diff 单文件 3 hunk。坑：(1) 任务书说的『第 308 行』是基线行号，VP-701 已删 11 行使门控漂移到 297 行，故用唯一字符串锚点替换并断言 count==1；(2) build_variant.sh --build-only 本身不打印 REAL_RC，需用脚本退出码显式记录，且该门禁实为 tikicpulib CPU 仿真编译而非 ccec 真机编译；(3) 判据2 与额外 shape 共用 /tmp/vm3-VP-703-build，对照实验另用 VP-703base/VP-703ctl 命名空间避免覆盖。未做平台提交（实例纪律）。",
+  "submit_variant": "W34-VP-703-de-2f-scalar",
+  "exploration": {
+    "node_id": "lstsq:vp-703-de-2f-scalar-gate-off",
+    "parent": "lstsq:vp-602-close-vecgate",
+    "status": "done",
+    "summary": "VP-703=W32-V712叠加『去two-float(纯f32)』+『关64..256门控→标量tsum_mul』，单文件3hunk；三shape全PASS且bad=0：64x16x1 1.162e-06、64x64x8 2.295e-04、128x64x8 1.170e-04；合规0违规、REAL_RC=0。耗时较VP-701(gate-ON)降33%/41%/41%(901→604、13177→7739ms)，复现VP-602关门控反降。精度方向不一致(+2.1x/-24%/+5%)⇒本地golden证不了树形归约与BLAS不等价，也证不了与真机sgels逐位等价。",
+    "card": "explore/lstsq/lstsq:vp-703-de-2f-scalar-gate-off.md"
+  }
+}

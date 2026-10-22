@@ -1,0 +1,191 @@
+{
+ "query": "VP-618 VP-618 L6 · lstsq Axpy 后的性能瓶颈定位（找下一个 ≥10% 假设） V228+Axpy 的真机 per-case time（193/3893/179156 µs）里，剩余瓶颈是某一段固定的 O(n³) 标量循环（非 DMA）；定位该段并给出 ≥10% 的下一假设。 J1 用真机 time（VP-603 提交 6ad716f3）与 12 case 形状，反解每 step 的等效时间（ns），与代码中的循环次数对齐。\nJ2 给出前 3 个时间贡献段（section 级，含行号与次数），并复核它们是否被 Axpy 覆盖。\nJ3 提出 1 条 ≥10% 的候选优化，给出预测 time 与 falsifies；不改 submit/。\nJ4 若找不到 ≥10% 候选 → 判「lstsq 性能已收敛」并写死因（含剩余理论下限）。\nnode_id=w25-l6-bottleneck。\n 底：/home/wzh/go/cannjudge/lstsq/work/W24-V603-vecaxpy/code\n真机数据：cannjudge-bot/_mine 下对 6ad716f3193e507d8eb017e9 的 12 case time（已在 reports 记录）\n写 /home/wzh/go/cannjudge/lstsq/work/W25-V618-bottleneck/ + ",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W25:VP-618",
+   "claim": "Axpy 后 lstsq 剩余时间 = 一条 3.665 ns/step 的标量依赖链（与 W17 真机标定 3.64 差 0.7%），DMA<2%。c2 上 QR 点积 L269-271 占 91.63%（44.7e6 步/163.9ms）、S3 清零+范数 2.15%、S3b 点积 L292-294 1.62%；Axpy 已把 L277/L300 rank-1 更新压到 66µs(0.04%)，未覆盖的只剩点积。下一候选：点积改 Mul+ReduceSum 并 n>=64 门控，预测 c2 178.9→38-56ms(-69~-79%)、c5 -64~-74%、c1 -52~-60%，c0",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 57
+    }
+   ],
+   "score": 0.1229,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:VP-604",
+   "claim": "V228 的 R（tile 行数==R 未分离）只有两处常量：L57 控 UB、L114 控 3 处转置循环步长。R=4/16/32：编译 rc=0，solution 与 V228 逐字节差异=0（sha256 同、residuals 同、含尾部块）⇒ 只改 DMA 分块不改数值。UB 6656/7680/11776/19968B≪196608B，R=32 不禁发。DMA 次数 4448/2224/1112/556，预期 R=16 −10~−25%、R=32 −15~−37.5%；R=4 负收益且写回 16B 非 32B 对齐（507035）。10-30% time 需真机 1 发/档。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 43
+    }
+   ],
+   "score": 0.0928,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:lstsq:w25-l6-bottleneck",
+   "claim": "裁决=采信（info_gain=high）：Axpy 后剩余=3.665 ns/step 标量链；c2 上 QR 点积 L269-271 占 91.63%、DMA<2%；下一步：下一候选：点积改 Mul+ReduceSum（n≥64 门控），先本地验 pr",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W25.json",
+     "line": null
+    }
+   ],
+   "score": 0.0928,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "lstsq:refuted-storage-medium-routes",
+   "claim": "已排除：UB 常驻缓存、VB 行 DMA、ZB 列 DMA 三条优化单次访问路线（在 eigh 上实测均负收益）；真机瓶颈是标量访存次数，应做算法级重组减少调用次数。",
+   "campaign": "lstsq",
+   "kind": "conclusion",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/lstsq-循环优化-下会话启动-20261017.md",
+     "line": 69
+    }
+   ],
+   "score": 0.1075,
+   "transfer": {
+    "to": "lstsq",
+    "scope": "performance",
+    "verdict": "portable"
+   }
+  },
+  {
+   "node_id": "lstsq:eigh-neg-perf-routes-refuted",
+   "claim": "已排除：UB 常驻缓存、VB 行 DMA、ZB 列 DMA（eigh 实测负收益）；行块 DMA 与向量化 rank-1 更新在真机是否有正收益待同 shape 对比 time 复核。",
+   "campaign": "lstsq",
+   "kind": "conclusion",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/W15-真机验证问题清单.md",
+     "line": 50
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/goal-card.md",
+     "line": 57
+    }
+   ],
+   "score": 0.0876,
+   "transfer": {
+    "to": "lstsq",
+    "scope": "performance",
+    "verdict": "not-portable"
+   }
+  },
+  {
+   "node_id": "lstsq:flat-func-single-initbuf-refuted",
+   "claim": "已排除：同步竞争/UB 越界风险（VP-512 确认 25 组 SetFlag/WaitFlag 全配对、UB 8704/196608 B NO_RACE）以及扁平函数+单次 InitBuffer 在 lstsq 上的性能收益（VP-513 真机 pr 逐位相同、时间 +1%，本地 -30% 为 cpu_sim 假象）。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md",
+     "line": 94
+    }
+   ],
+   "score": 0.0735,
+   "transfer": {
+    "to": "lstsq",
+    "scope": "performance",
+    "verdict": "not-portable"
+   }
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W24:lstsq:w24-l4-rtile-scan",
+   "claim": "裁决=存疑（info_gain=mid）：R 四档 bit 等价、DMA 4448→556、UB 19.9KB≪196.6KB；10–30% 待真机（VP-604/J4-ub-and-dma.md）；下一步：只发 R=16（弃 R=4，16B 非 32B 对齐 507035 风险），与 Axpy 合并 1 发",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W24.json",
+     "line": null
+    }
+   ],
+   "score": 0.0754,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-619",
+   "claim": "R=32 与 V228 仅差两行 R 常量(8u→32u)，编译 rc=0、UB 19968B、两 shape solution/residuals 逐位相同(diff=0)。R=32 真机 time 缺(实例不提交)⇒J4 未闭。只读实测 R=16 sum=990951µs vs pr 指纹相同的 V228 基线 991098µs，Δ=-0.015% ⇒ 否证「R=16 慢 +29%」(+78.4% 系对 V603-Axpy)；DMA 2224→1112 无收益 ⇒ 转置 DMA 非 lstsq 瓶颈。supersedes: wave:W24:lstsq:w24-l4-rtile-scan",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 58
+    }
+   ],
+   "score": 0.0724,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:lstsq:vp-605-sideband-2bit",
+   "claim": "裁决=存疑（info_gain=mid）：J2 未闭合、无 .exit、result.json 为进行中态；仅有 J1/J3/J4 设计事实（档间 145.6us、645us 预算），无真机数据。；下一步：补 P2 编译 + 三份 dump bit 对拍；真机额度优先级最低",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W24.json",
+     "line": null
+    }
+   ],
+   "score": 0.0716,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "lstsq:decide-next-score-formula",
+   "to": "lstsq:eig-signature-posterior",
+   "kind": "refutes",
+   "reason": "decide_next.py基于可排除开放假设占比的EIG公式更严谨，排除了signature幅度×后验方案"
+  }
+ ],
+ "kb": {
+  "cards": 224,
+  "edges": 100,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 6,
+  "refuted": 3,
+  "untested": 3,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

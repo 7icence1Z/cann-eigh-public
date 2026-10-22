@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`lstsq:no-viable-pass-route` lstsq 当前无可行 Pass 路线：精度（全链/单点 two-float、朴素 sgels、f32 SVD 全族）、结构（扁平函数+单次 InitBuffe〔Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md〕；`eigh:golden-dsyevd-smlsiz25` 平台 golden 为 numpy(f64)/LAPACK dsyevd，按 SMLSIZ=25 在 n≤25 走 dsteqr(QL)+two-float(~〔Desktop/CANNJudge-总库/02-资料/开发记录/交接-20261012-1257-auto.md〕；`wave:W19:VP-303` QR 投影累加的两浮点补偿既不降 C=QᵀB 的误差（±10% 随机涨落）也不降解误差（n64 1.005x / n128 1.277x 变差），C 端不是累加〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **已排除（24h 内不要再试）**：`wave:W19:n03-c-compensate` 裁决=驳回（info_gain=high）：n64 1.005x、n128 1.277x 双档变差，C 端仅 ±10% 涨落；投影累加补偿被否证。；下一步：停止〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W19.json〕；`eigh:gm-backend-precision-loss-m1` 已排除：M1阶段关于「GM后端精度损失」的假设在纯本地对照实验中被否定。〔Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/CANNJudge-eigh-交接-20261016.md〕；`eigh:gm-backend-precision-loss-hyp` 已排除：§3.1「GM 后端导致精度损失」的假设（已在纯本地对照实验中证伪）。〔Desktop/CANNJudge-总库/01-核心资产/eigh工程/docs/工程设计草案-v0.1-20261016.md〕
+- **未测**：（无命中）
+- 库规模：184 卡 / 92 边

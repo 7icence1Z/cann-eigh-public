@@ -1,0 +1,16 @@
+# J2 · 本地 dump bit 级对比（W25-V619-r32 vs W20-V228-colscale-lastslot 基线）
+# 构建：/tmp/vm3-VP-619-dump/main_dump.cpp（cpu_sim_main.cpp 副本 + 21 行 dump 插入，未改共享 harness）
+# 命令：
+#   DUMP_SOL_PATH=... DUMP_RES_PATH=... LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-619-dump/run-{base,r32} bash build_{base,r32}.sh --m=128 --n=64 --k=4 --batch=1 --cores=1
+#   DUMP_SOL_PATH=... DUMP_RES_PATH=... LSTSQ_CPU_SIM_OUT=... bash build_{base,r32}.sh --m=100 --n=32 --k=2 --batch=2 --cores=1
+shape=128x64x4xb1
+  sol  sha256 base=1c3c18387d2b190523f1e8dad06b75eded15033ab40d6f3d44b04bac9eee6086  r32=同  cmp=0B(diff=0)
+  res  sha256 base=22af1a0ecc1f9b12bfd9040b827a3f96150e5591084078acc78c54a39a288c64  r32=同  cmp=0B(diff=0)
+  gold sha256 ca45612972e8e110e135a278760012af3e97c8ad1cc072921fc5eef146cd150d (两档同)
+  result: base  "sol_worst_rel=1.000e+00 margin=9815.568 bad_sol=1  res_worst_rel=2.701e-02 margin=245.872 bad_res=1"
+          r32   "sol_worst_rel=1.000e+00 margin=9815.568 bad_sol=1  res_worst_rel=2.701e-02 margin=245.872 bad_res=1"
+  （bad_sol=1 是 V228 L336-338 lastslot 置零设计所致，与 R 无关；诊断数值逐位相同）
+shape=100x32x2xb2  （覆盖尾部块 Re<R 与 mMp=104）
+  sol  sha256 base=330c9658be80b5f0672ee6b95b3c052f4b2bb1c59b01d7c36091866e6eca79aa  r32=同  cmp=0B(diff=0)
+  res  sha256 base=4f7649f55fedcbba702272d081d1a44a52adf3832f9e8390fb568b9372342b85  r32=同  cmp=0B(diff=0)
+结论：R 8u→32u 只改 UB buffer 大小与 DMA 分块步长，不改浮点累加序列 ⇒ solution/residuals 与 V228 逐位相同（两个 shape 差异=0 字节）。

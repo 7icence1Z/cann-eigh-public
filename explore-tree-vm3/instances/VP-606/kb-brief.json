@@ -1,0 +1,123 @@
+{
+ "query": "VP-606 VP-606 X2b · 向量分支前后补 PipeBarrier<PIPE_ALL> 向量化分支内 Mul/ReduceSum 与标量写之间缺少全栅栏，真机乱序导致 w 错 本地两 shape PASS；diff 只在 64..256 分支内新增 PipeBarrier<PIPE_ALL>()，算法不变\n 基线 W32-V712；在 Mul 前、ReduceSum 后、Axpy 前各加一条全栅栏。\n",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W27:VP-654",
+   "claim": "删 7 处 PRINTF + 6 处 PipeBarrier<PIPE_ALL>：真机仍 Runtime Error（sid 6ad72f10，c0 RE，其余 Skipped）⇒ 两次判别（纯删 RE、删+屏障 RE）证明 PRINTF 不是简单屏障，删 print 路线彻底关闭；提交版必须保留 PRINTF。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 63
+    }
+   ],
+   "score": 0.1094,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W27:lstsq:w27-l1-dotvec-full",
+   "claim": "裁决=采信（info_gain=high）：整段向量化 time -82.5%（c2 -85.8%），但 c2 pr 0.9902→0.7513（树形误差 O(256)），其余 case 逐位不变；下一步：整段向量化只适合 n<256；n=256 需分段或补偿",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W27.json",
+     "line": null
+    }
+   ],
+   "score": 0.0973,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W27:VP-651",
+   "claim": "QR 点积整段向量化（mA>=64 用 Mul+ReduceSum）：真机 time 555,540→97,078µs（-82.5%，c2 -85.8%、c5 -79.4%、c1 -59.8%），但 c2 pr 0.9902→0.7513（整段树形归约误差 O(256)）；c0/c1/c4/c5 pr 逐位不变。判：点积是 c2 时间主因，但整段向量化只适合 n<256。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 60
+    }
+   ],
+   "score": 0.0955,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W24:VP-603",
+   "claim": "V240 Axpy 向量化（+ubV[0,j) 清零）移植到 V228：编译 rc=0，solution+residuals dump 与 V228 逐位相同（1040B md5 1db025a3…，差异 0；另 2 组亦 0），diff 30 行。对齐：offset=0、512B 通过 CheckTensorAlignment，ubC[1] 负向对照 SIGABRT(addr 4708)。V228 同参数本地本就 FAIL（bad_sol=1 源自 lastslot 置 nk-1=0，去掉即 PASS），非移植回归；本地 wall_ms 反为基线 2 倍，time 与真机 pr 待真机。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 42
+    }
+   ],
+   "score": 0.0897,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W27:lstsq:w27-l4-barrier",
+   "claim": "裁决=驳回（info_gain=high）：删 7 处 PRINTF + 6 处 PipeBarrier 仍 RE ⇒ PRINTF 不是简单屏障；下一步：删 print 路线彻底关闭",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W27.json",
+     "line": null
+    }
+   ],
+   "score": 0.0651,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:refuted-storage-medium-routes",
+   "claim": "已排除：UB 常驻缓存、VB 行 DMA、ZB 列 DMA 三条优化单次访问路线（在 eigh 上实测均负收益）；真机瓶颈是标量访存次数，应做算法级重组减少调用次数。",
+   "campaign": "lstsq",
+   "kind": "conclusion",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/lstsq-循环优化-下会话启动-20261017.md",
+     "line": 69
+    }
+   ],
+   "score": 0.06,
+   "transfer": {
+    "to": "lstsq",
+    "scope": "performance",
+    "verdict": "portable"
+   }
+  }
+ ],
+ "untested": [],
+ "conflicts": [],
+ "neighbours": [],
+ "kb": {
+  "cards": 309,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 9,
+  "refuted": 3,
+  "untested": 0,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

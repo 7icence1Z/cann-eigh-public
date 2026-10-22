@@ -1,0 +1,44 @@
+        // 配置启动核数：按 batch 分核（batch=1 时单核；正确性优先）
+        uint32_t used = (tiling->batch < (uint32_t)num_cores_aiv) ? tiling->batch : (uint32_t)num_cores_aiv;
+        if (used == 0u) { used = 1u; }
+        tiling->usedCores = used;
+        context->SetBlockDim(used);
+        // 配置workspace大小：A 副本 + B 副本（float），另加 512B 对齐垫
+        size_t *currentWorkspace = context->GetWorkspaceSizes(1);
+        // 布局：AT (n*mp) + BT (k*mp)，列主序，mp=alignUp(m,8)（见 kernel 顶部注释 v6）
+        const size_t mp = ((size_t)tiling->m + 7u) & ~(size_t)7u;
+
+        if (mA == 0x7fffffffu) {   // 运行时不成立：仅用于改变编译布局（稳定性探针）
+            AscendC::PRINTF("P m=%d n=%d k=%d b=%d\n", (int32_t)mA, (int32_t)mN, (int32_t)mK, (int32_t)mBatch);
+        }
+        const uint32_t cores = (uint32_t)AscendC::GetBlockNum();
+        const uint32_t step = (cores == 0u) ? 1u : cores;
+        // L12PROBE: 仅沙箱探针（非提交代码），记录 (blockIdx, GetBlockNum, batch) 分派关系
+        AscendC::PRINTF("L12PROBE idx=%d blocknum=%d batch=%d\n",
+                        (int32_t)AscendC::GetBlockIdx(), (int32_t)cores, (int32_t)mBatch);
+        for (uint32_t b = (uint32_t)AscendC::GetBlockIdx(); b < mBatch; b += step) {
+            AscendC::PRINTF("L12START idx=%d b=%d\n", (int32_t)AscendC::GetBlockIdx(), (int32_t)b);
+            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
+            AscendC::PRINTF("L12DONE idx=%d b=%d\n", (int32_t)AscendC::GetBlockIdx(), (int32_t)b);
+        }
+    }
+    }
+
+    uint32_t mA = 0, mN = 0, mK = 0, mBatch = 1, mMp = 0;
+    uint64_t mOffAT = 0, mOffAT0 = 0, mOffBT = 0, mOffBT0 = 0, mOffEnd = 0;
+    AscendC::GlobalTensor<DT_A> mAinGm;
+    AscendC::GlobalTensor<DT_A> mBinGm;
+    AscendC::GlobalTensor<float> mSolGm;
+    AscendC::GlobalTensor<float> mResGm;
+    AscendC::GlobalTensor<float> mWs;
+};
+
+template <typename DT_A>
+__global__ __aicore__ void linalg_lstsq(GM_ADDR A, GM_ADDR B, GM_ADDR solution, GM_ADDR residuals,
+                                        GM_ADDR workspace, GM_ADDR tiling) {
+    REGISTER_TILING_DEFAULT(LinalgLstsqTilingData);
+    GET_TILING_DATA_WITH_STRUCT(LinalgLstsqTilingData, tiling_data, tiling);
+    // L12PROBE: 仅沙箱探针，对比 host 写入的 usedCores 与 kernel 侧 GetBlockNum()
+    AscendC::PRINTF("L12TILING usedCores=%d batch=%d\n",
+                    (int32_t)tiling_data.usedCores, (int32_t)tiling_data.batch);
+    KernelLinalgLstsq<DT_A> op;

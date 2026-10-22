@@ -1,0 +1,29 @@
+{
+  "vp": "VP-406",
+  "verdict": "INCONCLUSIVE",
+  "evidence": [
+    "J1 PASS：`cd /tmp/vm3-VP-406-run && diff -u V240base/code/op_kernel/linalg_lstsq.cpp V406/code/op_kernel/linalg_lstsq.cpp` 只有 2 处 hunk，均为 `const uint32_t R = 8u;` → `4u`（L57 Process 的 UB 分配 rowForA/rowForB/tForA/tForB、L109 SolveOne 的转置行块）；`diff -rq` 全树仅该文件不同",
+    "J1 基线核对：V240 kernel md5=839d3413639fef55b3296231f56f6ae3（与 reports/W21-RESULTS 台账 source_md5 一致），R4 变体 kernel md5=9605240104484c4cc9366acdc5a9efd7",
+    "J2 PASS：`bash build_V240base.sh --build-only` 与 `bash build_V406.sh --build-only` 均 rc=0（evidence/build.log）",
+    "J2 PASS：shape1 `--m=32 --n=16 --k=4 --batch=4 --cores=4` → `cmp sol_v240_s1.txt sol_r4_s1.txt` rc=0（256 个 float 的 IEEE 位模式逐行一致），两侧 margin 均 0.092、bad_sol=0",
+    "J2 PASS：shape2 `--m=30 --n=14 --k=3 --batch=2 --cores=2`（覆盖末块 Re<R）→ `cmp sol_v240_s2.txt sol_r4_s2.txt` rc=0（84 floats 位模式一致），两侧 margin 均 0.020、bad_sol=0",
+    "J3 未完成：`python3 submit/enqueue.py --vp VP-406 --instance VP-406 --payload '{\"variant\":\"W22-V406-R4\"}' --sink platform --no-supersede` 返回 `enqueued id=174 vp=VP-406 sink=platform`；随后队列里出现 id=175（另一 VP-406 条目），id=174 被 worker 的 supersede 规则置 SUPERSEDED，本实例始终未拿到 JUDGING/DONE 与真机 time",
+    "J3 阻塞：23:22 后宿主 /tmp 被外部清空（`bwrap: Can't find source path /tmp/reasonix-session-tmp-…`、`ls /tmp: readdirent /tmp: no such file or directory`），内置 bash 与 MCP(claude-bridge) 均不可用，无法再轮询队列或回填平台回执",
+    "J4 无法判读：没有 R4 的真机 c0/c2/c8 time，基线 177.72/178899.87/178879.32 ms（trial-ledger L115, sid 6ad6044e193e507d8e26b912）只能作为对照，不能替代实测",
+    "辅助（非 J3 证据）：CPU 功能仿真 3 次 wall_ms V240=1414.7/1177.6/1346.6（中位 1346.6），R4=1520.1/1632.3/1424.5（中位 1520.1），R4 慢 +12.9%，方向与『DMA 次数翻倍』一致（evidence/pc_sim_timing.log）"
+  ],
+  "artifacts": [
+    "instances/VP-406/evidence/diff.txt",
+    "instances/VP-406/evidence/build.log",
+    "instances/VP-406/evidence/sim_b4.log",
+    "instances/VP-406/evidence/sol_v240_s1.txt",
+    "instances/VP-406/evidence/sol_r4_s1.txt",
+    "instances/VP-406/evidence/sol_v240_s2.txt",
+    "instances/VP-406/evidence/sol_r4_s2.txt",
+    "instances/VP-406/evidence/pc_sim_timing.log",
+    "instances/VP-406/evidence/run_sim.sh",
+    "instances/VP-406/notes.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "J1/J2 已用逐位证据确认；R4 变体已落到 lstsq/work/W22-V406-R4（供 worker 提交），入队 id=174 后被 id=175 取代，未拿到真机回执；此后 /tmp 被外部清空、执行通道全部失效，故 J3/J4 判 INCONCLUSIVE。续跑方式：worker 提交 W22-V406-R4 后用 tools/poll_backfill.py 取 c0/c2/c8 time 与基线 177.72/178899.87/178879.32 对比，变慢 >10% 判 DMA 主导，否则计算主导。"
+}

@@ -1,0 +1,35 @@
+=== (1) 代数展开 ===
+host  (bytes) = (2*n*mp + 2*k*mp)*batch*4 + 1024 = 8*mp*batch*(n+k) + 1024
+kernel(bytes) = 4*(2*n*mp*batch + 2*k*mp*batch) = 8*mp*batch*(n+k)
+=> 差 = 1024 字节（host 恒多 1024B 垫，与 mp/n/k/batch 无关）
+
+=== (2) 逐 case 数值比较 ===
+case              m    n   k  b    mp     host_B    mOffEnd      kWs_B  diff_B  pad0_B wrEnd-OffEnd  fit
+G1               32   16   4  1    32       6144       1280       5120    1024       0            0 True
+G2b             128   64   4  1   128      70656      17408      69632    1024       0            0 True
+G2a             192   96   4  1   192     154624      38400     153600    1024       0            0 True
+G3b             512  256   4  1   512    1065984     266240    1064960    1024       0            0 True
+G3a             768  384   4  1   768    2384896     595968    2383872    1024       0            0 True
+B_square         64   64   4  1    64      35840       8704      34816    1024       0            0 True
+B_n1             64    1   4  1    64       3584        640       2560    1024       0            0 True
+B_k1             96   48   1  1    96      38656       9408      37632    1024       0            0 True
+B_batch3         64   32   4  3    64      56320      13824      55296    1024       0            0 True
+B_k64           128   64  64  1   128     132096      32768     131072    1024       0            0 True
+B_cond1e3       128   64   4  1   128      70656      17408      69632    1024       0            0 True
+B_m1n1            1    1   1  1     8       1152         32        128    1024       0           -7 True
+X_m1n1k1          1    1   1  1     8       1152         32        128    1024       0           -7 True
+X_m7              7    7   1  1     8       1536        128        512    1024       0           -1 True
+X_m8              8    8   1  1     8       1600        144        576    1024       0            0 True
+X_m9              9    8   1  1    16       2176        288       1152    1024       0           -7 True
+X_m15            15    8   1  1    16       2176        288       1152    1024       0           -1 True
+X_m16            16   16   1  1    16       3200        544       2176    1024       0            0 True
+X_m17            17   16   1  1    24       4288        816       3264    1024       0           -7 True
+X_batch8         32   16   4  8    32      41984      10240      40960    1024       0            0 True
+X_bigG3a_b3     768  384   4  3   768    7152640    1787904    7151616    1024       0            0 True
+
+mp_host == mp_kernel for all cases: True
+host_bytes - 1024 == kernel_bytes (all cases): True
+max_write_end <= mOffEnd and kernel_bytes <= host_bytes (all cases): True
+min(diff_bytes) = 1024  (== 1024 => 恒有余量且非负)
+
+[written] /home/wzh/go/verimode3/instances/L-11/evidence/ws_reconcile.json

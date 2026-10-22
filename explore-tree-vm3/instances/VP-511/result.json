@@ -1,0 +1,55 @@
+{
+  "vp": "VP-511",
+  "node_id": "g11-svd-hypothesis",
+  "verdict": "PASS",
+  "hypothesis": "REFUTED",
+  "criteria": {
+    "J1": "PASS — 5 个 f32 SVD 候选（sgelsd×2 rcond / sgesdd / 自写 Jacobi / sgelsd-cut1e3）全部返回 float32 且 info=0；sgelsd 两个 rcond 变体逐位相同（0/95895 差异）",
+    "J2": "PASS — 90 case × 95895 元素上完成 K0(f32 QR) vs 5 候选的逐元素失配与下标分布（含 nk-1 与非末行分解）",
+    "J3": "REFUTED — 不存在 (候选, cond) 复现平台签名：S3 要 30/case 需 sgelsd cond≈68-70，此时 S1=1.7/case、S6=1.3/case（平台要求 0）；cond≤42 时 S3 最多 16/case；sgesdd 全程 S3≤8/case；cond=1e3 时 S3=955.7/case（32 倍）",
+    "J4": "DONE (NOT ADOPTED) — Jacobi 复杂度/内存/精度已量化（flops≈1.1e9/case vs QR 2.0e8；内存≥1MB/batch S3；vs sgesdd 7.7% 失配），混合路线（仅末列 SVD 精算）判定无收益",
+    "J5": "PASS — 给出剩余候选判定清单（no-zero 对照 > sgeqp3 > QR+迭代精化 > 正规方程），并证明『只有 nk-1 错』由 V228 置 0 平凡解释、不需 SVD"
+  },
+  "evidence": [
+    "J1 f32 性（evidence/golden_svd.json）：scipy 1.18.1 / numpy 2.5.4；sgelsd / sgesdd / Jacobi 全部 dtype==float32、info==0、rank 全满；G_svd2_neg1 vs G_svd2_np bad=0/95895 max|Δ|=0（rcond=-1 与 eps32*max(m,n) 在本实验不截断，因为 s_min/s_max=1e-3 >> rcond≤6.1e-5）=> rcond 自由度排除",
+    "J1 候选间离散度（evidence/analysis_svd.json cross_candidate）：sgesdd vs sgelsd 1909/95895 (2.0%) max|Δ|=6.64e-1；Jacobi vs sgesdd 7347/95895 (7.7%) max|Δ|=1.97e-1 => 同为 f32 SVD，不同实现的解就差 2% 元素，远超平台签名的 1 个元素",
+    "J1 Jacobi 收敛：4–15 sweeps（S1 5、S2 10、S3 11–15、S6 9–11），cyclic + 相对耦合判据 |γ|≤eps√(αβ)，停机 off≤n·eps（evidence/golden_svd.json jacobi）",
+    "J2 全程逐元素失配（evidence/match_table_svd.md, compare_svd.json, 90 case / 95895 元素，tol=1e-4+1e-4|g|）：sgelsd 在 cond=10/30 全 0；cond=100 S3=338、S6=21；cond=300 S3=817；cond=1000 S3=2867/9216 (每个 case 955.7/3072)、S6=817/7200 (272/case)、S2=194/4608 (64.7/case)、S1=66/192 (22/case)",
+    "J2 决定性下标观测：全部 90 case × 5 候选下，(n-1,k-1) 这一格的失配数恒为 0 —— K0 与任何 f32 SVD 候选在 nk-1 处都在容差内一致（evidence/analysis_svd.json per_group 的 nk1_bad 全 0）",
+    "J2 K0z（=K0 加 V228 的『末元素置 0』）复现平台签名：cond=10 时 S1 12/12、S2 48/48、S3 9/9、S4 9/9、S5 9/9、S6 36/36 个 batch 恰好『1 个失配且下标=nk-1』，5 个候选全部如此；cond=30 时 S1/S2/S4/S5/S6 仍 100%、S3 8/9。原因：|k0_nk1| 中位 3.1（cond=10）～224（cond=1e3），远大于容差 |g|*1e-4 => 置 0 必然超差",
+    "J3 cond 细扫（evidence/scan_cond.txt，non-nk1 per case，sgelsd）：cond 40→S3 0.3、42→16.0、45→10.0、50→7.0、60→15.0、70→36.3（但 S1=1.7、S6=1.3）、80→38.3（S1 0.3/S2 1.7/S6 2.3）、90→59.3（S2 2.0/S6 3.7）；平台目标 S3=29 non-nk1、其它=0",
+    "J3 同扫描 sgesdd 列：cond 40/42/45/48/50/55 → S3 0.3/1.0/2.0/3.7/3.0/8.0（每 case），任何 cond 都到不了 30；=> D&C SVD 与平台签名差 4 倍以上，无法解释 c2 的 30/3072",
+    "J3 判定：不存在单一 cond 使 6 shape 同时匹配（S3 达标点 cond≈68-70 必然把 S1/S6 推到 1.3-1.7/case，而平台要求 0）；cond=1e3 时 S3 non-nk1=955.7/case 是平台的 32 倍 => 假设否证",
+    "J4 Jacobi 实现评估（本实例实测）：S3(512×256, 15 sweeps) flops≈sweeps·n²·4m·b=1.1e9/case vs QR 2.0e8/case（5-6 倍）；内存需同时驻留 A(512KB)+V+Bf ≥1MB/batch，UB 无法常驻；numpy f32 实测 2.3 s/batch；精度 vs sgesdd 7347/95895 (7.7%)，比 sgelsd 的 2.0% 更差（f32 下 eps·‖A‖/σ_min 放大）",
+    "J4 混合路线（只对最后一个 RHS 列做 SVD 精算、其余 QR）判定不可行：nk-1 的失配来自置 0 而非精度，SVD 精算改不了；单列 RHS 仍需完整 O(m·n²) SVD，省不下开销；且 J3 已否证 SVD 路径",
+    "J5 剩余候选清单（notes.md §5）：(1) 最高优先 = V228 去掉『置 nk-1=0』的真机对照（预期 S3 30→29、其它 1→0，可一锤定音判定签名来源）；(2) f32 QR with column pivoting (sgeqp3)，预期无收益；(3) QR+迭代精化（f64 残差修正 f32 解）；(4) f32 正规方程，cond² 放大，几乎必否证",
+    "J5 『只有 nk-1 错』的解释：V228 回代后无条件写 x[n-1,k-1]=0，真值量级 3.1–224 >> 容差 ~1e-4|g|，故该格对任何 golden 都必然失配 => 该签名在非 SVD 算法下同样成立，不构成 SVD 证据"
+  ],
+  "artifacts": [
+    "instances/VP-511/notes.md",
+    "instances/VP-511/evidence/gen_svd.py",
+    "instances/VP-511/evidence/compare_svd.cpp",
+    "instances/VP-511/evidence/analyze_svd.py",
+    "instances/VP-511/evidence/scan_gen.py",
+    "instances/VP-511/evidence/scan2_gen.py",
+    "instances/VP-511/evidence/cases_svd.txt",
+    "instances/VP-511/evidence/golden_svd.json",
+    "instances/VP-511/evidence/compare_svd.json",
+    "instances/VP-511/evidence/analysis_svd.json",
+    "instances/VP-511/evidence/match_table_svd.md",
+    "instances/VP-511/evidence/scan_cond.txt",
+    "instances/VP-511/evidence/scan_cond_raw.json",
+    "instances/VP-511/evidence/run_svd.log",
+    "instances/VP-511/evidence/scan_run.log",
+    "instances/VP-511/evidence/scan2_run.log"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "J1-J5 全部执行完毕，verdict=PASS（判据流程完成），被验假设 REFUTED。核心逻辑：平台签名（多数 case 1 个失配在 nk-1、S3 30/3072）里，nk-1 那一格对任何 golden 都必然失配——V228 无条件把 x[n-1,k-1] 写成 0，而真值量级 3.1–224，容差只有 ~1e-4|g|。本地实测 K0z（K0+置 0）在 cond=10 对全部 6 shape、全部 5 个候选都精确产生『1 个失配 @ nk-1』（S1 12/12、S2 48/48、S3 9/9、S4 9/9、S5 9/9、S6 36/36 batch），所以这半个签名对算法零区分力。唯一有信息的是 non-nk1 通道（平台：S3 29、其它 0）：90 case/95895 元素上，sgelsd 要让 S3 达 30/case 需 cond≈68-70，那时 S1=1.7/case、S6=1.3/case（平台 0），不能共存；cond≤42 时 S3 最多 16/case；sgesdd 全程 S3≤8/case；cond=1e3（V508/VP-510 主场景）S3 non-nk1=955.7/case，是平台 32 倍。另：同为 f32 SVD，sgesdd 与 sgelsd 之间就差 1909/95895 (2%)、Jacobi 与 sgesdd 差 7.7%，即 SVD 实现间的离散度本身比平台签名大 2-3 个数量级。J1 还排除了 rcond 自由度（-1 与 eps32*max(m,n) 逐位相同，0/95895）。J4 给出 Jacobi 的实现账（flops 5-6× QR、内存 ≥1MB/batch、精度反而更差），并否决『仅末列 SVD 精算』的混合路线。J5 给出 4 项剩余候选，并把『V228 去掉置 0 的真机对照』列为最高优先——若它把 total 从 1/30 降到 0/29，则整条 SVD vs QR 之争可以收束。caveat：G_qr=K0（不含列均衡，任务书 J2 指定），且平台真实数据 cond 未知，本实例结论是『所有测试 cond 上不能同时匹配』而非『真实 cond 上一定不匹配』。未提交平台、未改 submit/code、未改 work 树；只写 instances/VP-511/ 与 /tmp/vm3-VP-511-*。",
+  "exploration": {
+    "node_id": "g11-svd-hypothesis",
+    "parent": "n-qr-err",
+    "status": "done",
+    "summary": "SVD/QR 家族签名区分力否证：nk-1 那一格对任何 golden 必失配（V228 写 0，真值 3.1–224，容差 ~1e-4|g|）⇒ 零区分力。non-nk1 通道（90 case/95895 元素）：sgelsd 要 S3 达 30/case 需 cond≈68-70，那时 S1=1.7、S6=1.3/case（平台 0）不能共存；cond≤42 时 S3≤16/case；sgesdd 全程 S3≤8/case；cond=1e3 时 S3=955.7/case（平台 32 倍）。SVD 实现间离散度比平台签名大 2-3 个数量级。rcond 自由度已排除（0/95895）。",
+    "card": "explore/lstsq/g11-svd-hypothesis.md"
+  }
+}

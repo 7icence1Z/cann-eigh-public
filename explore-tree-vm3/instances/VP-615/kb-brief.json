@@ -1,0 +1,177 @@
+{
+ "query": "VP-615 VP-615 E10 · eigh 时间墙标定：K 步编码反解「Fail 是超时还是缺 prof」 n>128 的 12/12 Fail 不是时间墙，而是内核崩溃导致 profiler 文件缺失；用可调标量循环 K 步编码（VP-605 的设计）在同一次提交内反解平台单 case 可容忍时长。 J1 从 work/W24-V605-sideband/（或 lstsq 的 W17 侧信道实现）取 K 步编码法，移植到 eigh 的 n=16 小 case（改 K 不改变数值）。\nJ2 产出 3 档 K（短/中/长，预测 60s/200s/320s），编译 rc=0，本地 time 与 K 线性（给斜率 ns/步）。\nJ3 产 submit-candidate（3 档合并为 1 个变体：不同 case 用不同 K，或按 testcase 分组编码）。\nJ4 给判读表：若长档 case Fail 而中档 Pass → 墙在 200-320s；若全 Pass → 墙 >320s（则 12/1 底：variants/safe128/（n≤128 已 Pass 的基底）\n产出：variants/W25-V615-wallprobe/\n编译：同 VP-611 的 g++ 命令\n纪律：不得改动 n>128 守卫（本实验只测 n=16/15 case 的时长容限）\n",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W25:eigh:vp-615-wallprobe",
+   "claim": "裁决=采信（info_gain=high）：safe128 181s→6/12 Pass、safe200 331s→12/12 Fail ⇒ 整批墙 ∈(181,331]s；K 步编码不改数值；下一步：墙值定稿；如需再测先跑 ladder(20/30/50s)",
+   "campaign": "eigh",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W25.json",
+     "line": null
+    }
+   ],
+   "score": 0.1253,
+   "transfer": null
+  },
+  {
+   "node_id": "eigh:testcase-exact-shapes-cracked",
+   "claim": "通过真机时间侧信道精确破解平台testcase形状为n = 16/15/64/50/256/200（tc1/tc7为64而非128，tc4/tc10=50）。",
+   "campaign": "eigh",
+   "kind": "real_machine",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/CHANGELOG.md",
+     "line": 22
+    }
+   ],
+   "score": 0.1148,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:time-sideband-j5-scaling",
+   "claim": "J5 时间侧信道 2-bit 编码 ×4 使最长档预期为 208+582=790 µs（安全低于超时，727 µs 变体正常判分）；但若真机单次 DMA ≫ 3.64 ns（如 1 µs，档间差已达 10 ms 级），禁止再乘 4 以免超时。",
+   "campaign": "lstsq",
+   "kind": "method",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/W17-time-sideband-table.md",
+     "line": 150
+    }
+   ],
+   "score": 0.0948,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W25:VP-615",
+   "claim": "K 步编码已移植 eigh safe128 n≤128 路径（按 n 分 3 档）：n=16 下 K=0/1k/8k 的 w/V FNV 指纹逐位相同，改 K 不改数值；本地斜率 375429ns/步（R²=0.9985），真机须用 3.64ns/步。safe128 整批181s→6/12 Pass、safe200 331s→12/12 Fail ⇒ 整批累计墙∈(181,331]s，一个 case 缺 prof 即整批覆盖 FileNotFoundError ⇒ 3 档 60/200/320s(≈1282s)不可判读，须先跑 ladder 20/30/50s(≈242s)夹逼。",
+   "campaign": "eigh",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 54
+    }
+   ],
+   "score": 0.2691,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-614",
+   "claim": "eigh n=200 分块变体 W25-V614-n200tile 打包为 gate 候选：底 vN200opt(936c99bc)+R=80 行块搬，diff 5 hunk、数值核心零改动；tridiag DMA 59,697→1,068，batch 总 60,147→1,482(40.6×)，UB 179,328B；编译 rc=0、compliance 0 违规；b=1 seed=5 pr_V=1.0(0/40000)、seed=1 0.995075 同基线⇒块搬不改数值。整批预期 405-420s 超 181-412s 墙，真机 12/12 Fail⇒关闭 tridiag DMA 线。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 53
+    }
+   ],
+   "score": 0.1082,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-620",
+   "claim": "01:53基态≠submit/code：其kernel md5 936c99bc(mtime 09:42)含[N200OPT]且无n>128守卫，属12/12 Fail谱系；基态=variants/safe128（有n>128 return守卫）。已重建W25-V620-baseline：4/4 md5同safe128、kernel sha256命中W24 rowdma基底，编译rc=0、合规0。回滚须--variant W25-V620-baseline（baseline名指向submit/code→N200OPT 12/12 Fail）；判据pr回基态、整批≤390s（目标371s）。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 59
+    }
+   ],
+   "score": 0.0925,
+   "transfer": null
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W25:VP-619",
+   "claim": "R=32 与 V228 仅差两行 R 常量(8u→32u)，编译 rc=0、UB 19968B、两 shape solution/residuals 逐位相同(diff=0)。R=32 真机 time 缺(实例不提交)⇒J4 未闭。只读实测 R=16 sum=990951µs vs pr 指纹相同的 V228 基线 991098µs，Δ=-0.015% ⇒ 否证「R=16 慢 +29%」(+78.4% 系对 V603-Axpy)；DMA 2224→1112 无收益 ⇒ 转置 DMA 非 lstsq 瓶颈。supersedes: wave:W24:lstsq:w24-l4-rtile-scan",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 58
+    }
+   ],
+   "score": 0.0834,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-617",
+   "claim": "eigh 12/12 Fail：UB 越界不成立（N200OPT 59,328 B、safe200 7,424 B < 188,416 B）。N200OPT n>128 有确证 GM 越界：ZBT=QB+n*n 系 float 单位却按槽单位再×2（TransposeGm/M1DBacktransformGm），n=200 越界 1.93 MB/核；canary 实测 dirty 318,870 B，改 ZBT=P+n*n 后 dirty=0 且 pr_V=1.0。N200GM 无该分支也 12/12 Fail（412 s），整批 190→453 s 随工作量升 ⇒ 时间墙仍必要，缺真机 pe",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 56
+    }
+   ],
+   "score": 0.0767,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "lstsq:time-sideband-j5-scaling",
+   "to": "platform:printf-side-channel-unavailable",
+   "kind": "cross_problem",
+   "reason": "因无PRINTF输出，通过人为注入可控DMA延时将内部状态编码至time字段（J5 2-bit编码）的侧信道机制完全通用。"
+  },
+  {
+   "from": "eigh:testcase-exact-shapes-cracked",
+   "to": "eigh:ub-limit-n56-and-buffer-sizing",
+   "kind": "refutes",
+   "reason": "时间侧信道破解平台n为16/15/64/50/256/200，纠正了此前假设的128/512"
+  },
+  {
+   "from": "eigh:testcase-exact-shapes-cracked",
+   "to": "eigh:ub-guard-blocks-n-gt-64",
+   "kind": "supports",
+   "reason": "精确破解出平台含n=256/200用例，直接支撑n>64被UB守护拦截致0分的结论"
+  },
+  {
+   "from": "eigh:testcase-exact-shapes-cracked",
+   "to": "shared:compile-time-shape-specialization",
+   "kind": "cross_problem",
+   "reason": "eigh破解出的6个精确n档（16/15/64/50/256/200）直接用于shared编译期shape特化"
+  }
+ ],
+ "kb": {
+  "cards": 224,
+  "edges": 100,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 6,
+  "refuted": 4,
+  "untested": 2,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

@@ -1,0 +1,38 @@
+{
+  "vp": "VP-209",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 candidates: 7 named mechanisms (>=4) with formula + source lines in work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp: K1 R[n-1][n-1] (L191-199 alpha, L210 write, L274 divide); K2 1/R[n-1][n-1] (L274); K3 C[n-1][k-1] (L232-252 QR apply, L266 load, L274 divide); K4 xj=C/R single-step value (L274-275, L280-282, L289); K5 delta_i=R[i][n-1]*x[n-1] (L276-278); K6 v_hat[n-1] (L191-199, L203-208); K7 ||B[m-1][0:k]||_2 (L150-172); all filtered against W16 facts F1-F6 (evidence/candidates.md section 2)",
+    "J1 W16 fingerprint from read-only ledger trial-ledger.jsonl: L101 W16-V70 (c0=1.0,c1=0,c2=0.750977,c6=0,c8=0,c11=0.999583); L92 V61-b3lastzero and L93 V62-b3lastone are IDENTICAL on all sampled cases (c0=0.984375,c1=0.998047,c2=0.751302,c6=0.984375,c8=0.999674,c11=0.99875); L89 V58/L90 V59/L94 V63/L97 V66/L98 V67 (Inf/NaN, >1e3, denormal, >8.4e6 cleanups) all equal baseline => F5 poison is finite, normal-exponent, |v|<=1e3",
+    "J2 fidelity: pure f32 replica (evidence/cand_dump.cpp, same arithmetic order as VP-206 replica) on c0 b3 gives x_lastlast=-76.6981277 bits=0xc2996571, bit-identical to the VP-207 CPU-sim record -76.69812774658203 (0xc2996571); c0/c1/c6 replica x_lastlast == harness sol.f32 bit-for-bit (sim_c0.log sol_worst_rel=3.408e-05, sim_c1.log 5.978e-04, sim_c6.log 2.269e-05, all bad_sol=0)",
+    "J2 four shapes, batch=4, b3 values (x_lastlast / R_nn / 1/R_nn / C_lastlast / delta_max / vhat_n / B_last_row_norm): c0(32,16,4,4)= -76.6981277 / -0.00999999978 / -100 / 0.766981244 / 7.14306978e-08 / 0.724115431 / 1.0691148 ; c1(192,96,4,4)= -53.5517769 / 0.00999999978 / 100 / -0.535517752 / 2.571627e-08 / -0.768415332 / 0.847174883 ; c6(32,16,4,4)= 85.1926804 / 0.0100000007 / 99.9999924 / 0.851926863 / 5.9506398e-08 / -0.772006273 / 1.08460093 ; c8(768,384,4,4)= 27.1971359 / 0.00999999978 / 100 / 0.271971345 / 2.01842916e-08 / -0.71078366 / 1.23597217 (evidence/c0.json..c8.json, evidence/summary.txt)",
+    "J2 discriminating ratios: x_lastlast/C_lastlast = -100.000004, +100.000003, +99.9999931, +100.000005 vs 1/R_nn = -100/+100 => identity x[n-1]=C[n-1]/R[n-1] holds to <=5e-8 relative on all four shapes; |R_nn| is identically 1e-2 (bits only sign differs: 0xbc23d70a / 0x3c23d70a / 0x3c23d70b) so K1/K2 have zero case discrimination; delta_max/|x_lastlast| in [4.8e-10,9.3e-10] so K5 is 9 orders too small; vhat_n in [-0.772,-0.711] (1.086x) and not read by backsub; Pearson r(||B[m-1]||, x)=+0.490 (n=4, not significant), c0 vs c6 norms 1.069 vs 1.085 despite pr 1.0 vs 0.0",
+    "J3 falsifiable predictions written per candidate in evidence/candidates.md section 4 and evidence/candidates.json: K3 predicted to show |C| in [0.2,1.0] with normal exponent and, when forced to 0 before backsub, c6/c8 pr 0 -> >=0.98 (c0 1.0 -> 0.984375 as V61); K1/K2 predicted constant 0xbc23d70a/0x3c23d70a and +-100 on every case (conflicts F6); K5 predicted pr unchanged when delta zeroed (conflicts 1e-4 tolerance); K6 predicted broad corruption if vhat zeroed (conflicts F2, backsub never reads vhat); K7 predicted ~1.07 on both c0/c6 (conflicts F6). Excluded candidates: 5 (K1,K2,K5,K6,K7) >= 2",
+    "J4 deliverables: instances/VP-209/evidence/candidates.md (150 lines, J1-J5 sections) and instances/VP-209/evidence/candidates.json (python3 -m json.tool => VALID), plus raw evidence c0.json/c1.json/c6.json/c8.json, cand_dump.cpp, summarize.py, gen_c8.sh, dump_ledger.py, summary.txt, sim_c0/c1/c6.log",
+    "J5 verdict: leading candidate K3 = C[n-1][k-1] (only QR->backsub data-path quantity with 3.13x case-to-case spread, and whose value is exactly 100x the written poison slot); verification VP-211 (next free W18 shot, 1 real-machine shot): on b==batch-1, after QR and before backsub, PRINTF bits of BT[k-1][n-1] and force it to 0.0f; decision: c6/c8 pr 0->>=0.98 => K3 confirmed; unchanged => K3 falsified, next inject R_nn=1.0; if C bits benign but written x still poison => VP-212 write-path (ubSol pre-DataCopyPad print + readback)",
+    "J2 shape provenance: c0/c6=(32,16,4,4), c1=(192,96,4,4), c8=(768,384,4,4) from W14-P0A section 4 time inversion + testcase-probe section 5, cross-checked by V61 pr denominators (c1 1533/1536, c8 6142/6144); CPU-sim dumps for c0/c1/c6, c8 inputs regenerated with VP-206 gen_inputs (per-batch seeds 20261021..24; documented deviation from the harness continuous RNG stream)",
+    "commands: bash /tmp/vm3-VP-206-dump/run_dump.sh --m=32 --n=16 --k=4 --batch=4 --cores=4 --dump=/tmp/vm3-VP-209-cand/d_c0 ; bash ... --m=192 --n=96 ... d_c1 ; bash ... --seed=20261018 ... d_c6 ; bash /tmp/vm3-VP-209-cand/gen_c8.sh ; g++ -std=c++17 -O2 -ffp-contract=off -fno-fast-math -o /tmp/vm3-VP-209-cand/cand_dump /tmp/vm3-VP-209-cand/cand_dump.cpp ; /tmp/vm3-VP-209-cand/cand_dump --dir=... --m=... --n=... --k=4 --batch=4 --tag=... ; python3 /tmp/vm3-VP-209-cand/summarize.py",
+    "scope/compliance: read-only on submit/code and work/W16-V70-normV; writes only instances/VP-209/ and /tmp/vm3-VP-209-*; no platform submission; cost_tokens_est=0; zero real-machine quota"
+  ],
+  "artifacts": [
+    "instances/VP-209/evidence/candidates.md",
+    "instances/VP-209/evidence/candidates.json",
+    "instances/VP-209/evidence/summary.txt",
+    "instances/VP-209/evidence/c0.json",
+    "instances/VP-209/evidence/c1.json",
+    "instances/VP-209/evidence/c6.json",
+    "instances/VP-209/evidence/c8.json",
+    "instances/VP-209/evidence/cand_dump.cpp",
+    "instances/VP-209/evidence/summarize.py",
+    "instances/VP-209/evidence/gen_c8.sh",
+    "instances/VP-209/evidence/dump_ledger.py",
+    "instances/VP-209/evidence/check_bits.py",
+    "instances/VP-209/evidence/sim_c0.log",
+    "instances/VP-209/evidence/sim_c1.log",
+    "instances/VP-209/evidence/sim_c6.log",
+    "instances/VP-209/notes.md",
+    "instances/VP-209/result.json"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "J1-J5 all satisfied => PASS. K3 (C[n-1][k-1]) is the only candidate consistent with F1-F6; K4 is its equivalent description (x=C/R, R fixed +-1e-2); 5 candidates excluded with explicit conflicting predictions. Limits: platform shapes are inferred (not exposed) though cross-validated by V61 pr denominators; c8 has no CPU-sim dump (time budget) and uses regenerated per-batch seeds, so its absolute values are replica-only (fidelity anchored by c0/c1/c6 bit-identical to harness sol). Zero real-machine quota used."
+}

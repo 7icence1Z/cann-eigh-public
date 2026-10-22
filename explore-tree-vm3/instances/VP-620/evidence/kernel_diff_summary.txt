@@ -1,0 +1,23 @@
+== safe128 vs submit/code：kernel diff 行统计 ==
+diff_rc=1 hunk数=18 行数=914
+-- submit/code 新增段含 [N200OPT] 的行号（前 8 条）：
+58:    LocalTensor<float>* ub2 = nullptr;  // [N200OPT] 分块缓冲（n>128 的 GM 路径）
+59:    LocalTensor<float>* ubS = nullptr;  // [N200OPT] 小段（D/E/W/DLAMBDA/scratch）UB 镜像
+2369:// [N200OPT-20261020] GM 版三对角化：更新阶段按行块 DMA（原为 O(n³) 次 GM 标量）。
+2510:            // [N200OPT-20261020] n>128 时 Q 移到 GM（UB 只留分块缓冲，供 DMA 优化）
+2519:// [N200OPT-20261020] GM 上把 ZB 转置到 ZBT（行主序，行 c = 原列 c）。
+2530:// [N200OPT-20261020] GM 版回溯：列块（CB 列）× k 倒序。
+2678:// [N200OPT-20261020] GM 版列归一化：n>128 时 Q 驻 workspace（f32 行主序），逻辑与 UB 版逐位一致。
+2779:    // [N200OPT-20261020] n>128：dstedc 结算后把 ZB 转置到 ZBT，供 bkt 连续行 DMA
+-- diff 中出现 N200OPT 的 hunk 数：14
+
+== W25-V620-baseline vs safe128：diff 必须为空 ==
+IDENTICAL op_host/linalg_eigh.cpp
+IDENTICAL op_kernel/linalg_eigh.cpp
+IDENTICAL op_kernel/linalg_eigh_tiling.h
+IDENTICAL op_kernel/tiling_key_linalg_eigh.h
+
+== 交叉印证：W24-V610-rowdma/SHA256SUMS（基底 safe128 行）==
+832b5b872cb585fd65f3873a4fa0cad5485ffa947cf746a43b14ee98dd2b9e51  /home/wzh/go/cannjudge/eigh/work/W24-V610-rowdma/code/op_host/linalg_eigh.cpp
+6bc4666e53f71c0beb956ede08f046252e493b46d350bdec9a4a46592ec1da72  /home/wzh/go/cannjudge/eigh/work/m4-compute-apply-20261016/cannlab-kit/variants/safe128/op_kernel/linalg_eigh.cpp
+a0a96b0a9f4ddfc64bc13704071a5c5f04d543c6c40ad600f97f17e16535bc38  /home/wzh/go/cannjudge/eigh/work/W24-V610-rowdma/code/op_kernel/linalg_eigh_tiling.h

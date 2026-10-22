@@ -1,0 +1,159 @@
+# verimode3 · 通道池定义（lease 的唯一真源）
+#
+# 纪律（全部来自实测，勿凭猜改）：
+#   1. max_inflight 是实测值；扩档必须由 VP-01 给出 PASS 才能改。
+#   2. same_source_group：同组共享一个上游账号 ⇒ 组内总并发 = 该组 group_caps。
+#   3. 密钥一律 env: 引用，不落明文（敏感内容三通道规范）；key 存 gate/.env（600）。
+#   4. base_url 只写回环桥/官方域名；出口由桥决定，不在本文件配代理。
+#
+# 2026-10-17 18:20 变更：
+#   - 接入 5 个 DeepSeek 官方 key（单 key 可多 agent 并发），每 key 一个独立同源组，cap=4
+#   - 全局在途上限 GLOBAL_MAX_INFLIGHT 由 60 降到 20（VM3_GLOBAL_MAX_INFLIGHT 默认值）
+#   - 官方模型 ID 以 GET /v1/models 实测为准：`deepseek-flash`（= DeepSeek-V4.1-Flash，1M ctx）
+version: 2
+updated: 2026-10-17T18:20
+
+# 组容量（真实并发上限）。VP-01/VP-02 的结论回写这里（唯一可改处）。
+group_caps:
+  # ── 官方直连：单 key 允许 ≥4 并发（用户实测口径），5 key × 4 = 20 在途预算 ──
+  ds-key-1: 4
+  ds-key-2: 4
+  ds-key-3: 4
+  ds-key-4: 4
+  ds-key-5: 4
+  # ── 本机回环桥：保守初值 1（VP-01 已实测 gemini 2/4 并发无 429，但空正文率高）──
+  bridge-7789: 1
+  gemini-7790: 1
+  gw-8080-free: 1
+
+defaults:
+  max_inflight: 1
+  timeout_sec: 300
+  max_tokens: 4096          # thinking 模型必须 >=4096，否则正文被 reasoning 吃光
+  retries: 3
+  backoff: [0.5, 1, 2]      # 秒；429/空正文时按次退避
+
+channels:
+  # ── 官方直连（并发主力：不占本地内存/显存，出口直连国内）──────────
+  - name: ds-k1
+    base_url: https://api.deepseek.com/v1
+    model: deepseek-flash
+    max_tokens: 8192
+    thinking: false
+    same_source_group: ds-key-1
+    max_inflight: 4
+    stability: stable
+    auth: env:DEEPSEEK_API_KEY_1
+    extra: {thinking: {type: disabled}}   # 实测：不加则 reasoning 吃光 max_tokens（正文空）
+
+  - name: ds-k2
+    base_url: https://api.deepseek.com/v1
+    model: deepseek-flash
+    max_tokens: 8192
+    thinking: false
+    same_source_group: ds-key-2
+    max_inflight: 4
+    stability: stable
+    auth: env:DEEPSEEK_API_KEY_2
+    extra: {thinking: {type: disabled}}
+
+  - name: ds-k3
+    base_url: https://api.deepseek.com/v1
+    model: deepseek-flash
+    max_tokens: 8192
+    thinking: false
+    same_source_group: ds-key-3
+    max_inflight: 4
+    stability: stable
+    auth: env:DEEPSEEK_API_KEY_3
+    extra: {thinking: {type: disabled}}
+
+  - name: ds-k4
+    base_url: https://api.deepseek.com/v1
+    model: deepseek-flash
+    max_tokens: 8192
+    thinking: false
+    same_source_group: ds-key-4
+    max_inflight: 4
+    stability: stable
+    auth: env:DEEPSEEK_API_KEY_4
+    extra: {thinking: {type: disabled}}
+
+  - name: ds-k5
+    base_url: https://api.deepseek.com/v1
+    model: deepseek-flash
+    max_tokens: 8192
+    thinking: false
+    same_source_group: ds-key-5
+    max_inflight: 4
+    stability: stable
+    auth: env:DEEPSEEK_API_KEY_5
+    extra: {thinking: {type: disabled}}
+
+  # ── 本机回环桥（异源批评者：Gemini / Kimi / Qwen / GPT）──────────
+  - name: kimi
+    base_url: http://127.0.0.1:7789/v1
+    model: kimi-k3
+    max_tokens: 8192
+    thinking: true            # 实测返回 reasoning_content（max_tokens<4096 会正文为空）
+    same_source_group: bridge-7789
+    stability: stable
+
+  - name: dsv4pro
+    base_url: http://127.0.0.1:7789/v1
+    model: deepseek-v4-pro
+    max_tokens: 6144
+    thinking: true
+    same_source_group: bridge-7789
+    stability: stable
+
+  - name: gemini
+    base_url: http://127.0.0.1:7790/v1
+    model: gemini-4-argon-contributor
+    max_tokens: 4096
+    thinking: false
+    same_source_group: gemini-7790
+    stability: stable
+    note: "VP-01 实测：2/4 并发 0 个 429，但成功率仅 65%（200+空正文），p95 34~67s"
+
+  - name: qwen
+    base_url: http://127.0.0.1:7789/v1
+    model: qwen3.8-max
+    max_tokens: 6144
+    thinking: true
+    same_source_group: bridge-7789
+    stability: stable
+
+  - name: gw-dsv4pro
+    base_url: http://127.0.0.1:8080/v1
+    model: deepseek-v4-pro
+    max_tokens: 6144
+    thinking: true
+    same_source_group: gw-8080-free
+    stability: stable
+
+  - name: gpt-luna
+    base_url: http://127.0.0.1:7789/v1
+    model: gpt-6-luna
+    max_tokens: 4096
+    thinking: false
+    same_source_group: bridge-7789
+    stability: stable
+    drop_params: [temperature]   # 实测：该桥走 responses，带 temperature 直接 400（VP-03 曾 10/60 失败）
+
+  # ── 补充集（长 prompt 易上游超时，opt-in）────────────────────────
+  - name: glm
+    base_url: http://127.0.0.1:8080/v1
+    model: glm-4-flash
+    max_tokens: 2048
+    thinking: false
+    same_source_group: gw-8080-free
+    stability: optin
+
+  - name: gw-kimi
+    base_url: http://127.0.0.1:8080/v1
+    model: kimi-k2d6
+    max_tokens: 4096
+    thinking: false
+    same_source_group: gw-8080-free
+    stability: optin

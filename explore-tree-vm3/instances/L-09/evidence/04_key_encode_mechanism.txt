@@ -1,0 +1,64 @@
+# 04 tiling key 编码机制（CANN 9.0.0 头文件实证）
+## $ grep -n 'C_DT_FLOAT\|C_DT_BF16' /home/wzh/go/ascend/cann-9.0.0/x86_64-linux/include/graph/c_types.h
+17:  C_DT_FLOAT = 0,            // float type
+18:  C_DT_FLOAT16 = 1,          // fp16 type
+44:  C_DT_BF16 = 27,            // bf16 type
+52:  C_DT_FLOAT8_E5M2 = 35,     // float8_e5m2 type
+53:  C_DT_FLOAT8_E4M3FN = 36,   // float8_e4m3fn type
+54:  C_DT_FLOAT8_E8M0 = 37,     // float8_e8m0 type
+55:  C_DT_FLOAT6_E3M2 = 38,     // float6_e3m2 type
+56:  C_DT_FLOAT6_E2M3 = 39,     // float6_e2m3 type
+57:  C_DT_FLOAT4_E2M1 = 40,     // float4_e2m1 type
+58:  C_DT_FLOAT4_E1M2 = 41,     // float4_e1m2 type
+
+## ASCENDC_TPL_SEL_PARAM / FastEncodeTilingKeyDirect
+     1	
+     2	#define GET_TPL_TILING_KEY(...) \
+     3	    AscendC::EncodeTilingKey(g_tilingDeclareParams, g_tilingSelectParams, {__VA_ARGS__})
+     4	#else
+     5	namespace AscendC {
+     6	    __attribute__((always_inline)) inline uint64_t FastEncodeTilingKeyDirect(
+     7	        const TilingDeclareParams& declareParams,
+     8	        std::initializer_list<uint64_t> args)
+     9	    {
+    10	        uint8_t totalBits = 0;
+    11	        uint64_t tilingKey = 0;
+    12	        const size_t minSize = std::min(declareParams.size(), args.size());
+    13	        auto argIter = args.begin();
+    14	        for (size_t i = 0; i < minSize; ++i, ++argIter) {
+    15	            const auto& param = declareParams[i];
+    16	            uint64_t encodeVal = *argIter;
+    17	            if (param.paramType == ASCENDC_TPL_UINT){
+    18	                auto iter = std::find(param.vals.cbegin(), param.vals.cend(), encodeVal);
+    19	                if (iter == param.vals.cend()) {
+    20	                    printf("[ERROR] ASCENDC_TPL_UINT_SEL %s value %lu does not exist in ASCENDC_TPL_UINT_DECL, "
+    21	                        "please check it!\n", param.name, encodeVal);
+    22	                    return INVALID_TILING_KEY;
+    23	                }else{
+    24	                    uint64_t index = iter - param.vals.cbegin();
+    25	                    encodeVal = index;
+    26	                }
+    27	            }
+    28	            tilingKey |= (encodeVal << totalBits);
+    29	            totalBits += param.bitWidth;
+    30	        }
+    31	        if(totalBits > MAX_BITS_NUM){
+    32	            printf("[ERROR] Tiling key bits %hhu exceed max bits %hhu, please check it!\n", totalBits, MAX_BITS_NUM);
+    33	            return INVALID_TILING_KEY;
+    34	        }
+    35	        return tilingKey;
+    36	    }
+    37	}
+    38	
+    39	#define GET_TPL_TILING_KEY(...) \
+    40	    AscendC::FastEncodeTilingKeyDirect(g_tilingDeclareParams, {__VA_ARGS__})
+    41	#endif
+    42	#define ASCENDC_TPL_SEL_PARAM(context, ...)           \
+    43	do {                                                  \
+    44	    uint64_t key = GET_TPL_TILING_KEY(__VA_ARGS__); \
+    45	    context->SetTilingKey(key);                       \
+    46	} while(0)
+    47	
+
+## 关键: DTYPE 参数分支不做值域校验（仅 ASCENDC_TPL_UINT 校验并返回 INVALID_TILING_KEY）
+## 因此运行期 bf16(DT=27) 会直接编码出 key=27，而编译期只存在 key=0(FLOAT) 实例。

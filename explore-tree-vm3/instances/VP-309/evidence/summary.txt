@@ -1,0 +1,43 @@
+VP-309 cross-case: |C/R| vs pr (4 cases, batch=4, k=4)
+
+case  shape(m,n,k,b)     N=n*k*b   C_lastlast(b3)   |C/R|(b3)   pr(ledger base)  pr(replica)  pr(C->0)
+c0    (32,16,4,4)        256       +0.766981      76.698   1.000000        1.000000    0.984375
+c1    (192,96,4,4)       1536       -0.535518      53.552   0.000000        1.000000    0.997396
+c6    (32,16,4,4)        256       +0.851927      85.193   0.000000        1.000000    0.984375
+c8    (768,384,4,4)       6144       +0.271971      27.197   0.000000        1.000000    0.999349
+
+pr source: trial-ledger.jsonl L104 (W16-baseline-via-shared-cookie) = L101 (W16-V70-normV) for these 4 cases
+replica: C->0 changes exactly 1 solution slot per batch (4 of N) => dpr = -4/N = -1/(n*k)
+
+--- J2 rank statistics (n=4) ---
+  spearman_absC_over_R_vs_pr             = +0.258199
+  spearman_absC_vs_pr                    = +0.258199
+  spearman_absC_over_R_vs_mismatch       = -0.258199
+  pearson_absC_over_R_vs_pr              = +0.411098
+  exact permutation: |rho|=0.258199, 24/24 permutations reach |rho| >= observed -> two-sided p=1.000
+  attainable |rho| range under the tied pr vector: [0.258199, 0.774597]; observed rho is the MINIMUM
+
+--- J3 pr if C[n-1][k-1] -> 0 ---
+case  N     pr_now  M1(value-level)  dpr_M1     M2(poison-removal)  dpr_M2
+c0      256  1.000000  0.984375      -0.015625  0.984375            -0.015625
+c1     1536  0.000000  0.000000      +0.000000  0.997396            +0.997396
+c6      256  0.000000  0.000000      +0.000000  0.984375            +0.984375
+c8     6144  0.000000  0.000000      +0.000000  0.999349            +0.999349
+ranking |dpr| M1: c0 > c1 > c6 > c8
+ranking |dpr| M2: c8 > c1 > c6 > c0
+
+--- cross-check of the elementwise model against the single-slot probes (ledger line 91=V61 zero, line 92=V62 one) ---
+c0    observed pr after replacing the last slot with 0 (V61) / 1.0 (V62): 0.984375000 / 0.984375000 | predicted pr(C->0)=0.984375000 (diff +0 element(s))
+c1    observed pr after replacing the last slot with 0 (V61) / 1.0 (V62): 0.998046875 / 0.998046875 | predicted pr(C->0)=0.997395833 (diff +1 element(s))
+c6    observed pr after replacing the last slot with 0 (V61) / 1.0 (V62): 0.984375000 / 0.984375000 | predicted pr(C->0)=0.984375000 (diff +0 element(s))
+c8    observed pr after replacing the last slot with 0 (V61) / 1.0 (V62): 0.999674479 / 0.999674479 | predicted pr(C->0)=0.999348958 (diff +2 element(s))
+
+--- J4 counterexamples ---
+  c0     |C/R|=76.70 (2nd largest) yet pr=1.0; c1 has |C/R|=53.55 (smaller) yet pr=0 -> monotonicity violated in the strongest direction
+  c6/c8  pr=0 for both |C/R|=85.19 (largest) and 27.20 (smallest), i.e. 3.13x magnitude spread maps to zero pr spread
+  all    pr is bimodal {1.0, 0}; a value-level single-slot poison can move pr by at most 1/(n*k) <= 0.015625, so no magnitude of C can bridge the 1.0 gap
+
+--- J5 recommendation ---
+  pick: c0,c6 | avoid: c8
+  c0 base pr=1.0 and N=256 => a single-slot poison must show exactly 252/256=0.984375 (one-sided 0.015625 signal, 24x c8's); c6 shares n*k=64 and base pr=0, so K3 must move it to >=0.98
+  N=6144 => single-slot signal 0.000651, 24x smaller than c0/c6 and indistinguishable from ordinary noise; its pr=0 base gives no graded information

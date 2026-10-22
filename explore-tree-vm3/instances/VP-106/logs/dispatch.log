@@ -1,0 +1,26 @@
+===== 2026-10-18T21:58:56+08:00 dispatch VP-106 =====
+## 结论：VP-106 = PASS
+
+五条判据全部有机器可判定的证据，产物已保存到磁盘。
+
+### 判据结果
+
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| J1 diff 单变量 | 通过 | 5 个 hunk、**6 行删除、0 行新增**；删除行全是 `AscendC::PRINTF`（P1/P9/P2/P3/P4/P5）；submit 7 处 → 变体 1 处（仅 P0，`linalg_lstsq.cpp:84`） |
+| J2 编译门禁 | 通过 | `--build-only` RC=0 |
+| J3 行为自检 | 通过 | `--m=32 --n=16 --k=4 --batch=4 --cores=4` → `bad_sol=0 bad_res=0 => PASS`；`batch=1/cores=1` 同样 PASS；日志中只出现 P0（每 block 一行），没有 P1/P9/P2…P5 |
+| J3 部分写语义对照 | 通过 | 在 `/tmp` 独立副本把循环上界改成 `mBatch/2u` → `bad_sol=128`，正好等于未写 batch 元素数 `2×16×4`（`bad_res=8=2×k`），说明该口径成立，并反推本变体全部 batch 已写 |
+| J4 UB/越界 | 通过 | 16 个 `SetValue`/`DataCopyPad` 访问点逐项核对「索引上界 ≤ 容量」（`ubRow` 8n/8k、`ubT` max(8n,8k)、`ubSol` n·k、workspace `2n·mp·batch+2k·mp·batch` 与 `op_host/linalg_lstsq.cpp:52-54` 一致等）；删除打印不涉及任何索引表达式 ⇒ 无新增风险 |
+| J5 判读 | 通过 | 已写入 result.json：真机 pr=1 ⇒ 单留 P0 不改变结果，v20 全删→RE 属编译布局阈值效应；真机 pr<1/507035 ⇒ 结果对 PRINTF 布局敏感，需逐处回加打印定位 |
+
+### 诚实的局限
+本地是 `g++ -O0` + tikicpulib 功能仿真，与 submit 只差 6 行打印，**结构上无法观测 ccec 的指令/寄存器布局差异**。因此这个 PASS 是「判据全满足」的 PASS，不是「PRINTF 布局敏感假设已被证实」；假设的真伪只能由真机 pr 回答（已在 J5 写明正反两种判读）。
+
+### 产物
+- `instances/VP-106/result.json`（合法 JSON，verdict=PASS，8 条 evidence / 8 个 artifacts）
+- `instances/VP-106/evidence/`：`j1_diff.txt`、`j2_build.log`、`j3_sim_b4c4.log`、`j3_sim_b1c1.log`、`j3_partial_b4c4.log`、`j4_index_bounds.md`
+- `instances/VP-106/notes.md`（复现命令 + 两个坑：`HERE` 必须固定、`time bash`/heredoc inline python 被沙箱拦截）
+
+纪律核验：`work/`、`submit/` 文件 mtime 未变（变体 21:44、submit 版 12:47，均早于本轮）；实验脚本全部在 `/tmp/vm3-VP-106-run` 与 `/tmp/vm3-VP-106-partial`；未调用任何提交接口；STOP 不存在。
+===== 2026-10-18T22:00:45+08:00 exit rc=0 =====

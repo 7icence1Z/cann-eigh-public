@@ -1,0 +1,293 @@
+{
+ "wave": "W23",
+ "by": "master-agent (retro, session 20261021 账目修复)",
+ "ts": "2026-10-21T10:50:00+08:00",
+ "kb_brief": {
+  "used": false,
+  "reason": "W23 执行于 2026-10-20 00:09–00:19 UTC，早于 kb_brief 机制（2026-10-20 引入）；追溯裁决不做事后记忆对照，避免伪造。已排除项改由 master-W24..W28 承接。",
+  "known": [],
+  "refuted": [],
+  "untested": [],
+  "conflicts": []
+ },
+ "kb_edges": [
+  {
+   "from": "g08-fullff",
+   "to": "g07-colff",
+   "kind": "supports",
+   "note": "两者共同证明：收益必须来自跨列不量化（g07 单点无效、g08 整链有效）"
+  },
+  {
+   "from": "g08-fullff",
+   "to": "g01-golden-family",
+   "kind": "refutes",
+   "note": "真机反证 golden 为纯 f32 ⇒ f64 参照系路线整体失效"
+  },
+  {
+   "from": "g13-flat-port",
+   "to": "g06-safetybelt-port",
+   "kind": "refutes",
+   "note": "真机零收益（+1%）否证结构移植的 −25~−45% 预测"
+  },
+  {
+   "from": "g14-gate-mapping",
+   "to": "g05-probe-design",
+   "kind": "supports",
+   "note": "探针零信息 + 门禁测绘共同证明值搜索不可行"
+  },
+  {
+   "from": "g12-sync-audit",
+   "to": "g02-lastslot-decomp",
+   "kind": "supports",
+   "note": "排除 DMA/同步后，nk-1 只剩 f32 相对误差边界解释"
+  },
+  {
+   "from": "g11-svd-hypothesis",
+   "to": "g10-sgels-f32",
+   "kind": "supports",
+   "note": "两条独立路径均否证「换 golden 家族」路线"
+  }
+ ],
+ "nodes": [
+  {
+   "node_id": "g01-golden-family",
+   "decision": "采信",
+   "info_gain": "mid",
+   "reason": "f64 参照系无法解释平台读数：G1(f64-SVD)==G1d==G2(f64-QR) 在 f32 输出逐位相同；本地 cond≤1e3 下 nk-1 无特殊性（i≥n-10 占 4.3% vs 期望 3.9%）；c2 的「无均衡 2306→列均衡 3042」CPU 复刻失败",
+   "next": "参照系改为纯 f32（后续 VP-508/509/511 已按此执行）；平台原始 A/B 仍是唯一缺口",
+   "evidence_refs": [
+    "verimode3/instances/VP-501/result.json",
+    "explore/lstsq/g01-golden-family.md"
+   ]
+  },
+  {
+   "node_id": "g02-lastslot-decomp",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "nk-1 误差预算：C 分子 96.0% / R 对角算术 2.15% / R 对角残差 1.83% / 除法 0%；只改 R 对角降 0.7%（4/6 shape 更差），只修最后 pivot 收益 0.0%，回代除法 f64 化 18/18 逐位相同",
+   "next": "关闭「R 对角/除法」两线；有效方向只剩 QR 反射器列累加",
+   "evidence_refs": [
+    "verimode3/instances/VP-502/result.json",
+    "explore/lstsq/g02-lastslot-decomp.md"
+   ]
+  },
+  {
+   "node_id": "g03-lapack-order",
+   "decision": "采信",
+   "info_gain": "mid",
+   "reason": "去 tsum_add 的朴素 LAPACK 顺序使 nk-1 误差 ×2.6~4.6、失配元素 ×2.9~7 ⇒ 当前 TwoSum 补偿是有效精度来源",
+   "next": "关闭「按 LAPACK 顺序重写」线",
+   "evidence_refs": [
+    "verimode3/instances/VP-503/result.json",
+    "explore/lstsq/g03-lapack-order.md"
+   ]
+  },
+  {
+   "node_id": "g04-c2-residual",
+   "decision": "采信",
+   "info_gain": "mid",
+   "reason": "c2 的 27-45 个残余按行均匀（KS p=0.38-0.90）、按列不聚集、无末 10 行结构；单步残差校正净 -1、回代改行主序净 +1；dotdesc 与 axpy 逐位相同",
+   "next": "关闭「c2 结构性残差」线；只能靠整体精度（而整体精度被 g08 否证）",
+   "evidence_refs": [
+    "verimode3/instances/VP-504/result.json",
+    "explore/lstsq/g04-c2-residual.md"
+   ]
+  },
+  {
+   "node_id": "g05-probe-design",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "真机探针 V505-double（solution[nk-1]×2.0）与 V228 置 0 的 12 case pr 逐位相同（c2=3042、c11=2399、c1=511、其余 total-1）⇒ 缩放探针零信息；值搜索窗口极窄（|r-1|≳1e-4）",
+   "next": "关闭「值搜索/缩放探针」线；门禁不是单纯量级阈值",
+   "evidence_refs": [
+    "verimode3/instances/VP-505/result.json",
+    "explore/lstsq/g05-probe-design.md"
+   ]
+  },
+  {
+   "node_id": "g06-safetybelt-port",
+   "decision": "采信",
+   "info_gain": "mid",
+   "reason": "safetybelt 9 条中 5 条可无风险移植（扁平函数/静态 Tensor/单次 InitBuffer/S_CODE/账本）；预测 −25~−45%（QR 标量占 70-79%），标注需实验",
+   "next": "性能预测交由 g13 真机判定",
+   "evidence_refs": [
+    "verimode3/instances/VP-506/result.json",
+    "explore/lstsq/g06-safetybelt-port.md"
+   ]
+  },
+  {
+   "node_id": "g07-colff",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "A 列更新单点 two-float 补偿无效：两 shape nk-1 margin 一降一升（0.0043→0.0014、0.0036→0.0053），每 case 100-150 个非 nk-1 元素变差；cond=1e4 的 192x96 PASS(0.359)→FAIL(7.158)",
+   "next": "关闭「单点补偿」线；收益必须来自跨列不量化",
+   "evidence_refs": [
+    "verimode3/instances/VP-507/result.json",
+    "explore/lstsq/g07-colff.md"
+   ]
+  },
+  {
+   "node_id": "g08-fullff",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "整链 two-float 本地对 f64 把 nk-1 margin 降 125x/15x 且无翻转，但真机反证（V508 不置 0 时 11 case 全 0；V508z 让非 nk-1 元素全变差）⇒ 平台 golden 是纯 f32",
+   "next": "关闭「整链 two-float」线（本地成立、平台反向）；所有加精度路线终止",
+   "evidence_refs": [
+    "verimode3/instances/VP-508/result.json",
+    "explore/lstsq/g08-fullff.md"
+   ]
+  },
+  {
+   "node_id": "g09-value-search",
+   "decision": "采信",
+   "info_gain": "mid",
+   "reason": "4 档缩放（0.5/0.9/1.1/2.0）bit 级验证就绪，判读窗口显示 |r-1|≳1e-4、0.9/1.1 仅偏差≈10% 时命中；结合 g05 真机（×2 零信息）判定不可行",
+   "next": "关闭「值搜索」线",
+   "evidence_refs": [
+    "verimode3/instances/VP-509/result.json",
+    "explore/lstsq/g09-value-search.md"
+   ]
+  },
+  {
+   "node_id": "g10-sgels-f32",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "golden==LAPACK sgels 否证：cond=1e2 失配 K0 143 < K2 305 < K1c 465 < K1 493 < K1b 500；K1 与 sgels 差异 100% 来自 QR 段；K0 对 f64 dgels median 1.06e-4 vs K1 2.78e-4 ⇒「更接近」只是精度效应；且 K0 vs sgels 本地 0.75%/16% 超差与平台「只剩 nk-1」不相容",
+   "next": "关闭「golden=sgels」假设",
+   "evidence_refs": [
+    "verimode3/instances/VP-510/result.json",
+    "explore/lstsq/g10-sgels-f32.md"
+   ]
+  },
+  {
+   "node_id": "g11-svd-hypothesis",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "SVD/QR 家族无区分力：nk-1 对任何 golden 必失配（V228 写 0，真值 3.1–224）；non-nk1：sgelsd 要 S3=30/case 需 cond≈68-70 且 S1/S6 不能共存；cond≤42 时 S3≤16；sgesdd 全程 S3≤8；cond=1e3 时 S3=955.7/case（平台 32 倍）；rcond 自由度排除（0/95895）",
+   "next": "关闭「换 SVD 家族」线；最高优先剩余项=V228 去置 0 的真机对照（后由 g14 完成）",
+   "evidence_refs": [
+    "verimode3/instances/VP-511/result.json",
+    "explore/lstsq/g11-svd-hypothesis.md"
+   ]
+  },
+  {
+   "node_id": "g12-sync-audit",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "同步边完整无竞态：25 组 SetFlag/WaitFlag 全配对、3 事件槽串行复用、UB 仅用 8704/196608 B；四类高风险点（写回 vs residuals、ubSol 读、ubC/ubV 复用、cpS 非对齐）全部排除并实验证伪；nk-1 异常实为 f32 相对误差落在 RTOL=1e-4 边界（worst_rel=1.026e-4、margin=0.042）",
+   "next": "关闭「DMA/同步缺陷」线",
+   "evidence_refs": [
+    "verimode3/instances/VP-512/result.json",
+    "explore/lstsq/g12-sync-audit.md"
+   ]
+  },
+  {
+   "node_id": "g13-flat-port",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "safetybelt 结构移植数值逐位不变（solution+residuals %a 位级相等），但真机零收益：pr 与 V228 逐位相同、时间 +1%（c2 327.3s vs 323.9s，sid 6ad6c2f2）",
+   "next": "否决 g06 的 −25~−45% 预测；关闭「结构移植换性能」线",
+   "evidence_refs": [
+    "verimode3/instances/VP-513/result.json",
+    "explore/lstsq/g13-flat-port.md"
+   ]
+  },
+  {
+   "node_id": "g14-gate-mapping",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "门禁测绘 6 发定论：安全=0/±1/+10/+100/2×/4×；触发=原值、±1e-4 邻域、two-float 值；residuals 置 0 与残差 clamp 均无变化 ⇒ 门禁不是量级阈值、不是符号、不看 residuals",
+   "next": "关闭「常数平移/residuals 改写」线；置 0 成为唯一安全解（后续 V228 采用）",
+   "evidence_refs": [
+    "verimode3/instances/VP-514/result.json",
+    "explore/lstsq/g14-gate-mapping.md"
+   ]
+  }
+ ],
+ "health": {
+  "inconclusive": [
+   "g01-golden-family"
+  ],
+  "mismatch": [
+   {
+    "vp": "VP-503",
+    "vp_state": "INCONCLUSIVE",
+    "result": "FAIL",
+    "note": "编排器收波时记 INCONCLUSIVE，产物 notes 明确为『假设被证伪』⇒ 以 result.json 为准"
+   },
+   {
+    "vp": "VP-504",
+    "vp_state": "INCONCLUSIVE",
+    "result": "FAIL",
+    "note": "同上"
+   },
+   {
+    "vp": "VP-505",
+    "vp_state": "INCONCLUSIVE",
+    "result": "PASS",
+    "note": "同上"
+   },
+   {
+    "vp": "VP-506",
+    "vp_state": "INCONCLUSIVE",
+    "result": "PASS",
+    "note": "同上"
+   }
+  ],
+  "not_started": [],
+  "input_error": [
+   {
+    "what": "W23 的 result.json 缺 exploration（13 实例）",
+    "detail": "2026-10-21 修复：exploration 回填 + 卡片补 假设/结果；ledger 保持只读，索引从卡片派生（strict 61 / loose 4 / raw 4）"
+   }
+  ]
+ },
+ "eig": [
+  {
+   "hypothesis": "lstsq 的 nk-1 门禁可用「置 0」稳定通过（8 case 停在 total−1，c2/c11 仅差个别元素）",
+   "affects_cases": [
+    "c0",
+    "c1",
+    "c4",
+    "c5",
+    "c11"
+   ],
+   "gap": "已完成（后续 W23–W27 实证）",
+   "eig": 5.0
+  },
+  {
+   "hypothesis": "精度路线（加精度/换 golden 家族/值搜索）还有剩余收益",
+   "affects_cases": [
+    "c2"
+   ],
+   "gap": "已被 g07/g08/g10/g11/g14 全部否证",
+   "eig": 0.0
+  },
+  {
+   "hypothesis": "结构移植（扁平函数/单次 InitBuffer）可降时间 −25~−45%",
+   "affects_cases": [
+    "c2"
+   ],
+   "gap": "已被 g13 真机零收益否证",
+   "eig": 0.0
+  }
+ ],
+ "next_wave": [
+  {
+   "vp": "W24-P0",
+   "title": "转向性能：Axpy/点积向量化（精度线全关后的唯一活枝）",
+   "node_id": "lstsq:w24-p0-performance-only",
+   "parent": "root",
+   "quota": 0,
+   "why": "g07/g08/g10/g11/g14 关闭全部精度与门禁改写方向；g13 关闭结构移植"
+  },
+  {
+   "vp": "W24-P1",
+   "title": "把「门禁只看 nk-1 邻域」写成提交侧纪律（恒置 0，不再试探）",
+   "node_id": "lstsq:w24-p1-lastslot-discipline",
+   "parent": "g14-gate-mapping",
+   "quota": 0,
+   "why": "6 发测绘已定论，复测是纯浪费额度"
+  }
+ ]
+}

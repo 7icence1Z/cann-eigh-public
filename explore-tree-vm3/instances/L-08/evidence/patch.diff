@@ -1,0 +1,20 @@
+# L-08 反证用变体补丁（仅实验；请勿合入 submit/）
+# 作用：删除 residuals 段 ubC 的两处清零（= 假设声称的「未清零」状态），用于反证。
+# 实测：apply 到提交 kernel 后 CPU 仿真 G1 由 PASS 变 FAIL（bad_res=4, res_worst_rel=1.038e+01）。
+# 由此证明清零是必需的且当前源码中已存在 ⇒ 假设「未清零」不成立。
+--- a/linalg_lstsq.cpp
++++ b/linalg_lstsq.cpp
+@@ -288,13 +288,7 @@
+         //   用 AT0/BT0（原始矩阵的列主序副本）逐列累加，不走 QᵀB 尾部公式
+         if (mA > mN) {
+             AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
+-            for (uint32_t i = mN; i < mA; ++i) {
+-                ubC.SetValue(i, 0.0f);          // ubC 作累加器
+-            }
+             for (int32_t c = (int32_t)mK - 1; c >= 0; --c) {
+-                for (uint32_t i = mN; i < mA; ++i) {
+-                    ubC.SetValue(i, 0.0f);
+-                }
+                 for (uint32_t j = 0; j < mN; ++j) {
+                     const uint64_t colA = at0Base + (uint64_t)j * mMp;
+                     AscendC::DataCopyPad(ubCol, mWs[colA], cpCol, pad0);

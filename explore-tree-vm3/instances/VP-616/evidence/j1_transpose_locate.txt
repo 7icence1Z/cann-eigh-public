@@ -1,0 +1,54 @@
+# J1: TransposeGm 定位与标量访问计数
+## 基底事实（关键）
+- submit/code/op_kernel/linalg_eigh.cpp md5=936c99bc07bfcf0d9e929e7e260d529c, 3208 行
+- TransposeGm grep:
+2521:__aicore__ inline void TransposeGm(__gm__ float* gm, int64_t ZB, int64_t ZBT, int64_t n) {
+2780:    if (ZBT >= 0 && t.gm != nullptr) TransposeGm(t.gm, ZB, ZBT, n);
+- 所有 variants 的 TransposeGm 出现次数:
+  W24-V610-rowdma: 0
+  W25-V613-n256tile: 2
+  W25-V614-n200tile: 2
+  W25-V616-transtile: 2
+  baseline: 0
+  largen-256: 0
+  opt-ae-hi-only: 0
+  opt-bkt-vbrow: 0
+  opt-dlaed6-iter300: 0
+  opt-gm-ub-cache: 0
+  opt-m1dbkt-colcache: 0
+  safe128-bkt-vbrow: 0
+  safe128-gm-ub-cache: 0
+  safe128-m1dbkt-colcache: 0
+  safe128: 0
+  safe200-bkt-vbrow: 0
+  safe200: 0
+  stage-dlaed0: 0
+  stage-full: 0
+  stage-leaf: 0
+  stage-tridiag: 0
+
+## 调用点守卫（n=256 不执行）
+    // [N200GM-20261020] 显式封顶：与 host 的 workspace 申请条件一致（n>200 不走 GM，
+    //   而 n>200 的 Jacobi 回退需要整块 tA=n²，本版 tA 已降为分块 ⇒ 必须在此挡掉）。
+    if (n > 200) {
+        return;
+    }
+
+## 实现体
+__aicore__ inline void TransposeGm(__gm__ float* gm, int64_t ZB, int64_t ZBT, int64_t n) {
+    for (int64_t i = 0; i < n; ++i) {
+        for (int64_t j = 0; j < n; ++j) {
+            gm[2 * (ZBT + j * n + i)]     = gm[2 * (ZB + i * n + j)];
+            gm[2 * (ZBT + j * n + i) + 1] = gm[2 * (ZB + i * n + j) + 1];
+        }
+    }
+}
+
+## 计数推导
+循环 i in [0,n) x j in [0,n) => n^2 次迭代；每迭代 2 次 GM 读(gm[2k],gm[2k+1]) + 2 次 GM 写 = 4 次 GM 标量访问
+n=200: n^2=40000 迭代, GM 标量访问=160000=4n^2
+n=256: n^2=65536 迭代, GM 标量访问=262144=4n^2 （但 n>200 → L2860 return，不执行）
+
+## 与 backtransform 其它 GM 标量对比（同函数族）
+M1DBacktransformGm: ZBT 列 n 次 DMA + VB 行 ceil(n/16)*(n-2) 次 DMA（已 DMA 化）；剩余 GM 标量仅 qGm[r*n+col] 写 = n^2 = 40000
+=> TransposeGm 4n^2 = backtransform 内剩余 GM 标量总量的 80%（4n^2 vs n^2）

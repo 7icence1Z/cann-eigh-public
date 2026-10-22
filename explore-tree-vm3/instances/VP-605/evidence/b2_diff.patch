@@ -1,0 +1,109 @@
+--- /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ /tmp/vm3-VP-605-tau2f/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:58:48.624732424 +0800
+@@ -287,15 +287,68 @@
+                 const float v = ubCol.GetValue(i);
+                 tsum_mul(ss, ssC, v, v);
+             }
+-            const float xnorm = sqrt(ss + ssC);
+-            const float beta = ((a0 >= 0.0f) ? -1.0f : 1.0f) * dlapy2(a0, xnorm);
+-            const float tau = (beta != 0.0f) ? ((beta - a0) / beta) : 0.0f;
+-            const float denom = a0 - beta;
++            // [W33-V605 / B2] dlarfg 段双字化：xnorm/beta/tau/denom 全部以 (hi, lo) 表示并参与
++            //   后续 v 与 w 的计算。只用基线已有的 tsum_add(TwoSum)/tsum_mul(Dekker TwoProduct)。
++            //   xnorm：ss+ssC 用 TwoSum 保住补偿位，sqrt 后按一阶牛顿修正得到 lo。
++            float xnS = ss, xnSE = 0.0f;
++            tsum_add(xnS, xnSE, ssC);                        // xnS + xnSE == ss + ssC（精确）
++            const float xnH = sqrt(xnS);
++            const float xnL = (xnS > 0.0f) ? (xnSE / (2.0f * xnH)) : 0.0f;
++            // beta = sign * dlapy2(a0, xnorm)：沿用同一缩放公式，但把 hi 步的 round-off 收进 lo
++            const float ax0 = (a0 >= 0.0f) ? a0 : -a0;
++            float bmH = 0.0f, bmL = 0.0f;
++            if (xnH == 0.0f) {
++                bmH = ax0;
++            } else {
++                const bool a0Big = (ax0 > xnH);
++                const float wMag = a0Big ? ax0 : xnH;
++                const float zMag = a0Big ? xnH : ax0;
++                const float rQ = zMag / wMag;
++                float prP = 0.0f, prE = 0.0f;
++                tsum_mul(prP, prE, rQ, wMag);                // rQ*wMag 精确 == prP + prE
++                const float rQE = ((zMag - prP) - prE) / wMag;   // 残差商：r = rQ + rQE
++                float sqP = 0.0f, sqE = 0.0f;
++                tsum_mul(sqP, sqE, rQ, rQ);                  // rQ^2 精确 == sqP + sqE
++                float s1H = 1.0f, s1E = 0.0f;
++                tsum_add(s1H, s1E, sqP);                     // 1 + rQ^2 精确到 (s1H, s1E)
++                s1E += sqE + 2.0f * rQ * rQE;                // 二阶交叉项
++                const float srtH = sqrt(s1H);
++                const float srtL = (s1H > 0.0f) ? (s1E / (2.0f * srtH)) : 0.0f;
++                tsum_mul(bmH, bmL, wMag, srtH);              // wMag*srtH 精确 == bmH + bmL
++                bmL += wMag * srtL;                          // + 一阶 lo
++            }
++            if (xnH != 0.0f && bmH != 0.0f) { bmL += (xnH / bmH) * xnL; }  // dβ/dx = x/β 传播 xnorm.lo
++            const float bsgn = (a0 >= 0.0f) ? -1.0f : 1.0f;
++            const float betaH = bsgn * bmH;
++            const float betaL = bsgn * bmL;
++            // tau = (beta - a0)/beta 双字：分子 TwoSum 精确，商再用 TwoProduct 收残差
++            float tauH = 0.0f, tauL = 0.0f;
++            if (betaH != 0.0f) {
++                float numH = betaH, numE = 0.0f;
++                tsum_add(numH, numE, -a0);                   // betaH - a0 精确 == numH + numE
++                tauH = numH / betaH;
++                float qtP = 0.0f, qtE = 0.0f;
++                tsum_mul(qtP, qtE, tauH, betaH);             // tauH*betaH 精确 == qtP + qtE
++                tauL = (((numH - qtP) - qtE) / betaH) + (numE / betaH);
++            }
++            // denom = a0 - beta 双字
++            float dnH = a0, dnE = 0.0f;
++            tsum_add(dnH, dnE, -betaH);
++            dnE -= betaL;
++            const float beta = betaH;
++            const float tau = tauH;
++            const float denom = dnH;
+ 
+             if (tau != 0.0f && denom != 0.0f) {
+                 ubV.SetValue(j, 1.0f);
+                 for (uint32_t i = j + 1; i < mA; ++i) {
+-                    ubV.SetValue(i, ubCol.GetValue(i) / denom);
++                    // v = col/denom：单字商的残差 + denom.lo 的一阶修正后再舍入
++                    const float vv = ubCol.GetValue(i);
++                    const float vQ = vv / dnH;
++                    float vpP = 0.0f, vpE = 0.0f;
++                    tsum_mul(vpP, vpE, vQ, dnH);             // vQ*dnH 精确 == vpP + vpE
++                    const float vQL = (((vv - vpP) - vpE) / dnH) - vQ * (dnE / dnH);
++                    ubV.SetValue(i, vQ + vQL);
+                 }
+ 
+                 // 3a) A 的右侧列
+@@ -324,13 +377,18 @@
+                         }
+                         AscendC::ReduceSum<float>(ubRed, ubMul, ubWork, (int32_t)len);
+                         AscendC::PipeBarrier<PIPE_ALL>();
+-                        w = tau * ubRed.GetValue(0);
++                        // [W33-V605 / B2] tau 的 lo 位参与 w
++                        const float redSum = ubRed.GetValue(0);
++                        w = tau * redSum + tauL * redSum;
+                     } else {
+                         float wC = 0.0f;
+                         for (uint32_t i = j; i < mA; ++i) {
+                             tsum_mul(w, wC, ubV.GetValue(i), ubC.GetValue(i));
+                         }
+-                        w = tau * (w + wC);
++                        // [W33-V605 / B2] 点积的双字和与 tau 的双字一起参与 w
++                        float wSumH = w, wSumE = 0.0f;
++                        tsum_add(wSumH, wSumE, wC);
++                        w = (tau * wSumH + tauL * wSumH) + tau * wSumE;
+                     }
+                     // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
+                     //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
+@@ -354,7 +412,10 @@
+                     for (uint32_t i = j; i < mA; ++i) {
+                         tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
+                     }
+-                    w = tau * (w + wC);
++                    // [W33-V605 / B2] 点积的双字和与 tau 的双字一起参与 w
++                    float wSumH = w, wSumE = 0.0f;
++                    tsum_add(wSumH, wSumE, wC);
++                    w = (tau * wSumH + tauL * wSumH) + tau * wSumE;
+                     // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
+                     //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
+                     AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);

@@ -1,0 +1,113 @@
+{
+ "round": 37,
+ "ts": "2026-10-16T08:21:50",
+ "dry": false,
+ "p0_platform_truth": {
+  "sid": "6ad16bcdaad397b6d9b3f91c",
+  "avg": 0.6565532986111111,
+  "plat_status": "Wrong Answer"
+ },
+ "ctx_ok": true,
+ "ctx_sizes": {
+  "kernel": 20000,
+  "brief": 20731,
+  "changelog": 10000,
+  "ledger": 3747,
+  "prior_report": 483
+ },
+ "fp": "a7e0018f",
+ "family": "dlamrg-stable-tiebreak-wire",
+ "plan": {
+  "family": "dlamrg-stable-tiebreak-wire",
+  "direction": "双轨并进（纠偏草案「不碰 n>128」的过时约束，同时完成 n≤128 稳定排序接入与 n>128 GM workspace 路径扩展）：\n1. 【n≤128 精度修复：Dlamrg 稳定 Tie-Break 接入】将已实现的稳定 `Dlamrg` helper（签名带 `d_hi`/`d_lo` 或双字比较、支持 `dtrd1/dtrd2 = ±1`、严格 1-based 索引）正式接入 `M1DDlaed1`（约 L2077 的 `INDXQ` 归并）与 `M1DDlaed2`（内部对 `D` 和 `INDXC` 的归并排序调用点）。比较谓词必须为：`bool le = (d_hi[a] < d_hi[b]) || (d_hi[a] == d_hi[b] && d_lo[a] < d_lo[b]) || (d_hi[a] == d_hi[b] && d_lo[a] == d_lo[b] && idx_a < idx_b)`（当无 `d_lo` 时退化为 `(d[a] < d[b]) || (d[a] == d[b] && idx_a < idx_b)`，确保左半段 `i` 严格优先于右半段 `j`），消除近简并特征值因排序不稳定导致的 `INDXQ`/`INDXC` 置换翻转及整列符号反号。\n2. 【n>128 0分点清零：扩展 GM Workspace 与 Process 分支】\n   a) Host 侧 (`submit/code/op_host/linalg_eigh.cpp` 的 `TilingFunc`)：将 `needGmWs = (n > 50 && n <= 128)` 放宽为 `needGmWs = (n > 50 && n <= 256)`（或 `n > 50` 并带安全上界）。按 `(n, batch)` 重新定量 `wsBytes`：确保每个 core/batch 的 GM workspace 容纳完整 `Q` 缓冲（`3 * n * n` floats）+ 整型工作区 `iFloats = 6 * (n + 8)`（8字节/32字节对齐上取整）+ 浮点工作区 `wFloats`（覆盖 `D, E, Z, DLAMDA, W, S` 等至少 `8 * n + 256` floats），并加上界断言防止超出昇腾单算子 workspace 上限。\n   b) Kernel 侧 (`submit/code/op_kernel/linalg_eigh.cpp` 的 `Process()`)：更新真实决策点——将 `iFloats = (n <= 128) ? (6 * (n + 8)) : 8` 改为 `iFloats = (n <= 256) ? (6 * (n + 8)) : 8`；同步扩展 `wsSlots` 的步长计算（以 `n_pad = (n + 7) & ~7` 计算单矩阵跨度）；将 `Process()` 分支中的 `else if (n <= 128)` 扩展为 `else if (n <= 256)`，使 `n=200, 256` 真正进入基于 GM workspace 的 `M1DDstedc` 分治路径而非占位路径。\n3. 【关键工程陷阱防护】① UB 容量红线：`n=256` 时 `n*n*4 = 256KB` 远超 UB 容量，必须确认 `n > 128` 路径中 `M1DDlaed2`/`M1DDlaed3`/`M1DGemm` 的大矩阵 `Q`/`Q2` 切片严格走 GM 驻留 + UB 分块流式搬运（复用 `n=100/128` 已跑通的 GM tile 机制，严禁在 UB 静态/动态分配 `n*n` 数组，确保 `iFloats` 在 UB 中仅占 `6*264*4 = 6336B`）；② 非 8 倍数对齐（针对 `n=200`）：`200 * 4 = 800B` 天然满足 32B 对齐，但分治子问题维度 `n1, n2`（如 `100, 50, 25`）在 GM<->UB `DataCopy` / `DataCopyPad` 时必须按 8 floats (32B) 向上对齐 stride 或使用 `DataCopyPad`，且 `PipeBarrier<PIPE_ALL>()` / `SetFlag/WaitFlag` 严格成对，防止尾块踩内存。",
+  "file": "submit/code/op_kernel/linalg_eigh.cpp（Dlamrg 定义及 M1DDlaed1 @ L2077、M1DDlaed2 调用点；Process() 内 wsSlots / iFloats / else if (n <= 128) 分支）、submit/code/op_host/linalg_eigh.cpp（TilingFunc 内 needGmWs 条件与 workspace 大小计算）",
+  "target_tc": "全量 12 个测试点：重点攻克 tc1/tc7（n=64/128，0.9336/0.9453 -> 1.0）以及 tc2/tc5/tc8/tc11（n=200/256 的 4 个 0 分点 -> 1.0），同时死守 tc0/tc3/tc4/tc6/tc9/tc10（n=15/16/25/50 已得分点）。",
+  "expected": "1) Dlamrg 稳定 tie-break 消除近简并簇内排列歧义，n=64/100/128 的反号列归零，tc1/tc7 升至 1.0；2) n=200/256 脱离占位路径进入真实 DSTEDC GM 分治路径，λ_relmax 从 1.000 降至 <1e-5，pr_V 从 0.05/0.06 跃升至 1.0，平台 4 个 0 分点全部打通；3) n≤128 既有 PASS 点零退化，冲击 12/12 全 PASS。",
+  "acceptance": "本地必须按序全绿通过以下门禁（任一失败即定位或回退）：\n1) 编译与领域门禁：`bash submit/check_build.sh` (EXIT=0) && `bash work/nightly/tools/check_domain.sh` (PASS)；\n2) 基准 A（n=100 排序稳定性硬验收）：`rm -rf /tmp/dstedc_sim_build && OUT=/tmp/dstedc_sim_build bash work/dstedc/sim/run.sh 100 1 0 12345 && PYTHONPATH=/home/wzh/go/pylibs python3 work/dstedc/sim/check_sim.py /tmp/dstedc_sim_build/sim_out.txt` 判据：`pr_V=1.000000`、反号列=0/100、`mism=0/10000`；\n3) 基准 B（n=128 精度验收）：`OUT=/tmp/dstedc_sim_build bash work/dstedc/sim/run.sh 128 1 0 17 && PYTHONPATH=/home/wzh/go/pylibs python3 work/dstedc/sim/check_sim.py /tmp/dstedc_sim_build/sim_out.txt` 判据：`pr_V=1.000000`（或反号列=0 且 mism 较基线显著下降）；\n4) n>128 扩展路径硬验收（n=200 & n=256）：分别执行 `OUT=/tmp/dstedc_sim_build bash work/dstedc/sim/run.sh 200 1 0 17` 与 `run.sh 256 1 0 17` 并跑 `check_sim.py`，判据：`λ_relmax < 1e-4` 且 `pr_V >= 0.999`（彻底摆脱 0.05/0.06 占位态）；\n5) 小规模全回归保护：依次跑 `run.sh` 覆盖 `n=16, 25, 50(b=3), 64`，判据：`n=16/25/64` 的 `pr_V=1.000000`，`n=50` 的 `pr_V >= 0.9997`（不低于 R12 计分版）。",
+  "risk": "1) 稳定 Dlamrg 改变近简并特征值排列顺序后，可能与 Dlaed3 权重向量 `W` 的符号约定产生耦合；若基准 A/B 或 n=50/64 出现新反号，需检查 `INDXQ` 1-based 下标映射是否与 `Dlamrg` 输出严格对齐。\n2) `n=200/256` 开启后，若 `M1DDstedc` 内部仍有按 `128` 硬编码的局部缓冲（如栈数组 `float tmp[128]` 或 UB tile 尺寸假定 `n<=128`），会导致栈溢出或越界写；修改 `else if (n <= 256)` 前必须全文件检索 `128` 字面量，将所有与维度 `n` 绑定的局部索引/临时缓冲上限同步提升至 `256`（或 `264`）。若本地 `n=200/256` 仿真通过但 `n<=128` 回归受损，必须先保 `n<=128` 全绿再排查 workspace 步长隔离。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "将 CHANGELOG 中已写好但尚未接入 DSTEDC 数值路径的稳定 Dlamrg helper（支持 two-float [hi,lo] tie-break、方向 ±1、1-based 索引）接入 M1DDlaed1/M1DDlaed2 的 INDXQ/INDXC 排序调用点，替换现有仅比较 hi 的排序逻辑；不改 host/tiling、不动规模守卫、不碰 n>128 占位路径。目标是消除近简并特征值相等时因排序不稳定导致的整列符号翻转。",
+  "_ms": 121087,
+  "_attempt": 2
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "缺陷：\n1. n>128 扩展只改阈值/分支和粗算 wsBytes，未给出 Host/Kernel 完全一致的精确公式（batch>1、n_pad、32B 对齐、iFloats 字节化），易 GM/UB 越界。\n2. 未列出 `M1DDstedc` 内潜在 128 硬编码/栈数组/UB tile 上限的具体替换点；仅“必须检索”不够，n=200/256 可能踩内存。\n3. 稳定 Dlamrg 与 n>128 扩展耦合，回归",
+   "verdict": "UNKNOWN",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷（按严重度）**\n\n1. **三项改动打包成一次迭代，无法归因。** 稳定 tie-break、host workspace 放宽、kernel 分支扩展到 256 同时落地。若 n≤128 回归，无法判断是 Dlamrg 还是 workspace 步长造成，违背\"先保 n≤128 全绿\"的原则。\n2. **前置条件未验证就写进方案。** 风险 2 要求先全文检索 `128` 字面量，但这应是执行前门禁，不该是风险项。方案还假定 `d_lo`/二字比较 helper \"已实现\"，却未核实其存在与签名。\n3. **验收 B 为弱条件。** \"pr_V=1 **或** mism 较基线显著下降\"等于放宽判据，与 target_tc1/tc7 → 1.0 的目标不一致。\n4. **workspace 上限无数值。** 只写\"加上界断言\"，未给出 n=256 下 `3*n*n` 每 batch/core 的字节数与昇腾 workspace 上限的对比。\n5. **与已否证族的边界模糊。** 方案用 two-float `[hi,lo]` 比较，而 `two-float-fma` 已在禁止列表中，需明确说明为何不是同一失败模式的变体。\n6. **只跑本地仿真。** 平台 bf16 中间精度比本地严苛 2–4 倍，验收中没有任何对应门禁，\"本地全绿\"不能支撑\"平台 12/12\"的预期。\n\n**是否值得执行：** n=200/256 的 4 个 0 分点收益大，方向有价值。但当前方案是一次性大改，且门禁不严。\n\n**建议：** 拆成两步。第一步只做 n≤128 的 Dlamrg 接入，用硬判据验收（基准 A 的 pr_V=1、反号列=0）。第二步在第一步全绿后，再单独做 n>128 的 workspace 扩展，并先写出数值上界与 128 字面量清单。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷**\n\n1. **双轨并进与 50 次提交上限冲突**：串行叠加 Dlamrg 精度修复 + n>128 路径扩展，且 acceptance 要求先 2/3 后 4/5 全绿，一旦 track 1 引入 INDXQ 排序变化导致回归，需反复二分耦合变量（方案自身在 risk 也承认两者可能耦合），一次迭代内完成不现实。\n2. **门禁依据全是本地仿真**：现状明确本地全绿≠平台通过（真机 bf16 中间精度 + 24 核切片严苛 2—4×），方案未设任何平台真机/的 tiling 数值核对作为独立门禁，n=200/256 的 `pr_V>=0.999` 判据建立在已证不可靠的口径上。\n3. **workspace 上界仅“加上界断言”**：未按（n, batch）实际给出量化数值与昇腾 workspace 上限的比较结果，n=256 时 `3n²` Q 缓冲 + 整型/浮点工作区是否可容纳、多 batch 是否复用 slot 未闭算。\n4. `_draft_direction`（“不碰 n>128”）与最终 direction 自相矛盾，仅是遗留字段不扣实分，但暴露决策过程不一致。\n\n**价值判断**：track 2（GM workspace 路径打通 4 个 0 分点）方向正确、决策点定位准确且避开了不存在的守卫陷阱，是主要收益来源；track 1 属既有精度修复，可独立执行。\n\n**VERDICT=PASS**",
+   "verdict": "PASS",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- 稳定归并谓词有具体漏洞：用 `idx_a < idx_b` 代替“相等时优先左运行段”，只有索引值恰好按运行段递增时才等价。`INDXQ/INDXC` 是归并索引，方案未证明这一前提；相等值仍可能被错排，达不到稳定性目标。\n- GM 扩展只给出缓冲区估算，未明确 `wsSlots` 的实际槽数与 host 分配如何对应；仅改阈值可能造成 workspace 越界或槽间重叠。n≤128 排序修复与 n>128 路径扩展同时实施，也会增加定位回归的难度。\n\n**不建议按现方案直接执行**；先明确归并段优先规则与 workspace 布局，再分阶段验证。  \nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 2,
+  "votes": [
+   "UNKNOWN",
+   "REJECT",
+   "PASS",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "严禁修改n>128相关分支（L2617-2618的tA/tQ在UB无条件分配n*n*4B，n=256时仅此两项即占512KB直接撑爆UB，且与本轮唯一目标无关）; 聚焦M1DDlaed1(L2048)/M1DDlaed2(L1805)/M1DBacktransform(L2370)/Dlartg(L394)排查n=100第99列符号翻转根因; 若接入Dlamrg稳定排序，相等时必须严格按左运行段优先（<=）归并，不得用未证明单调性的归并索引idx_a < idx_b代替",
+  "reason": "gemini REJECT: 方案违反本轮唯一硬验收目标（基准A n=100反号列修复），且盲目将分支扩至n<=256会因Process()中L2617-2618的tA/tQ在UB固定分配2*n*n*sizeof(float)（n=256达512KB）直接导致UB溢出崩溃。",
+  "advisory": true,
+  "block_reason": "方案违反本轮唯一硬验收目标（基准A n=100反号列修复），且盲目将分支扩至n<=256会因Process()中L2617-2618的tA/tQ在UB固定分配2*n*n*sizeof(float)（n=256达512KB）直接导致UB溢出崩溃。"
+ },
+ "blocked_by": null,
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-37-pre",
+ "exec": {
+  "sid": "session-4329a00c-d07f-4eff-86f3-3005b7918c8a",
+  "settled": true,
+  "waited_s": 427,
+  "report": "已按任务书完成检查和验收。**代码未修改**：目标中的稳定 `Dlamrg` 已在 kernel 中定义，并已接入 `M1DDlaed2` 与 `M1DDlaed1`；精确相等时当前实现优先取左运行段。基准 A 的唯一失配是第 99 列整体反号，但该列归一化良好、特征值与真值高度吻合，且与相邻特征值间隔约 `0.565`，不符合排序平局导致反号的证据。为避免无因改动已有合并逻辑，未改 `submit/code`；同时，n>128 路径仍受 UB 中 `tA/tQ` 无条件分配及容量守卫限制，本轮未尝试仅放宽分支。\n\n验收结果：`bash submit/check_build.sh` 退出码 0；`verify.py gate` 的 n=16、15、50 batch=3、64 均通过，另单独确认 n=128 通过（`pr_V=1.000000`、`mism=0`）。首次 gate 因显式设置了不兼容的 `PYTHONPATH` 导致 NumPy 无法导入；移除该覆盖后验收通过。基准 A 仍为 `pr_V=0.990100`、`反号列=1/100`、`mism=99/10000`，**唯一硬验收目标未通过**。具体复现诊断及列级数值证据已保存至 `work/nightly/rounds/round-37-pre/diagnosis.md`；同目录下 kernel 和 host 快照记录了改动前源码。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ],
+   [
+    64,
+    true
+   ],
+   [
+    128,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

@@ -1,0 +1,38 @@
+{
+ "vp": "VP-802",
+ "verdict": "PASS",
+ "evidence": [
+  "判据1 diff: diff -ruN W32-V712-nonzero-clear/code W35-VP-802-ulpm1/code → changed_files=1 (op_kernel/linalg_lstsq.cpp), hunks=1, +6/-0（≤8）；hunk `@@ -404,6 +404,12 @@` 位于反缩放 for(c) 循环闭合之后、DataCopyPad(mSolGm,...) 之前 ⇒ 顺序纪律满足；evidence/diff.patch",
+  "判据2 shape1: bash tools/build_variant.sh <W35-VP-802-ulpm1/code> VP-802 --m=64 --n=16 --k=1 --batch=1 --cores=1 → REAL_RC=0, `[result] attempt=1 wall_ms=889.4 sol_worst_rel=6.147e-07 margin=0.005 bad_sol=0  res_worst_rel=2.263e-08 margin=0.000 bad_res=0 => PASS`, `[summary] PASS`；evidence/shape1-64x16x1.log",
+  "判据2 shape2: bash tools/build_variant.sh <W35-VP-802-ulpm1/code> VP-802 --m=64 --n=64 --k=8 --batch=1 --cores=1 → REAL_RC=0, `[result] attempt=1 wall_ms=13117.3 sol_worst_rel=2.978e-04 margin=0.207 bad_sol=0  res_worst_rel=0.000e+00 margin=0.000 bad_res=0 => PASS`, `[summary] PASS`；evidence/shape2-64x64x8.log",
+  "判据3 ulp-report（探针 kernel /tmp/vm3-VP-802-probe-kernel，仅多两行 PRINTF bits，工作变体未改）: 64x16x1 nk-1=15 原始bits=0x41E4EE54 (28.6163712) → 新bits=0x41E4EE53 (28.6163692)，差值=-1.907348633e-06，理论1ULP=2^-23*2^4=1.907348633e-06，实测/理论=1.000000 ULP，bits 差=1",
+  "判据3 同上 64x64x8: nk-1=511 原始bits=0x427AEC5B (62.7308159) → 新bits=0x427AEC5A (62.7308121)，差值=-3.814697266e-06，理论1ULP=2^-23*2^5=3.814697266e-06，实测/理论=1.000000 ULP，bits 差=1 ⇒ 位模式偏移精确生效（非 f32 舍入吸收）；evidence/ulp-report.txt, evidence/nk1-offset-probe-64x16x1.log, evidence/nk1-offset-probe-64x64x8.log",
+  "判据4 compliance: python3 lstsq/tools/compliance_check.py <W35-VP-802-ulpm1/code> → 4 文件均 r1=0 r2=0 r3=0，『✓ 提交红线（规则1+规则2）0 违规，可提交。』rc=0；evidence/compliance.log",
+  "判据4 build-only: bash tools/build_variant.sh <W35-VP-802-ulpm1/code> VP-802 --build-only → REAL_RC=0；evidence/build-only.log",
+  "c0 pr（方向判定对照）: 本地 cpu_sim harness 单 case（--batch=1，无 c0/c1..c11 case 分层，无 platform pr 口径）⇒ c0 pr 本地**不可观测**，标 N/A，须由 submit/worker.py 真机给出。KB 已有真机对照（wave:W34:lstsq:w34-vp707-gate-window-1e3）：+1e-3 时 c0 由 1.0→0.9375、9 崩组 case 全部恢复到 0.933–0.999 ⇒ 真机 c0 基线 pr=1.0",
+  "本地方向旁证（替代 pr 的方向判读，任务书允许的本地口径）: 64x16x1 |原始-golden|=1.2414e-05=6.508 ULP → |新-golden|=1.0507e-05=5.508 ULP；64x64x8 2.0125e-05=5.276 ULP → 1.6311e-05=4.276 ULP。两者 kernel 值均**大于** golden 且 -1 ULP 使误差单调减小 1 ULP，但残余仍 +4.3~+5.5 ULP ⇒ 本地 nk-1 并非『恰好差 1 ULP』",
+  "结论边界: 变体二进制/位模式正确且本地两 shape PASS（lim=2.962e-03 / 6.373e-03，1 ULP=1.907e-06/3.815e-06 远小于 lim，本地门禁无法分辨），『-1 ULP 能否恢复 9 个崩组 case』必须真机 A/B 判定；本地不能宣称恢复"
+ ],
+ "artifacts": [
+  "instances/VP-802/evidence/ulp-report.txt",
+  "instances/VP-802/evidence/diff.patch",
+  "instances/VP-802/evidence/shape1-64x16x1.log",
+  "instances/VP-802/evidence/shape2-64x64x8.log",
+  "instances/VP-802/evidence/nk1-offset-probe-64x16x1.log",
+  "instances/VP-802/evidence/nk1-offset-probe-64x64x8.log",
+  "instances/VP-802/evidence/compliance.log",
+  "instances/VP-802/evidence/build-only.log",
+  "/home/wzh/go/cannjudge/lstsq/work/W35-VP-802-ulpm1/code/op_kernel/linalg_lstsq.cpp",
+  "instances/VP-802/evidence/submit-candidate.md"
+ ],
+ "cost_tokens_est": 26000,
+ "notes": "基线 W32-V712-nonzero-clear → 变体 W35-VP-802-ulpm1：只在反缩放之后、DataCopyPad 之前插 6 行，把 ubSol[mN*mK-1] 的 IEEE754 uint32 位模式减 1（|mag|!=0 守卫），即 -1 ULP 向 -inf。两 shape rc=0/bad_sol=0/bad_res=0，合规 0 违规。c0 pr 本地无 case 分层不可测（标 N/A，附 KB 真机 c0=1.0）；本地 nk-1 与 golden 差 +5.3~+6.5 ULP 而非 1 ULP，故崩组恢复须真机。",
+ "submit_variant": "W35-VP-802-ulpm1",
+ "exploration": {
+  "node_id": "lstsq:vp-802-ulpm1",
+  "parent": "g14-gate-mapping",
+  "status": "done",
+  "summary": "变体 W35-VP-802-ulpm1（nk-1 uint32-1，|mag|≠0）：1 hunk +6 行、两 shape 本地 PASS（bad_sol=bad_res=0，margin .005/.207）。探针实测 bits 精确 -1 ULP：n16k1 0x41e4ee54→53、n64k8 0x427aec5b→5a（Δ=-1.907e-6/-3.815e-6=2^-23·2^4/5）。本地 nk-1 比 golden 大 6.508/5.276 ULP，-1 ULP 后仍 5.508/4.276 ⇒『崩组恰好差 1 ULP』不成立，恢复须真机；c0 pr 本地无分层不可测。",
+  "card": "explore/lstsq/vp-802-ulpm1.md"
+ }
+}

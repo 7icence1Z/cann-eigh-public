@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`wave:W19:VP-306` 列均衡+C 探针可组合且数值等价；C 仅变 2~16 ulp、C 端误差改善 ~1.44x，列均衡有效但收益在解端，毒值与列尺度弱相关。〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W19:n06-colscale-probe` 裁决=采信（info_gain=mid）：列均衡后 C 仅 ±2~16 ulp、C 端 ~1.44x 改善；毒值与列尺度弱相关。；下一步：并入列均衡主线，c11〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W19.json〕；`wave:W23:VP-504` 列均衡+置 nk-1=0 在 n*k=3072 复现 27-45 个超容差元素（≈平台 29），但按行均匀、按列不聚集（KS p=0.38-0.90，末 10 〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **已排除（24h 内不要再试）**：`wave:W28:VP-664` CANN 9.0.0 的 camodel 覆盖实测：dav_3510（950PR）可启动（aclInit=0/setDevice=0/createCtx=0，s〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W24:VP-603` V240 Axpy 向量化（+ubV[0,j) 清零）移植到 V228：编译 rc=0，solution+residuals dump 与 V228 逐位相同（〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W25:VP-614` eigh n=200 分块变体 W25-V614-n200tile 打包为 gate 候选：底 vN200opt(936c99bc)+R=80 行块搬，diff〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **未测**：`wave:W23:VP-501` golden 家族判定零额度不可判：G1(f64-SVD)==G1d==G2(f64-QR) 在 f32 输出逐位相同 ⇒ 1e-4/f32 框架下『SVD v〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- 库规模：309 卡 / 106 边

@@ -1,0 +1,6 @@
+- 使用入口 `tools/vp/vp05_fs.py`，按 6 进程、每进程 150 次 SQLite 写与 60 次 1MiB+fsync 文件写测试。
+- ext4 `/tmp/vm3-VP-05-ext4`：900 次 SQLite 全成功，locked=0；360 次文件写成功，p95=11.788607ms，PASS。
+- 9p 指定目录 `/mnt/c/Users/汪子恒/vm3-9p-test` 写入预检报 `Errno 30 Read-only file system`，未实际运行 9p 压测。
+- 因 9p 没有可测结果，结论为 INCONCLUSIVE；不能将权限错误当作 9p 压测 FAIL，也不能下发“禁止落 /mnt/c”结论。
+- 复现命令：`cd /home/wzh/go/verimode3 && python3 tools/vp/vp05_fs.py --procs 6 --sqlite 150 --file 60 --ext4-dir /tmp/vm3-VP-05-ext4 --9p-dir '/mnt/c/Users/汪子恒/vm3-9p-test' --out /tmp/vm3-VP-05/fs.json`
+- 原始结构化证据在 `evidence/fs.json`，运行摘要在 `evidence/run.log`；修复 9p 目录写权限后重跑上述命令。

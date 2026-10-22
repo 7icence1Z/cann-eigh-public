@@ -1,0 +1,62 @@
+--- /home/wzh/go/cannjudge/lstsq/work/v13-mixguard/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:19:55.733136140 +0800
++++ /tmp/vm3-C-06-lane/variant/code/op_kernel/linalg_lstsq.cpp	2026-10-18 13:37:23.918828268 +0800
+@@ -56,30 +56,44 @@
+         //   会重复占用 UB（真机实测 → VECTOR_CORE_EXCEPTION 507035）。
+         const uint32_t R = 8u;
+         AscendC::TPipe pipe;
+-        AscendC::TBuf<AscendC::TPosition::VECCALC> tRow, tT, tCol, tC, tV, tX, tSol;
++        // ★C-06：7 个独立 TBuf（tRow/tT/tCol/tC/tV/tX/tSol）合并为 1 个大 TBuf + 手工切片。
++        //   假设：7 次 InitBuffer 的分配形态（含每段 +32B 尾巴）在第二次进入 batch 循环时
++        //   导致 UB 地址/别名的错误复用；单块分配改变该形态。
++        //   切法：每段字节数 = 原段有效元素 ×4 + 32B 尾巴（与原分配逐段等价），并天然 32B
++        //   对齐 ⇒ 各段起始偏移（float 计）均为 8 的倍数（8 float = 32B）。
++        AscendC::TBuf<AscendC::TPosition::VECCALC> tAll;
+         // tRow 有两个用途：A 转置的 8 行块（8*n 元素）与 B 转置的 8 行块（8*k 元素）。
+         // 原按 8*n 分配，k > n+1 时 B 转置块（8*k）会越过该 buffer。
+         const uint32_t rowForA = (R * mN + 7u) & ~7u;
+         const uint32_t rowForB = alignUp8(R) * mK;
+         const uint32_t rowAlloc = (rowForA > rowForB) ? rowForA : rowForB;
+-        pipe.InitBuffer(tRow, rowAlloc * (uint32_t)sizeof(float) + 32u);
+         // tT 与 tRow 同构：A 转置写 8*n 元素，B 转置写 8*k 元素（c*Rt+r 的上界）。
+         const uint32_t tForA = alignUp8(R) * mN;
+         const uint32_t tForB = alignUp8(R) * mK;
+         const uint32_t tAlloc = (tForA > tForB) ? tForA : tForB;
+-        pipe.InitBuffer(tT, tAlloc * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tCol, mMp * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tC, mMp * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tV, mMp * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tX, mMp * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tSol, (mN * mK + 7u) / 8u * 32u + 32u);
+-        AscendC::LocalTensor<float> ubRow = tRow.Get<float>();
+-        AscendC::LocalTensor<float> ubT = tT.Get<float>();
+-        AscendC::LocalTensor<float> ubCol = tCol.Get<float>();
+-        AscendC::LocalTensor<float> ubC = tC.Get<float>();
+-        AscendC::LocalTensor<float> ubV = tV.Get<float>();
+-        AscendC::LocalTensor<float> ubX = tX.Get<float>();
+-        AscendC::LocalTensor<float> ubSol = tSol.Get<float>();
++        // 各段字节数（与原 7 次 InitBuffer 的 size 完全一致：元素×4 + 32B 尾巴）
++        const uint32_t segRowB = rowAlloc * (uint32_t)sizeof(float) + 32u;
++        const uint32_t segTB = tAlloc * (uint32_t)sizeof(float) + 32u;
++        const uint32_t segColB = mMp * (uint32_t)sizeof(float) + 32u;   // tCol/tC/tV/tX 同尺寸
++        const uint32_t segSolB = (mN * mK + 7u) / 8u * 32u + 32u;
++        const uint32_t totalBytes = segRowB + segTB + 4u * segColB + segSolB;
++        pipe.InitBuffer(tAll, totalBytes);
++        AscendC::LocalTensor<float> ubAll = tAll.Get<float>();
++        // 手工切片（单位 float，×4 = 字节偏移；每段起点均为 8 的倍数）
++        const uint32_t offRow = 0u;                                 // byte 0
++        const uint32_t offT = offRow + segRowB / 4u;                // byte segRowB
++        const uint32_t offCol = offT + segTB / 4u;                  // byte segRowB+segTB
++        const uint32_t offC = offCol + segColB / 4u;                // +segColB
++        const uint32_t offV = offC + segColB / 4u;                  // +segColB
++        const uint32_t offX = offV + segColB / 4u;                  // +segColB
++        const uint32_t offSol = offX + segColB / 4u;                // +segColB
++        AscendC::LocalTensor<float> ubRow = ubAll[offRow];
++        AscendC::LocalTensor<float> ubT = ubAll[offT];
++        AscendC::LocalTensor<float> ubCol = ubAll[offCol];
++        AscendC::LocalTensor<float> ubC = ubAll[offC];
++        AscendC::LocalTensor<float> ubV = ubAll[offV];
++        AscendC::LocalTensor<float> ubX = ubAll[offX];
++        AscendC::LocalTensor<float> ubSol = ubAll[offSol];
+ 
+         AscendC::PRINTF("P0 m=%d n=%d k=%d batch=%d blk=%d blkNum=%d mp=%d\n",
+                         (int32_t)mA, (int32_t)mN, (int32_t)mK, (int32_t)mBatch,

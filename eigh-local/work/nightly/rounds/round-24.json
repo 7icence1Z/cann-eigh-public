@@ -1,0 +1,113 @@
+{
+ "round": 24,
+ "ts": "2026-10-15T23:52:28",
+ "dry": false,
+ "p0_platform_truth": {
+  "sid": "6ad0a87faad397b6d9f626b4",
+  "avg": 0.6565532986111111,
+  "plat_status": "Wrong Answer"
+ },
+ "ctx_ok": true,
+ "ctx_sizes": {
+  "kernel": 20000,
+  "brief": 20731,
+  "changelog": 10000,
+  "ledger": 2127,
+  "prior_report": 444
+ },
+ "fp": "5e789075",
+ "family": "dstedc-secular-gu-eisenstat-precision",
+ "plan": {
+  "family": "dstedc-secular-gu-eisenstat-precision",
+  "direction": "【纠偏：草案的 large-n-gm-aq-offload 完全违背本轮硬约束（触碰了 n>128 规模、修改了 workspace 布局与 A/Q UB 驻留模型），已整体废弃并纠偏回 50<n<=128 的精度/数值根因修复】在不改变 op_host workspace 布局、不改变 Process() 中 wsSlots / iFloats / else if (n <= 128) 分支与 tA/tQ UB 驻留模型的前提下，精准修复 50<n<=128 (dstedc 分治路径) 中 n=64/128 在多层分治 merge 时的正交性坍塌与特征向量残差放大问题（将 pr 从 0.9336/0.9453 推向 1.0）。具体到函数与变量级的三处闭环修改：① laed4_secular_solve（久期方程求根与 shifted 差值输出）：根源在于求得特征值 λ_k 后，若直接用 d_i - λ_k 计算分母，当 z_i 极小或特征值簇集时会发生灾难性相消（Catastrophic Cancellation）。必须在迭代内部直接维护并输出精确的平移差值数组 delta[i] = (d[i] - d[origin]) - tau（其中 origin 为极点索引 k 或 k+1，tau 为相对于极点的偏移量），严禁在外部用 d[i] - lambda[k] 反推；同时在计算 ψ(τ) 与 ψ'(τ) 累加时，将平方项 z[i]*z[i]/delta[i] 置于 FP32 标量高精度路径，避免 Vector 降精度指令。② laed3_merge_vectors（Gu-Eisenstat 权重更新与特征向量合成）：用乘积公式更新修正向量 w_i（即 zhat_i）时，替换直接连乘为对数域累加 + 符号跟踪，或采用逐项比值交错相乘：`prod *= ((delta_k[j] / (d[i] - d[j])) * ...)`，即把分子 `delta_k[j]`（来自第 k 个根的精确 delta）与分母 `d[i] - d[j]` 按索引 j 一一配对相除后再累乘，彻底消除 K>60 时连乘的上溢/下溢（FP32 指数范围限制）；计算出原始特征向量 u_k[i] = zhat[i] / delta_k[i] 后，立即在紧凑步长 K 上执行单列 Euclid 范数归一化（沿用 R12 成功的 `mgs-normalize-only` 机制：先求 max_abs 缩放防下溢，再算 sum_sq，乘以 `1.0f / sqrtf(sum_sq)`，严禁扩张为全列 MGS）。③ laed2_deflation（Givens 旋转归约条件与容差对齐）：将 deflation 判定阈值统一对齐 LAPACK 标准 `tol = 8.0f * EPS * max(|d[i]|, |d[j]|, |rho * z_norm|)`（其中 `EPS = 1.1920929e-7f`），修复原逻辑中因 rho 未归一化导致的过早或漏判 deflation；在 Givens 旋转作用到 Q 矩阵两列时，确保使用紧凑步长 n（ldq = n）并在 MTE2/Vector 混用处严格配对 `SetFlag/WaitFlag<HardEvent::V_S>`。关键实现陷阱防范：(a) CANN 编译器默认开启类似 `-ffast-math` 的重结合优化，在 `laed4` 计算 `(d[i] - d_origin) - tau` 时，必须将该函数挂载 `__attribute__((optimize(\"no-fast-math\")))` 或用 `volatile float tmp = d[i] - d_origin; float delta_i = tmp - tau;` 阻止编译器将其合并重写回 `d[i] - (d_origin + tau)`；(b) 所有新增临时标量/小数组复用既有 `ws` 的 `iFloats` / `fFloats` 槽位，零新增 `pipe.InitBuffer` 以防 184KB UB 溢出。",
+  "file": "submit/code/op_kernel/linalg_eigh.cpp（仅修改 kernel 内 dstedc 相关的 laed2 / laed4 / laed3 数值计算子函数，严禁触碰 op_host/linalg_eigh.cpp 及 Process() 的 wsSlots / iFloats / else if (n <= 128) 分支结构）",
+  "target_tc": "tc1/tc7（n=128，当前 pr≈0.9453）及本地 n=64（当前 pr≈0.9336）向 1.0 推进；回归死守 n=25(pr=1.0)、n=50(pr=0.9997) 及 tc0/tc3/tc6/tc9（n=15/16）",
+  "expected": "消除 50<n<=128 分治树深度达到 2~3 层（n=64/128）时久期方程根邻近引发的 delta 相消误差与 Gu-Eisenstat 乘积上溢/下溢，使合成前的中间向量 Z 保持数值正交（||Z^T Z - I||_F 从 ~1e-2 降至 <1e-5）。预期 n=64 和 n=128 的 pr_V 从 0.9336 / 0.9453 提升至 ≥0.999，反号列与错位列清零；同时因未改动 n<=50 分支及任何内存/workspace 布局，n=15/16/25/50 保持逐位级零回归。",
+  "acceptance": "全部本地可执行、uplo=0：(1) 核心目标验证：依次执行 `bash work/dstedc/sim/run.sh 64 1 0 12345`、`bash work/dstedc/sim/run.sh 64 16 0 12345`、`bash work/dstedc/sim/run.sh 128 1 0 12345`、`bash work/dstedc/sim/run.sh 128 16 0 12345` 并运行 `python3 work/dstedc/sim/check_sim.py`，判据：n=64 与 n=128 的 pr_V 均由 ~0.93/0.94 提升至 ≥0.9990，λ_relmax < 5e-5，正交残差 ||V^T V - I||_max < 1e-4；(2) 基准 A 验证：`bash work/dstedc/sim/run.sh 100 1 0 12345 && python3 work/dstedc/sim/check_sim.py`，判据：pr_V ≥ 0.9950（高于基线 0.990100）、反号列 = 0；(3) 铁律回归保护：依次执行 n=16/25/50（batch=1 与 batch=16）的 `run.sh` + `check_sim.py`，判据：n=25 pr_V == 1.000000、n=50 pr_V ≥ 0.99973（与基线逐位一致，0 退化）；(4) 工程与域检查：`bash submit/check_build.sh` EXIT=0 且 `bash work/nightly/tools/check_domain.sh` PASS；(5) 使用 `SKIP_BUILD=0` 跑通 `verify.py`。",
+  "risk": "低-中。(a) 严守本轮禁令：零触碰 op_host、零触碰 workspace 切片与 A/Q 的 UB 驻留模型，完全规避了 GM 越界导致整批 case 归零的系统性崩盘风险；(b) 编译器优化陷阱：若 `volatile` 或 `no-fast-math` 未生效，`delta_i = (d[i] - d_origin) - tau` 会被指令重排优化掉导致修改无效（本地跑 n=64/128 的 check_sim.py 可立即检出）；(c) 标量循环耗时：n=128 的 Gu-Eisenstat 交错乘除在 AIV Scalar 单元执行约 O(n^2) 次浮点除法，耗时在毫秒级以内，远低于平台 timeout 阈值，且绝不触碰已否证的 `mgs-full-orthogonalization`、`two-float-fma` 与 `ldq-alignment`。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "真正开通 n>128 的 dstedc 分治路径，并把 A/Q 从 UB 卸载到 GM workspace（与 n≤128 严格隔离）。三处联动、单变量可回归的改动：① op_host/linalg_eigh.cpp：needGmWs 由 `(n>50 && n<=128)` 放宽为 `(n>50)`；perCore 不再沿用只为 50<n≤128 标定的 `2*(6n²+12n+128)*4`，而是按 (n,batch) 重算并在 dstedc 段 `6n²+12n+128` 之上补 A 段 n² 与 Q 段 n² 的 GM staging（即 slice≈ALIGN512((6n²+12n",
+  "_ms": 146822,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- **致命实现缺口**：新增 `delta[i]`/`delta_k[j]` 数组要求“零新增 InitBuffer、复用 iFloats/fFloats”，但未给槽位容量、偏移、生命周期。n=128 多层 merge 下极易覆盖既有 workspace，造成 UB 越界或 A/Q 数据污染，本地仿真未必暴露。\n- **编译器假设未验证**：`__attribute__((optimize(\"no-fast-math\")))` 在 CANN/Bisheng 工具链未必支持；仅靠 `volatile` 会阻碍向量化，且不能确保重结合一定被禁用。\n- **laed2 容差公式可疑**：`tol = 8*EPS*max(|d|,|rho*z_norm|)` 与 LAPACK dlaed2 的 deflation 判据不一致，可能漏判/过判，引入新数值回归。\n- **接口改动未闭环**：laed4 输出 delta 需改调用点与数组生命周期；laed3 对数域/交错比值需处理 delta=0、d_i=d_j、符号，方案未给出边界处理。\n- **平台风险**：验收仅本地；平台 bf16 + 24 核切片比本地严苛，`mgs-normalize-only` 和标量高精度未必足够。\n\n结论：方向符合约束，但实现细节多未验证，提交成本高，不值得直接执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **根因未经诊断。** 方案直接断言\"d_i - λ_k 相消\"和\"FP32 上溢/下溢\"是 pr 偏低的原因，但没有给出任何分层正交性或 delta 误差的实测数据。三处同时改动，一旦结果变化也无法归因。\n2. **Gu-Eisenstat 公式有误。** 给出的 `prod *= delta_k[j] / (d[i] - d[j])` 把 delta 与分母按错误的索引配对。正确形式是 ẑ_i² = ∏_j(λ_j − d_i) / ∏_{j≠i}(d_j − d_i)，并且需要保留 z 的符号。照此实现会直接产生错误特征向量。\n3. **\"零回归\"与改动范围矛盾。** laed2 的 deflation 容差改动很可能被 n=25/50 共用，却承诺逐位零回归。方案还把 `rho` 当作已归一化量使用，前提不明。\n4. **编译器陷阱未经验证。** `__attribute__((optimize(\"no-fast-math\")))` 是 GCC 语法，CANN 的 bisheng（clang 系）未必支持；\"编译器会把 `(d[i]-d_origin)-tau` 重写\"也没有证据。\n5. **容量未核算。** 复用 iFloats/fFloats 而不核算 n=128 所需的临时数组大小，也没有说明槽位是否够用。\n6. **忽略平台差异。** 本地 pr 与平台真机（bf16 中间精度、多核切片）存在已知差距，方案的修复目标只针对本地仿真。\n7. **目标过于乐观。** 从 0.9336 直接推到 ≥0.999，且 ||ZᵀZ−I|| 要从 1e-2 降到 1e-5，缺乏依据。\n\n**是否值得执行：不值得按原样执行。** 应先插桩测量各分治层的正交残差，定位是哪一步引入误差，再对单一因素做单变量修改，并修正 Gu-Eisenstat 公式。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷（要点）：**\n1. UB 余量仅断言、未实测：①需新增 delta[n] 常驻数组，若既有 float 槽不足会静默溢出 UB；首跑前应先 dump ws 占用核实。\n2. “n=15/16/25/50 逐位零回归”是断言而非验证：改动了 laed2/3/4，须先代码级确认这些子函数仅被 50<n≤128 分支引用。\n3. `__attribute__((optimize(\"no-fast-math\")))` 是 GCC 语法，ccec 支持性未证实，可能无效或编译失败；只应依赖 volatile 写序防重结合。\n4. ② 伪代码含省略号、delta_k[j]/(d[i]-d[j]) 配对语义不明，须补显式逐 j 循环与防护，防执行体错实现。\n5. ③ 容差公式勿凭记忆，须对照 LAPACK 源码逐项核对并留开关，防 deflation 误判引入错列。\n6. 本地 FP32 全绿≠平台 bf16（严苛 2~4×），pr≥0.999 只是本地门槛，缺平台不达时的回退步。\n\n**值得执行**：零触碰 op_host/workspace、全规避已否证族，约束合规；delta 精确平移＋比值交错乘除与 LAPACK dlaed4 的 DELTA 实践同源，根因指向可信；验收分层、可二分回归。上列缺陷均首轮可修。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- **Gu-Eisenstat 乘积的索引不对。** 方案写的 `delta_k[j] / (d[i]-d[j])` 不是标准权重公式所需的分子 `d[i]-λ_j`（即对应根的 `delta_j[i]`）。照此实现会算错 `zhat`；单列归一化不能修复方向错误，也无法保证正交。\n- 方案未说明每个根的 `delta` 如何保存、复用既有 workspace 是否有足够容量和无冲突；“零新增缓冲”不能替代容量与生命周期核验。\n- 因核心权重公式有误，预期正交性和精度提升缺乏依据，且验收跑绿也不能证明平台真机通过。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 3,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "PASS",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "必须在 `M1DDlartg` / `M1DDlaed1` → `M1DDlaed2` / `dlaed3` → `M1DBacktransform` 真实函数链中精准定位并修复 `n=100` 第 99 列的符号反转根因; 若修改 Gu-Eisenstat 权重更新，分子必须使用第 `j` 个根对第 `i` 个极点的差值 `delta_j[i] = d[i] - lambda[j]`（即 `prod *= delta_j[i] / (d[i] - d[j])`），严禁错写为 `delta_k[j]`; 任何临时槽位复用必须基于 `else if (n <= 128)` (L2721) 下的 `TfCtx tGm` 与 `wsSlots` 显式核算偏移，且禁用 Bisheng 不支持的 `__attribute__((optimize(\"no-fast-math\")))`",
+  "reason": "gemini REJECT: 方案完全偏离本轮唯一硬目标（未定位和修复 `n=100` 第 99 列整体反号根因且验收标准擅自降级为 `pr_V >= 0.9950`），捏造了源码中不存在的函数名与 `fFloats` 槽位，且 Gu-Eisenstat 乘积公式将分子 `delta_j[i]` 错写为 `delta_k[j]` 会直接算错特征向量。",
+  "advisory": true,
+  "block_reason": "方案完全偏离本轮唯一硬目标（未定位和修复 `n=100` 第 99 列整体反号根因且验收标准擅自降级为 `pr_V >= 0.9950`），捏造了源码中不存在的函数名与 `fFloats` 槽位，且 Gu-Eisenstat 乘积公式将分子 `delta_j[i]` 错写为 `delta_k[j]` 会直接算错特征向量。"
+ },
+ "blocked_by": null,
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-24-pre",
+ "exec": {
+  "sid": "session-9907890c-ae01-4ddb-88ff-0d6c5bb2a9dd",
+  "settled": true,
+  "waited_s": 142,
+  "report": "按任务书审查后已停手，未修改任何文件。实际代码中 `M1DDlaed4` 已在迭代期间维护 `DELTAB`，并以 TwoFloat 运算计算位移差；`M1DDlaed3` 的权重更新也已有独立实现。任务书提出的 `delta_k[j]` 乘积写法与审核指出的标准公式索引不符，而另行保存每个根的 delta 还缺少经核实的 workspace 容量与生命周期证明；此外，当前 deflation 容差已包含 `rho * z_norm`，照任务书改动也缺乏可靠依据。无法反证这些关键问题，因此遵守审核要求，回报：**需要更强定位手段**。未做备份或代码改动，故未运行构建和仿真验收；成功：否（未实施修复）。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ],
+   [
+    64,
+    true
+   ],
+   [
+    128,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

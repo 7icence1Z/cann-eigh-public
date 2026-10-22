@@ -1,0 +1,29 @@
+{
+  "vp": "L-14",
+  "verdict": "PASS",
+  "evidence": [
+    "代码路径：grep -n mResGm submit/code/op_kernel/linalg_lstsq.cpp → 仅 3 处（41 Init 绑定 / 321 写入 / 335 声明）；写入语句 321 行位于 `if (mA > mN) {`（289 行）块内，块外无任何 mResGm 写",
+    "初始化安全：Init 只调用 mResGm.SetGlobalBuffer((__gm__ float*)residuals, k*batch)（41 行）；GlobalTensor::SetGlobalBuffer 实现（cann-9.0.0/.../kernel_tensor_impl.h:1169-1191）为纯指针字段赋值，不解引用 buffer ⇒ residuals 为空张量/nullptr 时 Init 也不崩",
+    "官方入口：S=/tmp/vm3-L-14/lstsq; bash $S/local/cpu_sim/build_and_run_lstsq.sh --m=64 --n=64 --k=4 → [result] sol_worst_rel=5.767e-04 margin=0.071 bad_sol=0 res_worst_rel=0.000e+00 bad_res=0 => PASS；[summary] PASS（m==n 时 harness 的残差比较段 `if (a.m > a.n)` 不执行，residuals 不参与判定）",
+    "m==n 零写实证（NaN 哨兵）：--m=64 --n=64 --k=4 --res-sentinel=1 → rGM 12 个 float 预填位模式 0x7fc00000，跑完 [res-guard] m=64 n=64 branch=m==n checked=12 changed=0 => RES_UNTOUCHED",
+    "检测器有效性对照（m>n）：--m=68 --n=64 --k=4 --res-sentinel=1 → [res-guard] branch=m>n checked=12 changed=4 => RES_WRITTEN（正好 k=4 个残差被写），同时 res_worst_rel=9.592e-07 bad_res=0 ⇒ 同一哨兵机制能检出写入，m==n 的 changed=0 不是检测器失效",
+    "空张量（nullptr）实证：--m=64 --n=64 --k=4 --res-null=1（residuals 传 nullptr，不分配 GM）→ [SUCCESS][CORE_0] exit success，[result] sol_worst_rel=5.767e-04 bad_sol=0 bad_res=0 => PASS（无 507035 / 无段错误）",
+    "numpy 对拍：kernel solution（--case-raw 读入 m=64,n=64,k=4 的 f32 A/B，--sol-out 落盘）vs numpy.linalg.lstsq → max_abs_err=3.836e-06 worst_rel=7.459e-05 max_err/lim=0.016 bad=0/256 => PASS（atol/rtol=1e-4）",
+    "numpy 契约核对：同一 m=n=64 用例 np.linalg.lstsq 返回 residuals.shape=(0,) residuals.size=0 ⇒ 题面『m=n 时 residuals 为空张量』成立；kernel 在 m==n 分支完全不触碰 residuals，二者一致"
+  ],
+  "artifacts": [
+    "instances/L-14/evidence/01-codepath.txt",
+    "instances/L-14/evidence/02-sim-square-baseline.log",
+    "instances/L-14/evidence/03-res-guard-square-mn.log",
+    "instances/L-14/evidence/04-res-guard-control-mgtn.log",
+    "instances/L-14/evidence/05-res-null-empty-tensor.log",
+    "instances/L-14/evidence/06-raw-case-kernel.log",
+    "instances/L-14/evidence/07-numpy-xcheck.log",
+    "instances/L-14/evidence/patch_sim.py",
+    "instances/L-14/evidence/mk_case.py",
+    "instances/L-14/evidence/cmp_numpy.py",
+    "instances/L-14/evidence/sim_64x64x4_sentinel.log"
+  ],
+  "cost_tokens_est": 21000,
+  "notes": "结论：假设成立——m==n 时 kernel 的 if(mA>mN) 整体跳过 residuals 写入块（321 行为块内唯一写点），residuals 全程零写入，且 Init 的 SetGlobalBuffer 不解引用指针，故空张量/nullptr 也安全。判据2 的『residuals 不参与』由三方面证据支撑：harness 比较段按 m>n 分支跳过；NaN 哨兵按位核对 changed=0；m>n 对照 changed=4 证明哨兵可检出写入。注意：m==n 时 res_worst_rel=0.000e+00/bad_res=0 只表示未比较，不能单独作为证据，故补了哨兵与 nullptr 两个实验。仿真为 tikicpulib 功能仿真，不含性能与真机 507035 复现（本 VP 只问 residuals 写入路径）。"
+}

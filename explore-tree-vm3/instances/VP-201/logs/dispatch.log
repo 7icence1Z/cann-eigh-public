@@ -1,0 +1,25 @@
+===== 2026-10-19T16:20:41+08:00 dispatch VP-201 =====
+VP-201 已完成，`result.json` 已落盘（合法 JSON，18 个 artifact 条目）。
+
+## 结论：FAIL
+
+| 判据 | 结果 | 证据 |
+|---|---|---|
+| J1 单变量 | ✅ | `diff -ru submit/code work/W17-V73-colpivot/code` 只命中 `op_kernel/linalg_lstsq.cpp`；相对 V70 的 69 行增删全部是列主元选择 / AT 整列交换 / perm 反置换 / tPerm buffer / κ+nswap 诊断打印（`evidence/19_j1_diff.patch`、`20_vs_v70_diff.patch`） |
+| J2 编译 | ✅ | `build_variant.sh ... VP-201 --build-only` → rc=0 |
+| J3 数值 | ✅ | 32x16/k=4/batch=4/cores=4 → `bad_sol=0 bad_res=0`，sol_worst_rel=3.408e-05 |
+| J4 精度 | ❌ | 128x64 → **3.199e-04**、256x128 → **2.021e-04**，与 V70 同形状基线**逐位相同**（零改善）；门槛 8.238e-06 差约 2 个量级 |
+| J5 判读 | ✅（三分支已写明） | 见下 |
+
+## 关键发现
+
+1. **pivoting 在本 harness 上完全退化为恒等**：所有形状/条件数下 `nswap=0`（cond=100 的 32x16/128x64/256x128，cond=1e6 的 128x64 与 seed=7）。原因是 harness 的 `MakeMatrix` 用 `A=(Q1·diag(s))·Q2^T`，列范数天然单调递减，第 j 列恒为剩余列范数最大者 ⇒ xGEQP3 式选列恒选 `pj=j`。因此解与 V70 逐位相同。
+
+2. **8.238e-06 口径核对**：该数字实为 V70 在 **32x16/batch=1** 的实测值（`evidence/04_base_32x16_b1.log`），不是 J4 所列 128x64/256x128 的基线；V73 在 32x16/batch=1 上同为 8.238e-06，依旧零改善。即便按"同形状对照"解释，假设"再降一个量级"也不成立。
+
+3. **κ(R) 估计（对角比）**：128x64 ≈ 100（`kRmax_milli=1000`/`kRmin_micro=10000`）；256x128 ≈ 100.01（1000/9999）；cond=1e6 时 ≈ 1e6。
+
+4. **c11/c2/c0 无本地通道**：CPU 仿真只输出 sol_worst_rel/bad_sol/bad_res，c11 是否被 pivoting 打到 1.0 必须真机验证——但本地零改善已足以证伪"再降一个量级"。
+
+产物：`instances/VP-201/{result.json, notes.md, evidence/}`（19 个原始日志/patch + `summary.txt`），变体代码在 `work/W17-V73-colpivot/code`，`submit/code` 与 `work/W16-V70-normV` 未改。
+===== 2026-10-19T16:25:48+08:00 exit rc=0 =====

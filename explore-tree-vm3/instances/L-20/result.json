@@ -1,0 +1,29 @@
+{
+  "vp": "L-20",
+  "verdict": "FAIL",
+  "evidence": [
+    "入口：bash /tmp/vm3-L-20/run_cases.sh <label> <args>（内部调用 /tmp/vm3-L-20/lstsq/local/cpu_sim/build_and_run_lstsq.sh，沙箱 cp -r 自 /home/wzh/go/cannjudge/lstsq，kernel diff=SAME）",
+    "case n=1：bash /tmp/vm3-L-20/run_cases.sh n1 --m=64 --n=1 --k=4 → exit_code=1，[cfg] m=64 n=1 k=4 batch=1，[summary] FAIL（4 次重试后仍不达标），4 条 [result] attempt=1..4 全 FAIL 且数值逐位相同：sol_worst_rel=1.000e+00 margin=5063.307 bad_sol=4 res_worst_rel=1.000e+00 bad_res=4（确定性失败）",
+    "case k=1：bash /tmp/vm3-L-20/run_cases.sh k1 --m=96 --n=48 --k=1 → exit_code=0，attempt=1 即 [summary] PASS（sol_worst_rel=8.056e-04 bad_sol=0，res_worst_rel=4.804e-08 bad_res=0），越界标记计数 0",
+    "case m=n：bash /tmp/vm3-L-20/run_cases.sh mn64 --m=64 --n=64 --k=4 → exit_code=0，attempt=1 即 [summary] PASS（sol_worst_rel=5.767e-04 bad_sol=0，res_worst_rel=0.000e+00 bad_res=0），越界标记计数 0",
+    "case batch=3：bash /tmp/vm3-L-20/run_cases.sh batch3 --m=64 --n=32 --k=4 --batch=3 → exit_code=0，attempt=1 即 [summary] PASS（sol_worst_rel=5.870e-05 bad_sol=0，res_worst_rel=1.564e-07 bad_res=0），越界标记计数 0",
+    "越界证据（n=1，每次 attempt 各 1 次，共 4 次 SIGABRT）：[ERROR][...kernel_check_data_copy_util.h:204][ReportTensorSizeOverflow] Failed to check dstLocal size in DataCopyPad ... GM to VECCALC, tensor size needs to be at least 128 bytes, while current tensor size is only 64 bytes.",
+    "越界调用栈：DataCopyPad<float> (kernel_operator_data_copy_intf_impl.h:1489) ← KernelLinalgLstsq<float>::SolveOne at /tmp/vm3-L-20/lstsq/submit/code/op_kernel/linalg_lstsq.cpp:139 ← Process() linalg_lstsq.cpp:79；容量侧 linalg_lstsq.cpp:58 tRow 分配 ((R*mN+7)&~7)*4+32 = 64 B（n=1），而 line 137-139 的 cpIn 需 Re*mK*4 = 8*4*4 = 128 B（k=4），触发条件 k > n+1",
+    "首个失败元素（judged 规则 |Δ| <= ATOL+RTOL*|want|，ATOL=RTOL=1e-4，cpu_sim_main.cpp:35-36,282）：tensor=solution, batch=0, offset=0, got=0.0, want=-0.66474409, abs_err=0.66474409, limit=1.6647e-04；原始行 [sol dbg] got[0..3] = 0 0 0 0 / [sol dbg] want[0..3] = -0.66474409 -0.226199794 1.02564755 0.187035833；residual 同样全 0：c=0 got=0 want=17.5326264",
+    "汇总：4 case 跑完，PASS=3（k=1/m=n/batch=3），FAIL=1（n=1），带运行时越界报错的 case 数=1 ⇒ 假设『四边界全 PASS 且无越界』被证伪",
+    "ASAN 说明：harness 的 g++ 命令行不含 -fsanitize=address，故『无 ASAN 报错』恒真、不构成证据；越界判据采用 tikicpulib 运行时校验 ReportTensorSizeOverflow + SIGABRT（case-n1.log 计数：ReportTensorSizeOverflow=8、SIGABRT=4）",
+    "落盘自检：python3 /home/wzh/go/verimode3/instances/L-20/evidence/verify.py → SELFTEST PASS（schema/artifacts/case 计数/关键断言全过）"
+  ],
+  "artifacts": [
+    "instances/L-20/evidence/cases-summary.json",
+    "instances/L-20/evidence/case-n1.log",
+    "instances/L-20/evidence/case-k1.log",
+    "instances/L-20/evidence/case-mn64.log",
+    "instances/L-20/evidence/case-batch3.log",
+    "instances/L-20/evidence/run_cases.sh",
+    "instances/L-20/evidence/summarize.py",
+    "instances/L-20/evidence/verify.py"
+  ],
+  "cost_tokens_est": 6500,
+  "notes": "四边界中仅 n=1 失败，且伴随真实 DMA 尺寸越界（128B 需求 vs 64B 分配），非数值精度问题；k=1/m=n/batch=3 均 attempt=1 直接 PASS。未改 kernel、未提交平台。根因在 line 58 的 ubRow 容量按 n 分配但 line 139 复用给 B 转置（k 列），修复方向 absn 属其它验证点。"
+}

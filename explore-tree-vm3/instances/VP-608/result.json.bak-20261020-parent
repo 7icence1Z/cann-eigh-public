@@ -1,0 +1,39 @@
+{
+  "vp": "VP-608",
+  "verdict": "INCONCLUSIVE",
+  "evidence": [
+    "J1 基线定位：任务书 variants/{N200GM,N200OPT} 不存在；真实快照 = /mnt/c/Users/汪子恒/Desktop/CANNJudge-总库/01-核心资产/eigh工程/versions/vN200gm-try1-20261020 (kernel md5 6d21a1d3) 与 vN200opt-20261020 (kernel md5 936c99bc)；submit/code 为混合态 (kernel=N200OPT, host=needGmWs<=128)",
+    "J1 静态 DMA 计数：python3 evidence/count_dma.py -> N200OPT M1DTridiagGm 3 个 DataCopyPad 站点、运行时 3*(n(n-1)/2-1)=59,697 (n=200)/97,917 (n=256)；bkt n+(n-2)=398/510；每 batch 合计 60,147 (n=200)；N200GM 无 Gm 版三对角化（纯标量，0 DMA）",
+    "J1 真机 time 分解：safe128 181s 6/12Pass -> N200GM 412s 12/12Fail -> N200OPT 453s 12/12Fail（Desktop 总库 CHANGELOG 2026-10-20 sids 6ad30845/6ad6bdb6/6ad6c739）；per-case 增量 231s/2=115s/case；逐行 DMA 净代价仅 453-412=41s 整批 = +20.5s/case(+18%)",
+    "J1 调用次数：M1DSolve2（整段 GM dstedc）每 (batch,core) 一次 ⇒ n=200 b=2 只有 2 次/case、n=256 b=4 只有 4 次 ⇒ 失败与调用次数无关；GM 工作集 wsSlots=8n^2+16n+256=323,456 槽 x8B=2.59MB/核 vs EIGH_UB_USABLE=188,416B",
+    "J2 核算：python3 evidence/j2_mem_table.py -> AB 全驻边界 n<=151（8n^2+6(n+8)*4+n*4+32+64；n=152 需 189,376B 超 960B、n=153 需 191,844B）；n=200 用 R=80 行块 UB 合计 179,328B(95.2%)；n=256 R=48 合计 165,792B(88.0%) 但 GM 4.23MB/核 x48=203MB 未知上限",
+    "J2 DMA 缩减：n=200 60,147 -> 1,482 (40.6x)；n=256 98,493 -> 2,955 (33.3x)，公式 3*sum_k ceil((n-k-1)/R)",
+    "J3 编译：g++ -std=c++17 <check_build 等价 INC/DEF/GTYPES> -fsyntax-only op_kernel/linalg_eigh.cpp -> rc=0 / 0 error；op_host/linalg_eigh.cpp -> rc=0 / 0 error（evidence/build-kernel.log, build-host.log）",
+    "J3 仿真 n=200 b=1：seed=5 -> pr_V=1.000000 mism=0/40000 反号列=0/200 lambda_relmax=6.068e-08 PASS；seed=1 -> pr_V=0.995075 mism=197/40000 反号列=1/200，与 N200OPT 逐位相同 => 块搬不改数值；InitBuffer 未超限（实占 44,832 floats=179,328B）",
+    "J4 预期：per-case 115-120s（只省掉 N200OPT 新增的 20.5s），整批 405-420s；平台墙在 181-412s 之间 => falsify ① 预期触发；falsify ② 已知触发（n=200 seed=1 pr_V=0.995075 != 1）；falsify ③ 期望不触发（n<=128 路径 0 改动）",
+    "J5 可提交目录已产出并编译通过：/home/wzh/go/cannjudge/eigh/work/W24-V608-nlargen/{op_kernel,op_host} + docs/W24-VP608-nlargen.md；但判 INCONCLUSIVE（无真机，且预期仍超墙）"
+  ],
+  "artifacts": [
+    "instances/VP-608/evidence/j1-audit.md",
+    "instances/VP-608/evidence/j1-dma-counts.json",
+    "instances/VP-608/evidence/count_dma.py",
+    "instances/VP-608/evidence/j2-mem-table.md",
+    "instances/VP-608/evidence/j2-mem-table.json",
+    "instances/VP-608/evidence/j2_mem_table.py",
+    "instances/VP-608/evidence/j3-sim-n200-seed5.txt",
+    "instances/VP-608/evidence/j3-sim-n200-seed1.txt",
+    "instances/VP-608/evidence/j4-expect-and-falsifiers.md",
+    "instances/VP-608/evidence/j5-submittable-dir.md",
+    "instances/VP-608/evidence/build-kernel.log",
+    "instances/VP-608/evidence/build-host.log",
+    "instances/VP-608/evidence/w24-vs-n200opt.diff"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "假设被部分否证：(a) N200GM/N200OPT 的失败主因不是整段 GM dstedc 调用次数（每 case 仅 2 次）也不是逐行 DMA（只占 +18%），而是 dstedc 数值链 2.59MB/核 工作集 vs 188KB UB + dlaed4 的 11.2M 次随机 GM 标量；(b) 『UB 全驻 n<=152/153』的硬边界是 n<=151；(c) n=200 分块搬运只能把 tridiag DMA 压 40.6x（省 ~20s/case），不足以把整批从 453s 拉到墙内。变体已实现并本地数值验证（seed=5 PASS/seed=1 与 N200OPT 逐位一致），但因无真机且预期仍超墙，判 INCONCLUSIVE、不建议提交。",
+  "exploration": {
+    "node_id": "eigh:vp-608-nlargen-gm",
+    "parent": "eigh:n200-gm-and-tile-opt-12-fail",
+    "status": "uncertain",
+    "summary": "eigh n>128：N200OPT tridiag DMA 59,697+bkt 398=60,147/batch(n=200)；真机 412->453s 表明逐行 DMA 仅 +18%，主因是工作集 2.59MB/核 vs UB 188,416B 与 dlaed4 11.2M 次 GM 标量。AB 全驻边界 n<=151（非152/153）。R=80 使 DMA 降 40.6x 至 1,482、UB 179,328B；编译 rc=0，仿真 seed5 pr_V=1.0、seed1 0.995075 同基线。预期整批 405-420s(墙181-412s) 仍超，分块不足，无真机。"
+  }
+}

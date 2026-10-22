@@ -1,0 +1,60 @@
+--- /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp	2026-10-19 19:31:05.117662985 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W24-V603-vecaxpy/code/op_kernel/linalg_lstsq.cpp	2026-10-20 15:00:07.087704797 +0800
+@@ -115,6 +115,9 @@
+         const event_t evR = EVENT_ID0;
+         const event_t evW = EVENT_ID1;
+         const event_t evD = EVENT_ID2;
++        // W24-V603: 向量化（S->V / V->MTE3）专用事件，自 W21-V240 移植
++        const event_t evS = EVENT_ID3;
++        const event_t evV = EVENT_ID4;
+         AscendC::DataCopyPadExtParams<float> pad0(false, 0, 0, 0.0f);
+ 
+         const uint64_t atBase = mOffAT + (uint64_t)b * (uint64_t)mN * mMp;
+@@ -225,6 +228,9 @@
+             AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+             AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+ 
++            // W24-V603: v 的 [0, j) 必须为 0，才能用「从 0 开始、长度 mA」的 32B 对齐向量指令
++            //   （自 W21-V240 移植；ubV[0,j) 无跨列用途，每列在下方 vtv>0 分支内重写 [j,mA)）
++            for (uint32_t i = 0; i < mA; ++i) { ubV.SetValue(i, 0.0f); }
+             const float a0 = ubCol.GetValue(j);
+             float ss = 0.0f, ssC = 0.0f;
+             for (uint32_t i = j; i < mA; ++i) {
+@@ -264,11 +270,13 @@
+                         tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
+                     }
+                     w = 2.0f * (w + wC);
+-                    for (uint32_t i = j; i < mA; ++i) {
+-                        ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w);
+-                    }
+-                    AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+-                    AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++                    // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
++                    //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
++                    AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);
++                    AscendC::WaitFlag<AscendC::HardEvent::S_V>(evS);
++                    AscendC::Axpy(ubC, ubV, -w, (int32_t)mA);
++                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(evV);
++                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(evV);
+                     AscendC::DataCopyPad(mWs[colC], ubC, cpCol);
+                     AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+                     AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+@@ -285,11 +293,13 @@
+                         tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
+                     }
+                     w = 2.0f * (w + wC);
+-                    for (uint32_t i = j; i < mA; ++i) {
+-                        ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w);
+-                    }
+-                    AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+-                    AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++                    // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
++                    //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
++                    AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);
++                    AscendC::WaitFlag<AscendC::HardEvent::S_V>(evS);
++                    AscendC::Axpy(ubC, ubV, -w, (int32_t)mA);
++                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(evV);
++                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(evV);
+                     AscendC::DataCopyPad(mWs[colC], ubC, cpCol);
+                     AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+                     AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);

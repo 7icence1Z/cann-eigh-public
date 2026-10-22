@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`lstsq:p0a-nk1-is-zeropad-only` V707（置 0）在本地 CPU sim 的失配只有人为置 0 的 solution[n*k-1]：m=64 n=16 k=1 唯一失配 i=15 want=-〔/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md〕；`lstsq:ubsol-clear-refuted-and-vecgate-signature` 【否证】V712 对 ubSol 整块 Duplicate(0) 清零后，真机 c1/c3..c10 仍整 case pr=0 ⇒ 「ubSol 未初始化/UB〔/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md〕；`wave:W24:VP-602` 只对 solution[nk-1] 走 two-float（dfDiv+dfMul），其余 f32：8 shape（至 384×192，含 batch=2）实测〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **已排除（24h 内不要再试）**：`wave:W23:VP-511` SVD/QR 家族签名区分力否证：nk-1 那一格对任何 golden 必失配（V228 写 0，真值 3.1–224，容差 ~1e-4|g|）⇒ 零区分力。n〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W24:VP-601` sgeqp3 列主元 QR 家族否证（f32 复刻，36 组=6 shape×3 seed×两序，cond=1e3）。K0=V228 已与 kernel 对拍。〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W24:VP-603` V240 Axpy 向量化（+ubV[0,j) 清零）移植到 V228：编译 rc=0，solution+residuals dump 与 V228 逐位相同（〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **未测**：（无命中）
+- 库规模：309 卡 / 106 边

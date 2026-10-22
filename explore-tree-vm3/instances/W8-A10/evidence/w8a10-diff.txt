@@ -1,0 +1,46 @@
+--- submit/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:47:09.057539512 +0800
++++ work/W8-A10-print-stable/code/op_kernel/linalg_lstsq.cpp	2026-10-18 14:54:37.410229301 +0800
+@@ -91,10 +91,9 @@
+             return;
+         }
+         for (uint32_t b = blk; b < mBatch; b += mUsed) {
+-            AscendC::PRINTF("P1 solve b=%d\n", (int32_t)b);
+             SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
+-            AscendC::PRINTF("P9 done b=%d\n", (int32_t)b);
+         }
++        AscendC::PRINTF("P9 all blk=%d bn=%d\n", (int32_t)blk, (int32_t)AscendC::GetBlockNum());
+     }
+ 
+ private:
+@@ -145,7 +144,6 @@
+             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+         }
+ 
+-        AscendC::PRINTF("P2 TA ok b=%d\n", (int32_t)b);
+         // ---------- 2) 转置 B -> BT ----------
+         for (uint32_t i0 = 0; i0 < mA; i0 += R) {
+             const uint32_t Re = ((mA - i0) < R) ? (mA - i0) : R;
+@@ -170,7 +168,6 @@
+             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+         }
+ 
+-        AscendC::PRINTF("P3 TB ok b=%d\n", (int32_t)b);
+         // ---------- 3) Householder QR ----------
+         for (uint32_t j = 0; j < mN; ++j) {
+             const uint64_t colJ = atBase + (uint64_t)j * mMp;
+@@ -254,7 +251,6 @@
+             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+         }
+ 
+-        AscendC::PRINTF("P4 QR ok b=%d\n", (int32_t)b);
+         // ---------- 4) 回代（按列，右到左）：解 R X = C ----------
+         for (uint32_t c = 0; c < mK; ++c) {
+             const uint64_t bCol = btBase + (uint64_t)c * mMp;
+@@ -287,7 +283,6 @@
+             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+         }
+ 
+-        AscendC::PRINTF("P5 sol ok b=%d\n", (int32_t)b);
+         // ---------- 5) residuals（仅 m>n）：Σ_{i=n}^{m-1} (B_i - A_i·X)² ----------
+         //   用 AT0/BT0（原始矩阵的列主序副本）逐列累加，不走 QᵀB 尾部公式
+         if (mA > mN) {

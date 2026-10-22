@@ -1,0 +1,40 @@
+{
+ "vp": "VP-609",
+ "verdict": "FAIL",
+ "evidence": [
+  "基线确认：md5sum cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp -> 204015026ef6991345baff243865cf69（变体源 /tmp/vm3-VP-609-src/code 复制自该目录，跑后基线 md5 未变；submit/code 未触碰，其 md5=ef23678c78bb0d7e0d8643c78b452812 为 10/18 旧版）",
+  "变体构造（单一改动面）：删除 L308 `if (mA >= 64u && mA < 256u) { ... }` 整块（其中 Mul 在 L316、尾部清零 L317-324、ReduceSum 在 L325、w=tau*ubRed.GetValue(0) 在 L327），与 else 分支合并为 `float w=0.0f; { float wC=0.0f; for(i=j;i<mA;++i) tsum_mul(w,wC,ubV.GetValue(i),ubC.GetValue(i)); w = tau*(w+wC); }`；同时删除仅服务向量点积的 tMul/tRed/tWork 三个 InitBuffer 与三个 LocalTensor 及 SolveOne 三个形参。完整 diff: instances/VP-609/evidence/variant-vs-V712.diff（+10/-35 行，5 个 hunk）",
+  "判据2（通过）: `grep -rn 'AscendC::Mul' /tmp/vm3-VP-609-src/code/` -> 0 匹配 (rc=1); `grep -rn 'ReduceSum' /tmp/vm3-VP-609-src/code/` -> 0 匹配 (rc=1); `grep -c 'AscendC::Mul(' kernel` -> 0; `grep -c 'ReduceSum<'` -> 0。标量双字点积仍在：tsum_mul 定义 L30、调用 L278/L306/L423（evidence/grep-criterion2.txt）",
+  "编译: `LSTSQ_KERNEL_SRC=/tmp/vm3-VP-609-src/code/op_kernel/linalg_lstsq.cpp LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-609-build-variant bash /home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh --build-only` -> rc=0（evidence/build-variant.log）",
+  "判据1（通过）shape A m=64 n=64 k=2 batch=1: `LSTSQ_KERNEL_SRC=/tmp/vm3-VP-609-src/code/op_kernel/linalg_lstsq.cpp bash local/cpu_sim/build_and_run_lstsq.sh --m=64 --n=64 --k=2 --batch=1 --cores=1` -> `[result] wall_ms=6167.5 sol_worst_rel=6.024e-05 margin=0.083 bad_sol=0 res_worst_rel=0 margin=0.000 bad_res=0 => PASS`（evidence/cpusim-variant-m64-n64-k2.log）",
+  "判据1（通过）shape B m=256 n=256 k=4 batch=1: 同命令改 --m=256 --n=256 --k=4 -> `[result] wall_ms=105469.2 sol_worst_rel=9.903e-03 margin=0.234 bad_sol=0 res_worst_rel=0 margin=0.000 bad_res=0 => PASS`（evidence/cpusim-variant-m256-n256-k4.log）；两 shape 均未出现 facts f-661 记的 bad_sol=1（nk-1 假阳性本轮未触发）",
+  "对照（基线同 harness 同 shape）：m=64 n=64 k=2 -> wall_ms=11494.1 sol_worst_rel=4.959e-05 margin=0.076 bad_sol=0 PASS；m=256 n=256 k=4 -> wall_ms=106006.3 sol_worst_rel=9.903e-03 margin=0.234 bad_sol=0 PASS（evidence/cpusim-baseline-*.log）",
+  "自洽校验：mA>=256 时基线本就走 else 标量分支，变体与基线该段逐字相同，实测 sol_worst_rel=9.903e-03/margin=0.234 两版完全一致 ⇒ 变体只改变了 mA∈[64,256) 的数值路径",
+  "判据3（不满足）：本地仿真 wall_ms 变体/基线 = m=64 6167.5/11494.1 = -46.3%、m=256 105469.2/106006.3 = -0.5%；真机唯一可用先验 W27-VP-652（facts.jsonl:61）全标量 555,140µs vs 门控 403,970µs = +37.4%（1.374x）。两路证据都落在判据要求的 [100%,200%] 之外 ⇒ 判据 3 判 FAIL（汇总 evidence/wallsim-summary.txt）",
+  "说明：判据3 的 +37.4% 取自 W27 真机同一数值路径（全标量 two-float 点积）读数，本地 cpu_sim 的 wall_ms 是 -O0 功能仿真主机时间（向量 API 在仿真里有 per-op 开销，方向上甚至反号），不作为真机 wall 使用"
+ ],
+ "artifacts": [
+  "instances/VP-609/result.json",
+  "instances/VP-609/notes.md",
+  "instances/VP-609/evidence/variant-vs-V712.diff",
+  "instances/VP-609/evidence/grep-criterion2.txt",
+  "instances/VP-609/evidence/build-variant.log",
+  "instances/VP-609/evidence/cpusim-variant-m64-n64-k2.log",
+  "instances/VP-609/evidence/cpusim-variant-m256-n256-k4.log",
+  "instances/VP-609/evidence/cpusim-baseline-m64-n64-k2.log",
+  "instances/VP-609/evidence/cpusim-baseline-m256-n256-k4.log",
+  "instances/VP-609/evidence/wallsim-summary.txt",
+  "/tmp/vm3-VP-609-src/code/（变体源码，不进 submit/code）"
+ ],
+ "cost_tokens_est": 18000,
+ "notes": "判据 1（本地两 shape PASS）与判据 2（0 处 AscendC::Mul/ReduceSum）实测满足；判据 3 的「wall_ms 预期 +100%~200%」被证据推翻：W27 真机同路径全标量 555,140µs vs 门控 403,970µs = +37.4%，本地同 harness 相对比值 -46.3%/-0.5%，均不在 [100%,200%] ⇒ 按「全部判据满足才 PASS」判 FAIL。注意此 FAIL 的语义是「代价预期区间不成立（实际代价小一个量级）」，不是「变体数值/编译有问题」——恰恰相反，全标量变体本地两 shape 全绿、无向量点积调用，是支持「关闭 64..256 门控」方向的对照基准。核心假设「全标量能 12/12」本地无法判定（真机 12 case 才能测），本轮未提交任何真机任务、未改 submit/code、未改基线（md5 复核一致）。范围说明：变体只清掉点积向量路径，AscendC::Axpy（W24-V603 rank-1 更新）与 Duplicate（ubSol 清零）按判据字面保留。若主控要闭 12/12，建议 1 发真机用本变体（需先经 gate 归档变体目录）。",
+ "submit_variant": "",
+ "exploration": {
+  "node_id": "lstsq:vp-609-scalar-baseline",
+  "parent": "root",
+  "status": "done",
+  "summary": "全标量基准（删 64<=mA<256 的 Mul+ReduceSum 门控，统一 tsum_mul 双字点积）：本地 cpu_sim 两 shape 64x64x2、256x256x4 均 bad_sol=0 PASS（margin 0.083/0.234），AscendC::Mul/ReduceSum 各 0 处，编译 rc=0。判据「wall_ms +100~200%」不成立：W27 真机同路径 555,140 vs 403,970µs=+37.4%；本地仿真 -46.3%/-0.5%（-O0 非真机 wall）⇒ 弃向量化仅 +37%。12/12 需真机 1 发。",
+  "card": "",
+  "parent_orig": "lstsq:ubsol-clear-refuted-and-vecgate-signature"
+ }
+}

@@ -1,0 +1,28 @@
+===== 2026-10-18T16:56:49+08:00 dispatch W10-C5 =====
+**结论：PASS**（5 条判据全部满足）。验证点假设「residuals 越界污染 solution」在本地 CPU 仿真范围内被**证伪**。
+
+## 判据逐条
+
+| # | 判据 | 结果 |
+|---|---|---|
+| 1 | 差异审查 | ✅ 仅 1 处 hunk：`if (mA > mN)` → `if (false) { // C5: 屏蔽 residuals 写回…` + `mAUnused` 占位行，无其它改动 |
+| 2 | 合规 | ✅ `compliance_check.py` rc=0，规则 1/2/3 违规均 0 |
+| 3 | 编译 | ✅ b4/b3 两份日志各含 `[3/3] 运行`；`error:`=0、`undefined reference`=0 |
+| 4 | 禁项 | ✅ `grep -c SyncAll` = 0 |
+| 5 | 落盘 | ✅ `result.json`（`python3 -m json.tool` rc=0）+ `notes.md` + `evidence/`（9 个文件） |
+
+## 关键证据
+
+- **C5（屏蔽 residuals）**：b4 `sol_worst_rel=2.119e-06 bad_sol=0`；b3 `sol_worst_rel=2.086e-05 bad_sol=0`
+- **baseline（submit）**：b4 `2.119e-06`；b3 `2.086e-05` —— **与 C5 逐位相同**
+- **屏蔽生效证明**：C5 的 residuals 全错（b4 `bad_res=16`、b3 `bad_res=12`，`got=0`）
+- ⇒ 屏蔽 residuals 写回对 solution 零影响，假设 FALSIFIED；caveat 已写入 notes：CPU sim 不模拟真机 GM 越界副作用，D4（residuals 非对齐写）仍需真机侧单独验证。
+
+## 踩坑记录
+
+- 任务书入口写的 `work/C5-no-resid` 不存在，实际 variant 是 `work/W10-C5-no-resid`（已按实际路径执行）。
+- `grep -c SyncAll` 无匹配时退出码为 1，但计数输出为 `0`，判据只看计数。
+- `build_and_check.sh` 返回 rc=1 是本地对拍 verdict（residuals 被屏蔽后必然 FAIL），不是编译失败；编译/运行阶段完整通过。
+
+产物路径：`/home/wzh/go/verimode3/instances/W10-C5/{result.json,notes.md,evidence/}`。未调用任何平台提交接口。
+===== 2026-10-18T16:58:04+08:00 exit rc=0 =====

@@ -1,0 +1,10 @@
+id	手段	判定	lstsq行号	理由
+1	编译期 shape 特化	可移植	L25-26 class / L35 运行期m,n,k,batch / tiling_key.h L6-14 仅DT_A / 无TILING_KEY_IS	常量折叠不改浮点顺序；alignUp8(m) L37 常量折叠等价
+2	静态 Tensor(LocalMemAllocator+InitSocStateImpl)	可移植	L58 TPipe / L59 7xTBuf / L76-82 7xGet<float>	仅改UB分配方式；UB占用48-60KB<<192KB；C-06已证单块+切片等价
+3	扁平函数(无class/成员)	可移植	L25-26 class / L100 private: / L332-338 成员 / L101-108 8个按值传参	safetybelt实测3454->2190周期(-36.6%)；lstsq QR占标量操作70-79%
+4	单次 InitBuffer	可移植(已真机证)	L65-75 7次 pipe.InitBuffer	C-06 round17 12case pr 与基线逐位相同，耗时-0.9~-3.4%
+5	tile 策略(批量搬运)	需实验	读侧已8行块 L125-128；写侧逐列 L139-143/L164-168 2*(n+k)次32B DMA	DataCopyExtParams stride 以32B block计，错一位静默写错
+6	GatherMask 内建掩码	不可移植	L175-255 标量 Householder QR，无掩码压缩需求	safetybelt为逐元素几何判定，与QR数值无因果(W21第六节)
+7	显式 V->MTE3 完成边	已满足/无需移植	23对 SetFlag/WaitFlag (MTE2_S/S_MTE3/MTE3_S) L129-145等；无V边	无向量指令；标量->DMA边已全部显式；属正确性项非性能项
+8	关键路径隐藏(tiling读搬出)	已满足	L344-345 GET_TILING_DATA 在入口，L347 Init 之前	同构；但7处PRINTF(L84/94/96/148/173/257/290)在关键路径上
+9	版本注释账本	可移植(零风险)	L1-9 仅v6注释+2条硬约束，无版本/实测数字表	纯文档，与 trial-ledger.jsonl 对齐

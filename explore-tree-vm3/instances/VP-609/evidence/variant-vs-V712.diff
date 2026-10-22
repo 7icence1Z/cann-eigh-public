@@ -1,0 +1,81 @@
+--- /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ code/op_kernel/linalg_lstsq.cpp	2026-10-21 22:08:51.020442143 +0800
+@@ -106,11 +106,7 @@
+         pipe.InitBuffer(tX, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tSol, (mN * mK + 7u) / 8u * 32u + 32u);
+         pipe.InitBuffer(tS, ((mN + 7u) & ~7u) * (uint32_t)sizeof(float) + 32u);
+-        // [W27-V630] QR 点积向量化（L269-271 占 c2 时间 91.63%）：Mul + ReduceSum
+-        AscendC::TBuf<AscendC::TPosition::VECCALC> tMul, tRed, tWork;
+-        pipe.InitBuffer(tMul, mMp * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tRed, 32u);
+-        pipe.InitBuffer(tWork, mMp * (uint32_t)sizeof(float) + 32u);
++        // [W33-VP609] 原 [W27-V630] 的向量点积缓冲 tMul/tRed/tWork 已随向量路径一并删除。
+         AscendC::LocalTensor<float> ubRow = tRow.Get<float>();
+         AscendC::LocalTensor<float> ubT = tT.Get<float>();
+         AscendC::LocalTensor<float> ubCol = tCol.Get<float>();
+@@ -119,9 +115,6 @@
+         AscendC::LocalTensor<float> ubX = tX.Get<float>();
+         AscendC::LocalTensor<float> ubSol = tSol.Get<float>();
+         AscendC::LocalTensor<float> ubS = tS.Get<float>();
+-        AscendC::LocalTensor<float> ubMul = tMul.Get<float>();
+-        AscendC::LocalTensor<float> ubRed = tRed.Get<float>();
+-        AscendC::LocalTensor<float> ubWork = tWork.Get<float>();
+ 
+         AscendC::PRINTF("P0 m=%d n=%d k=%d batch=%d blk=%d blkNum=%d mp=%d\n",
+                         (int32_t)mA, (int32_t)mN, (int32_t)mK, (int32_t)mBatch,
+@@ -141,7 +134,7 @@
+             //   未写位置为 0（不会 NaN/垃圾），且无精度代价。
+             AscendC::Duplicate(ubSol, 0.0f, (int32_t)(mN * mK));
+             AscendC::PipeBarrier<PIPE_ALL>();
+-            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol, ubS, ubMul, ubRed, ubWork);
++            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol, ubS);
+             AscendC::PRINTF("P9 done b=%d\n", (int32_t)b);
+         }
+     }
+@@ -155,10 +148,7 @@
+                                     AscendC::LocalTensor<float> ubV,
+                                     AscendC::LocalTensor<float> ubX,
+                                     AscendC::LocalTensor<float> ubSol,
+-                                    AscendC::LocalTensor<float> ubS,
+-                                    AscendC::LocalTensor<float> ubMul,
+-                                    AscendC::LocalTensor<float> ubRed,
+-                                    AscendC::LocalTensor<float> ubWork) {
++                                    AscendC::LocalTensor<float> ubS) {
+         const uint32_t R = 8u;   // 转置行块
+         const event_t evR = EVENT_ID0;
+         const event_t evW = EVENT_ID1;
+@@ -304,28 +294,13 @@
+                     AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
+                     AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                     AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++                    // [W33-VP609] 全标量 + 全双字对照基准：删除 64<=mA<256 向量化门控
++                    //   （原 W27-V634 的向量乘 + 树形归约），所有 mA 统一走
++                    //   two-float 标量点积 tsum_mul（Dekker TwoProduct + TwoSum）。
++                    //   目的：判断 c1/c3..c10 崩溃是否由向量路径引起；若全标量 12/12，
++                    //   则向量化分支（整段）应整体废弃。数值路径与 V712 的 mA>=256 分支逐字一致。
+                     float w = 0.0f;
+-                    if (mA >= 64u && mA < 256u) {
+-                        // [W27-V634] 分 case 门控：64<=mA<256 向量化（c1/c5/c11），
+-                        //   mA>=256（c2/c8，n=256）保留 two-float 标量 —— V630 实测只有 c2 退化（0.9902→0.7513）。
+-                        //   预期：time -55%，pr 与 V603 逐位一致。
+-                        //   尾部 [mA, len) 显式清零，避免 padding 污染求和
+-                        const uint32_t len = (mA + 7u) & ~7u;
+-                        AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);
+-                        AscendC::WaitFlag<AscendC::HardEvent::S_V>(evS);
+-                        AscendC::Mul(ubMul, ubV, ubC, (int32_t)len);
+-                        AscendC::PipeBarrier<PIPE_V>();
+-                        if (len > mA) {
+-                            AscendC::SetFlag<AscendC::HardEvent::V_S>(evS);
+-                            AscendC::WaitFlag<AscendC::HardEvent::V_S>(evS);
+-                            for (uint32_t i = mA; i < len; ++i) { ubMul.SetValue(i, 0.0f); }
+-                            AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);
+-                            AscendC::WaitFlag<AscendC::HardEvent::S_V>(evS);
+-                        }
+-                        AscendC::ReduceSum<float>(ubRed, ubMul, ubWork, (int32_t)len);
+-                        AscendC::PipeBarrier<PIPE_ALL>();
+-                        w = tau * ubRed.GetValue(0);
+-                    } else {
++                    {
+                         float wC = 0.0f;
+                         for (uint32_t i = j; i < mA; ++i) {
+                             tsum_mul(w, wC, ubV.GetValue(i), ubC.GetValue(i));

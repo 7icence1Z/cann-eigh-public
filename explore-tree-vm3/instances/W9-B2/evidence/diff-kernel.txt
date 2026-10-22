@@ -1,0 +1,87 @@
+--- submit/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:47:09.057539512 +0800
++++ work/W9-B2-onewrite/code/op_kernel/linalg_lstsq.cpp	2026-10-18 16:23:54.448470974 +0800
+@@ -47,6 +47,9 @@
+         mOffBT = mOffAT0 + (uint64_t)n * mMp * batchU;
+         mOffBT0 = mOffBT + (uint64_t)k * mMp * batchU; // 原始 B 的列主序副本（残差用）
+         mOffEnd = mOffBT0 + (uint64_t)k * mMp * batchU;
++        mSolSeg = ((uint64_t)mN * mK + 7u) & ~(uint64_t)7u;
++        mOffSol = mOffEnd;
++        mOffEnd += mSolSeg * batchU;
+         mWs.SetGlobalBuffer((__gm__ float *)workspace, mOffEnd);
+     }
+ 
+@@ -73,6 +76,9 @@
+         pipe.InitBuffer(tV, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tX, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tSol, (mN * mK + 7u) / 8u * 32u + 32u);
++        // B2：汇总缓冲（无条件分配；4096 floats = 16KB）
++        AscendC::TBuf<AscendC::TPosition::VECCALC> tOut;
++        pipe.InitBuffer(tOut, 4096u * (uint32_t)sizeof(float) + 32u);
+         AscendC::LocalTensor<float> ubRow = tRow.Get<float>();
+         AscendC::LocalTensor<float> ubT = tT.Get<float>();
+         AscendC::LocalTensor<float> ubCol = tCol.Get<float>();
+@@ -87,13 +93,33 @@
+         // MIX 防护：tiling 的 usedCores 是唯一权威逻辑块数。MIX 下 GetBlockNum() 可能返回
+         // AIC 逻辑块数，而物理 AIV 是其两倍，用它做步长会让同一 batch 被多块重复处理。
+         const uint32_t blk = (uint32_t)AscendC::GetBlockIdx();
+-        if (blk >= mUsed) {
+-            return;
++        if (blk < mUsed) {
++            for (uint32_t b = blk; b < mBatch; b += mUsed) {
++                AscendC::PRINTF("P1 solve b=%d\n", (int32_t)b);
++                SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
++                AscendC::PRINTF("P9 done b=%d\n", (int32_t)b);
++            }
+         }
+-        for (uint32_t b = blk; b < mBatch; b += mUsed) {
+-            AscendC::PRINTF("P1 solve b=%d\n", (int32_t)b);
+-            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
+-            AscendC::PRINTF("P9 done b=%d\n", (int32_t)b);
++
++        const uint32_t solTotal = (uint32_t)((uint64_t)mN * mK * mBatch);
++        if (solTotal > 0u && solTotal <= 4096u) {
++            AscendC::LocalTensor<float> ubOut = tOut.Get<float>();
++            AscendC::DataCopyPadExtParams<float> padOut(false, 0, 0, 0.0f);
++            AscendC::DataCopyExtParams cpSeg(1, (uint32_t)(mN * mK) * (uint32_t)sizeof(float), 0, 0, 0);
++            for (uint32_t bb = 0; bb < mBatch; ++bb) {
++                AscendC::DataCopyPad(ubSol, mWs[mOffSol + (uint64_t)bb * mSolSeg], cpSeg, padOut);
++                AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
++                AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
++                for (uint32_t t = 0; t < (uint32_t)(mN * mK); ++t) {
++                    ubOut.SetValue((uint32_t)((uint64_t)bb * mN * mK + t), ubSol.GetValue(t));
++                }
++            }
++            AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID1);
++            AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID1);
++            AscendC::DataCopyExtParams cpAll(1, solTotal * (uint32_t)sizeof(float), 0, 0, 0);
++            AscendC::DataCopyPad(mSolGm[0], ubOut, cpAll);
++            AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(EVENT_ID2);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(EVENT_ID2);
+         }
+     }
+ 
+@@ -119,6 +145,7 @@
+         const uint64_t aInBase = (uint64_t)b * (uint64_t)mA * (uint64_t)mN;
+         const uint64_t bInBase = (uint64_t)b * (uint64_t)mA * (uint64_t)mK;
+         const uint64_t solBase = (uint64_t)b * (uint64_t)mN * (uint64_t)mK;
++        (void)solBase;
+         const uint32_t colBytes = mMp * (uint32_t)sizeof(float);
+ 
+         // ---------- 1) 转置 A -> AT ----------
+@@ -282,7 +309,7 @@
+             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::DataCopyExtParams cpS(1, mN * mK * (uint32_t)sizeof(float), 0, 0, 0);
+-            AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);
++            AscendC::DataCopyPad(mWs[mOffSol + (uint64_t)b * mSolSeg], ubSol, cpS);
+             AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+         }
+@@ -331,6 +358,7 @@
+ 
+     uint32_t mA = 0, mN = 0, mK = 0, mBatch = 1, mMp = 0, mUsed = 1;
+     uint64_t mOffAT = 0, mOffAT0 = 0, mOffBT = 0, mOffBT0 = 0, mOffEnd = 0;
++    uint64_t mOffSol = 0, mSolSeg = 0;
+     AscendC::GlobalTensor<DT_A> mAinGm;
+     AscendC::GlobalTensor<DT_A> mBinGm;
+     AscendC::GlobalTensor<float> mSolGm;

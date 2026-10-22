@@ -1,0 +1,165 @@
+{
+ "query": "VP-709 VP-709 B6 · 复刻 sgeqrf + sormqr 两段式（QR 分解完再统一 apply 到 B） LAPACK sgels 是「sgeqrf 存 v/tau → sormqr 统一应用 Qᵀ 到 B」两段式；V712 是「边分解边更新 B」，w 的累加次序与 golden 不同，nk-1 因此差末位；改两段式后应逐位命中 除公共判据外：把 3b 段（B 的全部列更新）从 j 循环内移出，改为 j 循环结束后的独立 pass；需要把每个 j 的 v 与 tau 存到 workspace（新增 per-j 的 v 存储）；diff 只涉及 kernel 且结构改动有注释说明；本地两 shape PASS；另加 m=128 n=64 k=8 PASS。\n1) 变体目录 /home/wzh/go/cannjudge/lstsq/work/W34-VP-709-sormqr-two-phase/code 存在，且 `diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712- 基线 /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code；当前 3b 段在 `for j` 内（第 347-370 行），每次反射子生成后立即更新 B 的全部 k 列。\n目标结构：\n  pass 1（j=0..n-1）：只做 A 的分解（3a + 3c），把 v_j（长度 mA-j）与 tau_j 写入新增 workspace",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W23:g07-colff",
+   "claim": "裁决=采信（info_gain=high）：A 列更新单点 two-float 补偿无效：两 shape nk-1 margin 一降一升（0.0043→0.0014、0.0036→0.0053），每 case 100-150 个非 nk-1 元素变差；cond=1e4 的 192x96 PASS(0.359)→FAIL(7.158)；下一步：关闭「单点补偿」线；收益必须来自跨列不量化",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W23.json",
+     "line": null
+    }
+   ],
+   "score": 0.0692,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:no-viable-pass-route",
+   "claim": "lstsq 当前无可行 Pass 路线：精度（全链/单点 two-float、朴素 sgels、f32 SVD 全族）、结构（扁平函数+单次 InitBuffer）、同步（NO_RACE）、门禁规避（0/±1/10/100/2×/4× 与残差干预）五类全部真机排除；仅剩外部信息（平台原始 A/B、rank1 实现）或转 eigh（4/12 Pass、73.32%）。",
+   "campaign": "lstsq",
+   "kind": "conclusion",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md",
+     "line": 108
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/桌面归档-20261020/索引与台账/CANNJudge-证据索引-20261020.md",
+     "line": 1
+    }
+   ],
+   "score": 0.067,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:p0a-nk1-is-zeropad-only",
+   "claim": "V707（置 0）在本地 CPU sim 的失配只有人为置 0 的 solution[n*k-1]：m=64 n=16 k=1 唯一失配 i=15 want=-278.0015；m=64 n=64 k=8 唯一失配 i=511 want=-618.2617；同 shape 删置 0（V708）本地两 shape 全 PASS（margin 0.005 / 0.837）。与真机 V707 的 (total-1)/total 读数（63/64、511/512、44/45、299/300、2399/2400、3071/3072、2398/2400）逐 case 精确对齐 ⇒ 置 0 的代价恒为每 case 1 个元素，与精度无关。",
+   "campaign": "lstsq",
+   "kind": "experiment",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md",
+     "line": null
+    }
+   ],
+   "score": 0.0585,
+   "transfer": "portable"
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W23:VP-507",
+   "claim": "A 列更新单点 two-float 补偿否证：两 shape 上 nk-1 margin 一降一升（0.0043→0.0014、0.0036→0.0053），每个 case 100-150 个非 nk-1 元素变差，cond=1e4 的 192x96 上 PASS(0.359)→FAIL(7.158)。死因：补偿只在单次乘积内有效，每次 3a 结束仍 f32 写回 GM、下一列 f32 读回（跨列被重新量化）；反射器 v 仍为 f32。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 78
+    }
+   ],
+   "score": 0.1022,
+   "transfer": null
+  },
+  {
+   "node_id": "eigh:scalar-getvalue-setvalue-hotloop",
+   "claim": "已排除：在热循环中继续使用标量GetValue/SetValue处理O(sweeps·n³)行/列更新而不向量化的方案。",
+   "campaign": "eigh",
+   "kind": "method",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/03-性能设计/性能设计方法集.md",
+     "line": 75
+    }
+   ],
+   "score": 0.0729,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W23:VP-510",
+   "claim": "golden==LAPACK sgels 假设否证：cond=1e2 失配 K0 143 < K2 305 < K1c 465 < K1 493 < K1b 500，逐 shape 赢家 K0 6/6、K1<K0 的 shape 0/6；K1 与 sgels 差异 100% 来自 QR 段（回代换 strtrs 几乎无变化，snrm2 只解释 6%）；K0 对 f64 dgels median 偏差 1.06e-4 vs K1 2.78e-4 ⇒ 『更接近』只是精度效应。且 K0 vs sgels 本地已有 0.75%(1e2)/16%(1e3) 超差，与平台『只剩 nk-1』不相容。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 81
+    }
+   ],
+   "score": 0.0722,
+   "transfer": null
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W33:lstsq:w33-vp606-barriers",
+   "claim": "裁决=未验证（info_gain=low）：向量分支补 3 条 PipeBarrier<PIPE_ALL>，本地两 shape PASS、diff 仅 2 hunk；与 VP-603 同轴（时序），未发真机。；下一步：与 VP-603 合并归档",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W33.json",
+     "line": null
+    }
+   ],
+   "score": 0.0627,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "lstsq:no-viable-pass-route",
+   "to": "lstsq:gate-window-probe-6shot",
+   "kind": "supports",
+   "reason": "六发测绘证明门禁无法用常数或残差规避，是「无可行 Pass 路线」判定的最后一环"
+  },
+  {
+   "from": "lstsq:no-viable-pass-route",
+   "to": "wave:W27:VP-655",
+   "kind": "supports",
+   "reason": "提交面清洗在真机不可行，进一步压缩可行空间。"
+  },
+  {
+   "from": "lstsq:judge-criteria-and-local-qr",
+   "to": "lstsq:mgs2-replaces-householder-fail",
+   "kind": "alternative",
+   "reason": "MGS2正交化与Householder QR是求解lstsq的两种互斥算法路径（MGS2因128x64变差被否决）"
+  },
+  {
+   "from": "lstsq:judge-criteria-and-local-qr",
+   "to": "eigh:leaderboard-rules-and-targets",
+   "kind": "cross_problem",
+   "reason": "同属CANNJudge平台，均执行12/12 testcase全Pass才计性能分（未全过0分）且严禁调现成库或CPU回退。"
+  }
+ ],
+ "kb": {
+  "cards": 323,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 6,
+  "refuted": 5,
+  "untested": 1,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

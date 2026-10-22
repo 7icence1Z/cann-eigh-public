@@ -1,0 +1,46 @@
+===== 2026-10-17T17:22:07+08:00 dispatch VP-01 =====
+我先了解环境和 gate/lease.py 的用法，再设计并发测试。
+
+<reasoning-language>
+必须使用简体中文书写全部可见思考/推理文本。
+</reasoning-language>
+
+<analysis>
+任务是验证 VP-01：单通道并发上限假设——同一通道并发 2/4 不会触发 429 或长尾爆炸。需要写 result.json、evidence/、notes.md。
+
+先看环境：/home/wzh/go/verimode3/ 下的 gate/lease.py、通道配置等。
+</analysis>
+
+<bash>
+ls -la /home/wzh/go/verimode3/ 2>&1 | head -50
+</bash>
+
+<bash>
+ls -la /home/wzh/go/verimode3/gate/ 2>&1 | head -50
+</bash>
+
+<bash>
+ls -la /home/wzh/go/verimode3/instances/ 2>&1 | head -50
+</bash>
+
+<bash>
+cat /home/wzh/go/verimode3/gate/lease.py 2>&1 | head -200
+</bash>FINISHED
+===== 2026-10-17T17:22:09+08:00 exit rc=0 =====
+===== 2026-10-17T17:33:47+08:00 dispatch VP-01 =====
+**VP-01 验证完成，结论：FAIL。** `/home/wzh/go/verimode3/instances/VP-01/result.json` 已生成并通过 JSON/schema 校验。
+
+- **并发 2**：20 次请求，成功 13 次（65%），p95 延迟 67.1313 秒，429 请求 0 次。
+- **并发 4**：20 次请求，成功 13 次（65%），p95 延迟 35.0963 秒，429 请求 0 次。
+- 两档都未达到成功率 ≥95% 和 p95 <30 秒的要求，因此整体判 FAIL；未观察到 429。失败请求主要是 HTTP 200 但响应正文为空，另有并发 4 档的 503 重试。
+
+**产物：**
+- `result.json`：结论与证据，关键字段见第 2–17 行。
+- `notes.md`：测法、结果与复现命令，共 7 行。
+- `evidence/concurrency-2.json`、`evidence/concurrency-4.json`：逐请求数据。
+- `evidence/run.log`：两档汇总输出。
+- `evidence/run_vp01.py`：可复现实测脚本。
+- `evidence/verify_results.py`：结果校验脚本。
+
+结果校验和 Python 编译检查均通过。测试请求经 `gate/lease.py` 租约路径发出；未修改共享 `channels.yaml`，未触及其他实例，也未执行平台提交。
+===== 2026-10-17T17:40:53+08:00 exit rc=0 =====

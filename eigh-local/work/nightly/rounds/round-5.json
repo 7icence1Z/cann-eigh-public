@@ -1,0 +1,53 @@
+{
+ "round": 5,
+ "ts": "2026-10-15T11:23:01",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "唯一方向：启用 n=129..256 的 GM workspace 路径，替换 n>128 return 为按 GM 预算的上界保护。具体改 KernelLinalgEigh<DT_A>::Process()：将 `if (n > 128) return;` 改为 `if (n > 256) return;`；将现有 UB 预算检查改为仅 n<=50 执行；n>50 改查 GM 预算 `batch * SliceBytes(n) > WS_BUDGET` 才 return。每核切片字节数 f(n,batch)=align_up((12*n*n+24*n+208 + 2*n*n + n + 348)*4, 512)+4096（保守含 TfCtx 数值段、tA/tQ、tw/tI、对齐余量；核数=batch，每核一个矩阵），总 workspace=batch*f(n,batch)+64KB。WS_BUDGET 建议 64MiB。host/linalg_eigh_tiling.cpp 的 workspace size 计算同步改为同一 f/总公式，并把 gmSliceFloats 写入 tiling。保留 n<=128 原路径：n<=50 仍 UB，51..128 仍走原 GM 分支与相同段布局。",
+  "file": "kernel/linalg_eigh.cpp（Process 大 n 保护与 UB guard）+ host/linalg_eigh_tiling.cpp（workspace size/tiling 字段）",
+  "target_tc": "tc2, tc8, tc5, tc11（n=256 batch4、n=200 batch2 的 return 用例）",
+  "expected": "tc2/8/tc5/11 不再被 n>128 保护跳过，进入 GM 路径；若 GM 后端数值正确，四个 0 分 pr 升到 1.0，其余 51..128 用例保持原分不变。",
+  "acceptance": "本地命令：`python3 tests/run_eigh_local.py --cases n200_b2 n256_b4 n64_b1 n128_b16 --check pr --tol 1e-5 --baseline golden_n64.json`（或工程内等价 runner）。判据：n=200/b2、n=256/b4 的 precision_ratio==1.0，且 ||V^T V-I||_F<1e-5、||A V - V diag(w)||_F<1e-5；n=64/b1、n=128/b16 的 pr 不低于改动前，n=64 输出与 baseline bitwise 一致。边界判据：n=257 或 batch*SliceBytes(n)>WS_BUDGET 时 kernel 必须 return，host 拒绝分配。注意本地通过不等于平台通过，平台还需真机 GM 对齐/workspace 实际容量验证。",
+  "risk": "GM 后端在 n>128 首次启用，可能有 slice 偏移/对齐或 TfCtx gm 越界；host workspace 公式不同步会直接越界；WS_BUDGET 过大时 n=512/batch48 仍可能 OOM。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash",
+  "_ms": 132623,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- 仅改 `n>128` 保护与预算检查，未证明原 GM 分支能安全处理 n>128；若其切片布局、循环上界、tiling 解析仍按 n≤128 硬编码，n=200/256 会越界或读错。\n- “核数=batch”与 48 核 AIV 调度矛盾：batch=4 时只启 4 核，其余核若按原 block_idx 访问可能越界或空转，且 tiling 核数字段未同步。\n- UB guard 改为仅 n≤50 执行，51..128 跳过；若这些路径仍占 UB 临时缓冲，可能 UB 越界。\n- 验收未覆盖 129..199、201..255 边界，无法证明 GM 分支泛化。\n- 方案不完整，执行风险高，应先补全 GM 分支参数化与核调度。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷**\n\n1. **workspace 公式未经代码核实。** `12n²+24n+208` 与 `2n²+n+348` 是方案凭印象给出的\"保守\"常数，没有从 TfCtx 与 tA/tQ/tw/tI 的实际分配推导。公式偏小会直接越界，偏大则浪费 GM。方案没有要求逐项对账。\n\n2. **容差可能不可达。** n=256 时 fp32 的正交性误差量级约为 n·eps ≈ 256×6e-8 ≈ 1.5e-5，超过判据 1e-5。即使 GM 路径数值完全正确，`||V^TV−I||<1e-5` 也可能判失败，导致误判为实现缺陷。\n\n3. **batch>48 未处理。** 公式按 batch 个切片申请，但只有 48 核。batch 超过核数时需要循环分批，方案没有说明，tc 中若出现此类 batch 会行为不明。\n\n4. **首次启用 GM 路径的风险被低估。** 51..128 的 GM 分支只在较小规模验证过，129..256 的对齐偏移、slice 边界、TfCtx 越界都是新暴露面。验收只跑 4 个本地用例，覆盖不足。\n\n5. **平台失配未纳入计划。** 已知本地全绿而平台 tc4 有 1.99% 偏差，说明本地判据不充分。方案仍以本地 pr 作为主要验收，没有给出平台提交的验证步骤，也没有考虑 50 次/天的提交额度分配。\n\n6. **魔数未说明依据。** WS_BUDGET=64MiB、+4096、+64KB 均无推导。\n\n**是否值得执行**：方向本身合理，修改量不大，值得探索。但当前版本的 workspace 公式和容差判据都未经核实，执行后很可能得到\"失败\"却无法区分是数值问题还是内存布局问题。应先从代码实测分配量、用 n=256 的实际误差确定合理容差，并补充 batch>48 的处理，再执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **核心假设未验证**：方案押注“若 GM 后端数值正确”——但 GM 路径从未在 n>128 跑过，slice 偏移/tw·tI 段大小可能随 n 缩放不一致（公式 12n² 是 51..128 路径的经验值，n=256 时 TfCtx/password 段是否线性增长未证明）。若段公式错，workspace 越界，四个用例照样 0 分甚至挂死。\n2. **验收判据自相矛盾**：本地 `--baseline golden_n64.json` 只能验证算法正确性，无法验证平台 GM 对齐与真机 workspace 容量——而“已破解事实”明确说本地全绿但平台失配。本地 pr=1.0 不构成升分充分证据。\n3. **kernel 与 host 双份公式**：f(n) 各写一份，`gmSliceFloats` 传 tiling，但没有强制单一来源，微小不同步即越界——风险里自己承认了却无防护机制（如共享宏/单测校验一致性）。\n4. **n=512 防护冗余混乱**：n>256 return + WS_BUDGET 双重条件叠加，边界行为未明确优先级，257 恰好可由 budget 挡但 256×batch 超限时只靠运行时分配失败。\n\n**是否值得执行**：方向正确（解 n>128 的 0 分用例是唯一出路），n=256 时单核约 3.7MB、batch4 ≈15MB，64MiB 预算内可行，风险可控。但应先加一个最小验证：n=129 单 batch 的 GM smoke，确认段公式成立后再做全量改造；并把 kernel/host 公式合并为单一定义。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 2,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "PASS"
+  ],
+  "reason": "critics 1PASS/2REJECT (advisory-only)"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-5-pre",
+ "verdict": "exception",
+ "err": "RuntimeError: dsh RPC session.selectModel failed: [model-unavailable] pi-ai provider \"opencode-go\" has no configured model \"glm-5.3-flash\"",
+ "trace": "Traceback (most recent call last):\n  File \"/home/wzh/go/cannjudge/eigh/work/nightly/orchestrator.py\", line 378, in run_round\n    ex = p4_execute(st, plan, ctx, rn, critiques=crit)\n  File \"/home/wzh/go/cannjudge/eigh/work/nightly/orchestrator.py\", line 293, in p4_execute\n    sid = dsh_client.create_with_model(EIGH, preset=\"ruflo\", model=EXECUTOR)\n  File \"/home/wzh/go/cannjudge/eigh/work/nightly/dsh_client.py\", line 52, in create_with_model\n    select_model(sid, model=model, provider=provider)\n    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/wzh/go/cannjudge/eigh/work/nightly/dsh_client.py\", line 47, in select_model\n    return _rpc(\"session.selectModel\", p, timeout=30)\n  File \"/home/wzh/go/cannjudge/eigh/work/nightly/dsh_client.py\", line 33, in _rpc\n    raise RuntimeError(f\"dsh RPC {method} failed: [{err.get('code')}] {err.get('message')}\")\nRuntimeError: dsh RPC session.selectModel failed: [model-unavailable] pi-ai provider \"opencode-go\" has no configured model \"glm-5.3-flash\"\n"
+}

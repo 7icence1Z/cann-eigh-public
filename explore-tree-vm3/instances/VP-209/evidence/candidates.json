@@ -1,0 +1,233 @@
+{
+  "vp": "VP-209",
+  "wave": "W17",
+  "title": "毒值数值机制候选枚举（零额度，可证伪预测）",
+  "hypothesis": "b3 最后元素的毒值来自一个可命名的中间量；每个候选都能给出与「量级随 case 变化、写 0/1.0 安全」一致的可证伪预测。",
+  "replica": {
+    "tool": "evidence/cand_dump.cpp",
+    "base": "VP-206 replica.cpp arithmetic order (bit-exact vs CPU sim on c0 b3: -76.6981277 = 0xc2996571, identical to VP-207 record)",
+    "kernel_source": "/home/wzh/go/cannjudge/lstsq/work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp",
+    "source_lines": {
+      "qr_loop": "175-258",
+      "alpha_Rdiag": "191-210",
+      "vhat_unit": "203-208",
+      "qr_apply_A": "211-231",
+      "qr_apply_B": "232-252",
+      "diag_write": "254-257",
+      "backsub": "263-282",
+      "solution_write": "284-292"
+    }
+  },
+  "shapes": [
+    {
+      "case": "c0",
+      "m": 32,
+      "n": 16,
+      "k": 4,
+      "batch": 4,
+      "source": "W14-P0A §四 time 反解 + 启动与testcase探测 §五 (G1); b3 x_lastlast cross-checked bit-exact with VP-207 CPU sim",
+      "input": "CPU-sim dump d_c0 (harness Lcg seed=20261017, cond=100)",
+      "sim_result": "sol_worst_rel=3.408e-05 bad_sol=0 PASS (sim_c0.log)"
+    },
+    {
+      "case": "c1",
+      "m": 192,
+      "n": 96,
+      "k": 4,
+      "batch": 4,
+      "source": "W14-P0A §四 (G2a 192x96); shape inference cross-checked by V61 pr=1533/1536",
+      "input": "CPU-sim dump d_c1 (seed=20261017, cond=100)",
+      "sim_result": "sol_worst_rel=5.978e-04 bad_sol=0 PASS (sim_c1.log)"
+    },
+    {
+      "case": "c6",
+      "m": 32,
+      "n": 16,
+      "k": 4,
+      "batch": 4,
+      "source": "same shape family as c0, different data (V70 c0 pr=1.0 vs c6 pr=0.0)",
+      "input": "CPU-sim dump d_c6 (seed=20261018, cond=100)",
+      "sim_result": "sol_worst_rel=2.269e-05 bad_sol=0 PASS (sim_c6.log)"
+    },
+    {
+      "case": "c8",
+      "m": 768,
+      "n": 384,
+      "k": 4,
+      "batch": 4,
+      "source": "W14-P0A §四 (G3a 768x384); shape inference cross-checked by V61 pr=6142/6144",
+      "input": "gen_inputs x4 (seeds 20261021..20261024, cond=100) — CPU sim skipped for time budget (documented deviation: per-batch seeds instead of one continuous RNG stream)",
+      "sim_result": "no CPU-sim sol (replica only); c0/c1/c6 establish replica fidelity"
+    }
+  ],
+  "w16_fingerprint": {
+    "ledger": "/home/wzh/go/cannjudge/lstsq/trial-ledger.jsonl",
+    "md5_note": "read-only; 103 rows",
+    "baseline_W16_V70_normV_L101": {
+      "c0": 1.0,
+      "c1": 0.0,
+      "c2": 0.7509765625,
+      "c6": 0.0,
+      "c8": 0.0,
+      "c11": 0.9995833333333334
+    },
+    "V61_b3lastzero_L92": {
+      "c0": 0.984375,
+      "c1": 0.998046875,
+      "c2": 0.7513020833333334,
+      "c6": 0.984375,
+      "c8": 0.9996744791666666,
+      "c11": 0.99875
+    },
+    "V62_b3lastone_L93": {
+      "c0": 0.984375,
+      "c1": 0.998046875,
+      "c2": 0.7513020833333334,
+      "c6": 0.984375,
+      "c8": 0.9996744791666666,
+      "c11": 0.99875
+    },
+    "facts": [
+      "F1 毒点唯一：只有 b==batch-1（b3）解数组的最后一个元素是毒值（V61/V62 只替换这 1 个 float）。",
+      "F2 写 0 与写 1.0 结果逐 case 完全相同（V61 == V62，6/6 抽样 case 的 pr 完全相等）=> 修复与替换值无关，只与'不写原毒值'有关。",
+      "F3 替换后残留错误 <= batch 个元素：c0/c6 错 4/256，c1 错 3/1536，c8 错 2/6144 => 其余元素全对；c0 基线本就 1.0，替换反而损失被替换的元素。",
+      "F4 基线 b3 保留原值时 c1/c6/c8 全 0，说明毒值还叠加了'写回破坏 b0-b2'的机制（W15：b3 写 solution[3nk] 是破坏源；V42 b3 不写 => 0.75）。",
+      "F5 毒值不是 NaN/Inf（V58 位模式 exp==255 置 0 无效）、不是 denormal（V63 exp==0 置 0 无效）、不是 |v|>1e3（V59 无效）、不是 |v|>8.4e6（V67 无效）=> 毒值是'有限、正常指数、量级 <=1e3'的 float。",
+      "F6 量级随 case 变化：同代码同 shape 只换数据，V70 c0=1.0 vs c6=0.0；V61 替换后两者都回到 0.984375，证明差异完全由 b3 最后元素的数值决定。"
+    ]
+  },
+  "candidates": [
+    {
+      "id": "K1",
+      "name": "R[n-1][n-1] (last diagonal / back-substitution divisor)",
+      "formula": "alpha_{n-1} = (a0>=0 ? -1 : +1) * sqrt(sum_{i>=n-1} v_i^2); written to AT[n-1][n-1] and later used as divisor in xj = X[n-1]/AT[n-1][n-1]",
+      "source_lines": "191-199 (alpha), 210 (ubCol.SetValue(j, alpha)), 274 (division)",
+      "local_values": {"c0": -0.00999999978, "c1": 0.00999999978, "c6": 0.0100000007, "c8": 0.00999999978},
+      "local_bits": {"c0": "0xbc23d70a", "c1": "0x3c23d70a", "c6": "0x3c23d70b", "c8": "0x3c23d70a"},
+      "magnitude_spread": "1.0x (|R_nn| identical 1e-2 on all four shapes; only sign flips)",
+      "w16_filter": "F6 requires the source magnitude to change with case; |R_nn| is constant 1e-2 for both healthy case c0 (pr=1.0) and poisoned cases c6/c8 (pr=0). F5 permits it (1e-2 <= 1e3) but it cannot discriminate.",
+      "verdict": "EXCLUDED",
+      "falsifiable_prediction": "Real-machine print of R_nn bits on c0/c6/c8 would show ~0x3c23d70a (|R|=0.01) on every case; forcing R_nn to 1.0 before back-substitution would NOT restore pr (it would scale x by 100 and still be wrong). If either observation fails (R_nn varies >10x across cases, or R_nn injection restores pr), K1 revives.",
+      "conflict_with_w16": "Yes — cannot explain F6 (same R_nn on c0 vs c6 despite pr 1.0 vs 0.0)."
+    },
+    {
+      "id": "K2",
+      "name": "1/R[n-1][n-1] (back-substitution amplification factor)",
+      "formula": "invR = 1.0f / R[n-1][n-1]; x[n-1] = C[n-1]/R[n-1][n-1] = invR * C[n-1]",
+      "source_lines": "274 (float division), 269-277 (jj loop)",
+      "local_values": {"c0": -100.0, "c1": 100.0, "c6": 99.9999924, "c8": 100.0},
+      "local_bits": {"c0": "0xc2c80000", "c1": "0x42c80000", "c6": "0x42c7ffff", "c8": "0x42c80000"},
+      "magnitude_spread": "1.0x (|invR| identical 100)",
+      "w16_filter": "Same as K1: constant amplification, no case discrimination. F5: 100 <= 1e3 so V59 clamp is blind to it (consistent with V59 'no change'), but blindness is not evidence of causation.",
+      "verdict": "EXCLUDED",
+      "falsifiable_prediction": "Real-machine bits of 1/R_nn are 0xc2c80000 / 0x42c80000 on all four cases; replacing R_nn by 1.0 (so invR=1) would change x by exactly 100x and cannot yield pr~1. Any observed case-dependent invR (>10x) revives K2.",
+      "conflict_with_w16": "Yes — F6 (no case dependence)."
+    },
+    {
+      "id": "K3",
+      "name": "C[n-1][k-1] (last component of the last column of post-QR RHS)",
+      "formula": "After j=n-1 Householder: w = 2*(v_hat^T BT[:,k-1]); BT[:,k-1] -= v_hat*w; C[n-1][k-1] = BT[k-1][n-1] (in column-major stride mp). Then x[n-1][k-1] = C[n-1][k-1]/R[n-1][n-1].",
+      "source_lines": "232-252 (3b apply to all B columns), 250 (store), 266 (load into ubX), 274 (divide)",
+      "local_values": {"c0": 0.766981244, "c1": -0.535517752, "c6": 0.851926863, "c8": 0.271971345},
+      "local_bits": {"c0": "0x3f4458e2", "c1": "0xbf0917b1", "c6": "0x3f5a17e1", "c8": "0x3e8b3fd4"},
+      "magnitude_spread": "3.13x (0.272 .. 0.852), matches the case-to-case variation of the written value",
+      "ratio_check": "x_lastlast / C_lastlast = -100.000004 / +100.000003 / +99.9999931 / +100.000005 = 1/R_nn within 5e-8 relative",
+      "w16_filter": "F6 satisfied: C_lastlast is the only data-path quantity that varies by >3x across the four shapes. F5 satisfied: |C|<=0.86, finite normal float, invisible to V58/V59/V63/V66/V67 clamps (all of which only touch exp==0/255 or |v|>1e3). F2 satisfied: replacing x[n-1] with 0 or 1.0 is equivalent to replacing the C-derived result; the value written is irrelevant once the poison value is gone. F3 satisfied: only the replaced element stays wrong.",
+      "verdict": "LEADING",
+      "falsifiable_prediction": "Next real-machine shot (VP-211): print BT[k-1][n-1] bits before back-substitution on b3, and force BT[k-1][n-1]=0 before back-substitution (b==batch-1 only). Prediction: (a) printed C bits match the local values above in sign/exponent (|C| in [0.2,1.0], exp2 in [-2,0]); (b) c6/c8 pr jumps from 0 to >=0.98 with only the last element wrong; (c) c0 pr drops from 1.0 to 0.984375 exactly as V61. Any case where |C| deviates by >10x, or the injection does NOT restore pr, falsifies K3.",
+      "conflict_with_w16": "No — consistent with F1-F6. Only K3 has a free case-dependent value on the data path."
+    },
+    {
+      "id": "K4",
+      "name": "x[n-1] single-step value xj = C[n-1]/R[n-1] (the exact float written to solution)",
+      "formula": "xj = ubX.GetValue(n-1) / ubCol.GetValue(n-1); ubX.SetValue(n-1, xj); ubSol[i*k+c] = ubX[i]",
+      "source_lines": "274-275 (backsub last step), 280-282 (write into ubSol), 289 (DataCopyPad to solution)",
+      "local_values": {"c0": -76.6981277, "c1": -53.5517769, "c6": 85.1926804, "c8": 27.1971359},
+      "local_bits": {"c0": "0xc2996571", "c1": "0xc2563505", "c6": "0x42aa62a7", "c8": "0x41d993bc"},
+      "magnitude_spread": "3.13x (27.2 .. 85.2)",
+      "w16_filter": "By construction K4 == the poison slot itself (the float at solution[(n-1)*k+(k-1)]). It explains F2/F3 trivially (V61/V62 replace exactly this float) but it is not an independent mechanism: K4 = K3 / K1, and K1 is a constant +-0.01, so K4 carries no freedom beyond K3. Kept as the 'identity/definition' candidate.",
+      "verdict": "EQUIVALENT (not independently testable)",
+      "falsifiable_prediction": "Real-machine print of xj bits must equal the bits read back from solution at [(n-1)*k+(k-1)] (they are the same store). If they differ, the poison enters between ubSol and GM (write path, not arithmetic) — that would falsify K4 as a pure arithmetic source and point to the DMA/write-back mechanism (F4).",
+      "conflict_with_w16": "No, but adds no discriminating power over K3."
+    },
+    {
+      "id": "K5",
+      "name": "x[n-1] single-step update residual delta_i = R[i][n-1] * x[n-1] (i<n-1)",
+      "formula": "for i=0..n-2: ubX[i] -= R[i][n-1] * xj; delta_max = max_i |R[i][n-1]*xj|",
+      "source_lines": "276-278 (update loop)",
+      "local_values": {"c0": 7.14306978e-08, "c1": 2.571627e-08, "c6": 5.9506398e-08, "c8": 2.01842916e-08},
+      "local_bits": {"c0": "0x33996571", "c1": "0x32dce6ad", "c6": "0x337f93fa", "c8": "0x32ad61ba"},
+      "magnitude_spread": "3.54x but absolute level 1e-8",
+      "relative_to_x": "delta_max / |x_lastlast| = 9.31e-10 / 4.80e-10 / 6.98e-10 / 7.42e-10",
+      "w16_filter": "F5: a 1e-8 quantity cannot be the 'poison value' that is written as the last solution element (|x|~27-85, 9 orders larger). Forcing this update to 0 changes x by <1e-6 relative, so it cannot flip pr from 0 to 1 (unless the platform tolerance is <1e-6, contradicted by the contest tolerance 1e-4+1e-4|x|).",
+      "verdict": "EXCLUDED",
+      "falsifiable_prediction": "Next shot: skip the i<n-1 update entirely on b3 (set delta=0). Prediction: pr unchanged on all cases (<=1 element flips). If pr changes materially, K5 revives.",
+      "conflict_with_w16": "Yes — magnitude 1e-8 vs poison-visible behaviour and 1e-4 tolerance."
+    },
+    {
+      "id": "K6",
+      "name": "Householder last-column v_hat component",
+      "formula": "nv = sqrt(vtv); invv = 1/nv; v_hat[n-1] = (a0-alpha)*invv; used only inside QR projection w=2*(v_hat^T x)",
+      "source_lines": "191-199 (vtv), 203-208 (unit v_hat), 211-252 (apply)",
+      "local_values": {"c0": 0.724115431, "c1": -0.768415332, "c6": -0.772006273, "c8": -0.71078366},
+      "local_bits": {"c0": "0x3f395fa1", "c1": "0xbf44b6de", "c6": "0xbf45a234", "c8": "0xbf35f5eb"},
+      "magnitude_spread": "1.086x (0.711 .. 0.772)",
+      "w16_filter": "F6: only 8.6% variation, far below the 3.1x variation of the written value. Structural: v_hat is consumed only in the QR projection (L211-252); the back-substitution (L263-282) never reads ubV. Replacing the solution element with 0/1.0 (V61/V62) cannot change v_hat, so K6 cannot explain why that replacement fixes pr.",
+      "verdict": "EXCLUDED",
+      "falsifiable_prediction": "Next shot: on b3, zero v_hat[n-1] after QR (or force it to +-1) — prediction: the solution is corrupted much more broadly (all k columns, all rows), not restored; pr should collapse, opposite of V61/V62. If zeroing v_hat restores pr, K6 revives.",
+      "conflict_with_w16": "Yes — not on the back-substitution data path, and cannot be affected by the V61/V62 intervention."
+    },
+    {
+      "id": "K7",
+      "name": "B last-row norm ||B[m-1][0:k]||_2",
+      "formula": "sqrt(sum_{c<k} B[m-1][c]^2) on the original input (pre-QR)",
+      "source_lines": "150-172 (transpose B incl. row m-1), not an arithmetic intermediate of x",
+      "local_values": {"c0": 1.0691148, "c1": 0.847174883, "c6": 1.08460093, "c8": 1.23597217},
+      "local_bits": {"c0": "0x3f88d8c1", "c1": "0x3f58e074", "c6": "0x3f8ad434", "c8": "0x3f9e3456"},
+      "magnitude_spread": "1.459x",
+      "pearson_r_vs_x_lastlast": 0.49049,
+      "w16_filter": "F6: weak correlation (r=+0.49 on n=4, not significant); c0 (1.069) and c6 (1.085) have nearly identical norms but opposite outcomes (pr 1.0 vs 0.0). Structurally it is an input statistic, not an intermediate that flows into x[n-1]; no line of the kernel reads the row norm.",
+      "verdict": "EXCLUDED",
+      "falsifiable_prediction": "Next shot: print ||B[m-1]|| on b3 for c0/c6. Prediction: ~1.07 for both despite opposite pr. If c6's norm differs by >10x or correlates with the poison magnitude, K7 revives.",
+      "conflict_with_w16": "Yes — c0 vs c6 nearly identical norm but pr 1.0 vs 0.0."
+    }
+  ],
+  "summary": {
+    "candidates_total": 7,
+    "excluded": ["K1", "K2", "K5", "K6", "K7"],
+    "leading": "K3",
+    "equivalent_description": "K4",
+    "local_evidence": {
+      "b3_x_lastlast": {"c0": -76.6981277, "c1": -53.5517769, "c6": 85.1926804, "c8": 27.1971359},
+      "b3_x_lastlast_bits": {"c0": "0xc2996571", "c1": "0xc2563505", "c6": "0x42aa62a7", "c8": "0x41d993bc"},
+      "replica_vs_sim": "c0/c1/c6: x_lastlast_sim == x_lastlast (bit-identical); c0 also matches VP-207 record -76.69812774658203 / 0xc2996571",
+      "c8_deviation": "c8 uses regenerated inputs (gen_inputs, per-batch seeds) and has no CPU-sim sol; fidelity inherited from c0/c1/c6"
+    },
+    "top_candidate": {
+      "id": "K3",
+      "why": "Only quantity on the QR->backsub data path whose value varies by >3x across the four shapes; x_lastlast/C_lastlast = 1/R_nn within 5e-8 on all four shapes, so K3 fully determines the poison slot up to the constant +-0.01 divisor. K1/K2 are constants and cannot produce the c0-vs-c6 difference; K5 is 1e-8; K6 is not read by backsub; K7 is an input statistic.",
+      "verification": {
+        "vp": "VP-211",
+        "wave": "W18 (proposed; or next free W17 slot if VP-210 is already allocated)",
+        "one_shot": "On work/W16-V70-normV, b==batch-1 only: after QR and before back-substitution, PRINTF the bits of BT[k-1][n-1] (C[n-1][k-1]) and force it to 0.0f (write back to BT via SetValue + DataCopyPad); leave everything else unchanged.",
+        "decision": "pr(c6/c8) 0 -> >=0.98 with only the last element wrong => K3 confirmed (QR last RHS component is the poison source). pr unchanged => K3 falsified, next inject R_nn=1.0 (K1/K2) and x_last=0 (write-path) to separate arithmetic from DMA.",
+        "cost": "1 real-machine shot, zero extra quota for the local replica; fit within W18 <=10 shots"
+      }
+    },
+    "second_priority": {
+      "id": "K4-writepath",
+      "why": "If VP-211 prints C bits that are benign (|C|<1e3, normal exponent) and yet the written x bits are the poison, the poison enters between ubSol and GM (write-back/DMA), not in arithmetic — this is the F4 branch and should be tested by printing x bits immediately before DataCopyPad and reading solution back.",
+      "vp": "VP-212"
+    }
+  },
+  "reproduce": [
+    "bash /tmp/vm3-VP-206-dump/run_dump.sh --m=32 --n=16 --k=4 --batch=4 --cores=4 --dump=/tmp/vm3-VP-209-cand/d_c0",
+    "bash /tmp/vm3-VP-206-dump/run_dump.sh --m=192 --n=96 --k=4 --batch=4 --cores=4 --dump=/tmp/vm3-VP-209-cand/d_c1",
+    "bash /tmp/vm3-VP-206-dump/run_dump.sh --m=32 --n=16 --k=4 --batch=4 --cores=4 --seed=20261018 --dump=/tmp/vm3-VP-209-cand/d_c6",
+    "bash /tmp/vm3-VP-209-cand/gen_c8.sh",
+    "g++ -std=c++17 -O2 -ffp-contract=off -fno-fast-math -o /tmp/vm3-VP-209-cand/cand_dump /tmp/vm3-VP-209-cand/cand_dump.cpp",
+    "/tmp/vm3-VP-209-cand/cand_dump --dir=/tmp/vm3-VP-209-cand/d_c0 --m=32 --n=16 --k=4 --batch=4 --tag=c0 > /tmp/vm3-VP-209-cand/c0.json",
+    "python3 /tmp/vm3-VP-209-cand/summarize.py",
+    "python3 instances/VP-209/evidence/dump_ledger.py | grep -A2 'V61\\|V62\\|V63\\|V70'"
+  ]
+}

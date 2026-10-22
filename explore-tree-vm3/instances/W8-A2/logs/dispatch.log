@@ -1,0 +1,26 @@
+===== 2026-10-18T15:01:05+08:00 dispatch W8-A2 =====
+**结论：W8-A2 判定为 PASS**（`variant=W8-A2-sol-align`），产物已写入并校验。
+
+## 关键证据
+
+| 判据 | 结果 |
+|---|---|
+| 0 规定改动 | kernel 新增 `mSolSeg=alignUp(n*k,8)` / `mOffSol`；SolveOne 写 `mWs[mOffSol+b*mSolSeg]`；Process 改为 `blk<mUsed` 计算 → `SyncAll<true>()` → `blk==0` 汇总到 UB 并从 `mSolGm[0]` 按 CH=8192 float 分块写出；host workspace 追加 `solSeg` 段 ✅ |
+| 1 diff 审查 | kernel diff 84 行、**5 个 hunk**（+39/-7）；host diff 13 行、1 hunk；无额外功能性 hunk（`(void)solBase;` 是同 hunk 内弃用变量清理）✅ |
+| 2 合规 | `python3 tools/compliance_check.py work/W8-A2-sol-align/code` → **exit 0**，规则 1/2/3 违规全 0 ✅ |
+| 3 编译 | `bash /tmp/vm3-lane/build_and_check.sh <abs V> w8a2` → b4/b3 均 `[3/3] 运行`、rc=0，无 `error:` / `undefined reference` ✅ |
+| 4 PRINTF | `grep -c PRINTF` = **7** ✅ |
+| 5 落盘 | `result.json`（合法 JSON，variant/verdict/evidence 8 条）+ `notes.md`（10 行）+ `evidence/` 5 个原始文件 ✅ |
+
+对拍记录（不作判据）：b4 `sol_worst_rel=2.119e-06`、b3 `sol_worst_rel=2.086e-05`，均 PASS。
+
+## 产物路径
+
+- `/home/wzh/go/verimode3/instances/W8-A2/result.json`
+- `/home/wzh/go/verimode3/instances/W8-A2/notes.md`
+- `/home/wzh/go/verimode3/instances/W8-A2/evidence/{kernel.diff,host.diff,compliance.log,w8a2-b4.log,w8a2-b3.log}`
+
+## 说明（坑）
+
+任务书入口 `V=/home/wzh/go/cannjudge/lstsq/work/W8-a2` **不存在**；实际变体目录为 `work/W8-A2-sol-align`（与判据 5 的 variant 名一致），已按实际目录执行并复现全部判据。build 脚本必须用 tag `w8a2` 才会生成判据要求的 `/tmp/vm3-lane/w8a2-b{4,3}.log`。未调用任何平台提交接口，未改动其它实例目录，`STOP` 文件不存在。
+===== 2026-10-18T15:02:43+08:00 exit rc=0 =====

@@ -1,0 +1,12 @@
+# canary 黑盒实验：tikicpulib 的 DataCopyPad(UB->GM) 实际写入字节数
+# 代码：/tmp/vm3-L-02/canary/canary_main.cpp（UB 前 64 float 全 0，GM 256 float 全 CANARY=12345）
+# 命令：bash /tmp/vm3-L-02/canary/build_canary.sh        （脚本对 blockLen=4/16/32/40 各跑一次）
+# SDK：CANN 9.0.0，Ascend910B1 tikicpulib，DataCopyPad(GlobalTensor<float>, LocalTensor<float>, DataCopyExtParams(1, blockLen,0,0,0))
+
+[blockLen=4 bytes]  GM[0..15]: 0 12345 12345 ... => last_non_canary_idx=0 => wrote_bytes=4   overhead=0
+[blockLen=16 bytes] GM[0..15]: 0 0 0 0 12345 ... => last_non_canary_idx=3 => wrote_bytes=16  overhead=0
+[blockLen=32 bytes] GM[0..15]: 0 0 0 0 0 0 0 0 12345 ... => last_non_canary_idx=7 => wrote_bytes=32 overhead=0
+[blockLen=40 bytes] GM[0..15]: 0 0 0 0 0 0 0 0 0 0 12345 ... => last_non_canary_idx=9 => wrote_bytes=40 overhead=0
+
+# 结论：UB->GM 的 DataCopyPad 在 CPU 功能仿真中按 blockLen 精确写字节（不向上取整到 32B），
+#       非 32B 倍数的 blockLen（4/40）不产生任何尾部多写 ⇒ 尾部越界 0 字节。

@@ -1,0 +1,295 @@
+{
+ "wave": "W25",
+ "by": "master-agent (session 20261020-接续)",
+ "ts": "2026-10-20T16:14:03+08:00",
+ "kb_brief": {
+  "used": true,
+  "reason": "启动器已注入三行契约（acs/kb-brief-W25 由 kb_brief.py 生成，204 卡/92 边）；known/refuted/untested 结构化，conflicts 为本波人工比对。",
+  "known": [
+   {
+    "node_id": "eigh:golden-dsyevd-smlsiz25",
+    "claim": "平台 golden 为 numpy(f64)/LAPACK dsyevd，n≤25 走 dsteqr、n>25 切 dstedc（SMLSIZ=25）。"
+   },
+   {
+    "node_id": "lstsq:no-viable-pass-route",
+    "claim": "lstsq 精度五类路线全部真机排除，仅剩性能与外部信息。"
+   },
+   {
+    "node_id": "eigh:n200-gm-and-tile-opt-12-fail",
+    "claim": "放开 n≤200 走 GM dstedc 的变体（safe200/N200GM/N200OPT）真机均 12/12 Fail（整批 331–453s）。"
+   }
+  ],
+  "refuted": [
+   {
+    "node_id": "eigh:ub-overflow-above-n156",
+    "claim": "「n>128 的 12/12 Fail 是 UB 越界」——W25 实测 UB 仅 59,328B（N200OPT）/7,424B（safe200），远低于 188,416B。"
+   }
+  ],
+  "untested": [
+   {
+    "node_id": "lstsq:w25-l6-dotvec",
+    "claim": "QR 点积改 Mul+ReduceSum（n≥64 门控）可把 c2 从 178.9ms 压到 38–56ms（−69~−79%）；未实现、未验证数值。"
+   },
+   {
+    "node_id": "eigh:w25-wsSlots-fix",
+    "claim": "wsSlots 扩到 13n²+24n+208 并与 ZBT 修复合并后，n=200 的墙是否前移（EIG 低）。"
+   }
+  ],
+  "conflicts": [
+   {
+    "hit": "lstsq:w24-l4-rtile-scan（R=16 慢 +29%）",
+    "refuted": "W25-VP-619 只读实测 R=16≈V228（−0.015%）",
+    "reason": "原 +29% 是与 Axpy 变体比较的口径错误；已 supersedes。"
+   },
+   {
+    "hit": "eigh:ub-overflow-above-n156",
+    "refuted": "W25-VP-617 UB 核算",
+    "reason": "越界在 GM 的 ZBT 单位错（1.93MB/核），不是 UB。"
+   }
+  ]
+ },
+ "kb_edges": [
+  {
+   "from": "wave:W25:VP-611",
+   "to": "eigh:cpu-sim-vs-real-eps-threshold",
+   "kind": "refutes",
+   "reason": "ISCALE/DLASCL 缩放段实装后反号率 0% 变化 ⇒ EPS/缩放均非 n=50 2% 反号的杠杆。"
+  },
+  {
+   "from": "wave:W25:VP-612",
+   "to": "wave:W24:VP-606",
+   "kind": "supports",
+   "reason": "117 次扫描无法复现 tc4 的 2%（无 NaN 族恒 0），强化「平台失配非本地可复现」。"
+  },
+  {
+   "from": "wave:W25:VP-613",
+   "to": "eigh:n200-gm-and-tile-opt-12-fail",
+   "kind": "supports",
+   "reason": "wsSlots 8n²+16n+256 对 n>50 短 62%，是 12/12 Fail 的新候选根因。"
+  },
+  {
+   "from": "wave:W25:VP-614",
+   "to": "eigh:n200-gm-and-tile-opt-12-fail",
+   "kind": "supports",
+   "reason": "分块仅把 DMA 降 40.6×，先验整批仍 405–420s 超墙 ⇒ 关闭分块增量线。"
+  },
+  {
+   "from": "wave:W25:VP-615",
+   "to": "eigh:n200-gm-and-tile-opt-12-fail",
+   "kind": "supports",
+   "reason": "墙 ∈(181,331]s 由 safe128/safe200 双侧夹逼定稿。"
+  },
+  {
+   "from": "wave:W25:VP-616",
+   "to": "lstsq:eigh-neg-perf-routes-refuted",
+   "kind": "supports",
+   "reason": "TransposeGm 行块化理论上限 2.0%<8%，关闭 DMA 路线。"
+  },
+  {
+   "from": "wave:W25:VP-617",
+   "to": "eigh:n200-gm-and-tile-opt-12-fail",
+   "kind": "supports",
+   "reason": "定位 ZBT 单位错致 n>128 GM 越界 1.93MB/核；时间墙仍为充分解释。"
+  },
+  {
+   "from": "wave:W25:VP-618",
+   "to": "lstsq:w24-l3-vecaxpy",
+   "kind": "supports",
+   "reason": "Axpy 后剩余时间 = 3.665 ns/step 标量链，QR 点积占 91.63%。"
+  },
+  {
+   "from": "wave:W25:VP-619",
+   "to": "lstsq:w24-l4-rtile-scan",
+   "kind": "refutes",
+   "reason": "R=16/R=32 与 V228 Δ<0.03%，转置 DMA 非瓶颈；推翻 +29% 的旧记录。"
+  },
+  {
+   "from": "wave:W25:VP-620",
+   "to": "eigh:n200-gm-and-tile-opt-12-fail",
+   "kind": "supports",
+   "reason": "submit/code 曾被 N200OPT 覆盖，属 12/12 Fail 谱系；已恢复 safe128。"
+  }
+ ],
+ "nodes": [
+  {
+   "node_id": "lstsq:w25-e6-iscale",
+   "decision": "驳回",
+   "info_gain": "high",
+   "reason": "ISCALE/DLASCL 两种形态 0% 改善（diagwide 57/450→57/450），f32 适配仅触发 5 次/矩阵",
+   "next": "关闭 n=50 缩放段线，不再发真机",
+   "evidence_refs": [
+    "verimode3/instances/VP-611/result.json",
+    "fact:auto-W25-VP-611"
+   ]
+  },
+  {
+   "node_id": "lstsq:w25-e7-n50-repro",
+   "decision": "驳回",
+   "info_gain": "high",
+   "reason": "117 次扫描真整列反号 ≤0.67% 且全伴 NaN；无 NaN 族恒 0 ⇒ 平台 tc4 不可本地复现",
+   "next": "关闭输入侧复现线；n=50 无本地可复现通道",
+   "evidence_refs": [
+    "verimode3/instances/VP-612/result.json",
+    "fact:auto-W25-VP-612"
+   ]
+  },
+  {
+   "node_id": "eigh:w25-e8-n256-guard",
+   "decision": "存疑",
+   "info_gain": "high",
+   "reason": "旧 ubFloats 271424B 系虚报（实际 173824B）；真正闸门是 n>200 三处；wsSlots 8n²+16n+256 对 n>50 短 62%",
+   "next": "基于 ZBT 修复 + wsSlots 扩容做合并变体（EIG 低，需先解时间墙）",
+   "evidence_refs": [
+    "verimode3/instances/VP-613/result.json",
+    "fact:auto-W25-VP-613"
+   ]
+  },
+  {
+   "node_id": "lstsq:w25-e9-n200tile",
+   "decision": "采信",
+   "info_gain": "mid",
+   "reason": "W25-V614-n200tile：DMA 60,147→1,482（40.6×）、UB 179,328B、本地 seed=5 pr_V=1.0",
+   "next": "候选留档，不提交（先验 405–420s 仍超墙）",
+   "evidence_refs": [
+    "verimode3/instances/VP-614/result.json",
+    "fact:auto-W25-VP-614"
+   ]
+  },
+  {
+   "node_id": "eigh:vp-615-wallprobe",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "safe128 181s→6/12 Pass、safe200 331s→12/12 Fail ⇒ 整批墙 ∈(181,331]s；K 步编码不改数值",
+   "next": "墙值定稿；如需再测先跑 ladder(20/30/50s)",
+   "evidence_refs": [
+    "verimode3/instances/VP-615/result.json",
+    "fact:auto-W25-VP-615"
+   ]
+  },
+  {
+   "node_id": "eigh:w25-e11-transpose-tile",
+   "decision": "驳回",
+   "info_gain": "mid",
+   "reason": "4n² 改行块 DataCopyPad：编译/数值/对齐全 OK，但 9.4µs/次上界下只值 1.50s=2.0% ≪ 8%",
+   "next": "关闭 TransposeGm 线",
+   "evidence_refs": [
+    "verimode3/instances/VP-616/result.json",
+    "fact:auto-W25-VP-616"
+   ]
+  },
+  {
+   "node_id": "lstsq:w25-e12-fnf-root",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "UB 无越界；ZBT 单位错致 n>128 GM 越界 1,932,416 B/核，一行 ZBT=P+n*n 修复后 dirty=0；wall 190/331/412/453s 单调",
+   "next": "n>128 变体必须先带 ZBT 修复；时间墙为充分解释",
+   "evidence_refs": [
+    "verimode3/instances/VP-617/result.json",
+    "fact:auto-W25-VP-617"
+   ]
+  },
+  {
+   "node_id": "lstsq:w25-l6-bottleneck",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "Axpy 后剩余=3.665 ns/step 标量链；c2 上 QR 点积 L269-271 占 91.63%、DMA<2%",
+   "next": "下一候选：点积改 Mul+ReduceSum（n≥64 门控），先本地验 pr",
+   "evidence_refs": [
+    "verimode3/instances/VP-618/result.json",
+    "fact:auto-W25-VP-618"
+   ]
+  },
+  {
+   "node_id": "lstsq:w25-l7-r32",
+   "decision": "采信",
+   "info_gain": "mid",
+   "reason": "R=32 990,877µs / R=16 990,951 / V228 991,098（Δ<0.03%）；pr 逐位不变",
+   "next": "转置 DMA 非瓶颈；R 线关闭（supersedes w24-l4-rtile-scan）",
+   "evidence_refs": [
+    "verimode3/instances/VP-619/result.json",
+    "fact:auto-W25-VP-619"
+   ]
+  },
+  {
+   "node_id": "lstsq:w25-o1-baseline",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "submit/code 曾为 N200OPT 谱系（md5 936c99bc）；已按 safe128 恢复（md5 ac1924d7）",
+   "next": "回滚用 --variant W25-V620-baseline；禁止用 baseline",
+   "evidence_refs": [
+    "verimode3/instances/VP-620/result.json",
+    "fact:auto-W25-VP-620"
+   ]
+  }
+ ],
+ "health": {
+  "inconclusive": [
+   "VP-613",
+   "VP-617",
+   "VP-619"
+  ],
+  "mismatch": [
+   {
+    "vp": "VP-614",
+    "vp_state": "INCONCLUSIVE",
+    "result": "PASS"
+   }
+  ],
+  "not_started": [],
+  "input_error": [
+   {
+    "what": "node_id 前缀与 campaign 不一致",
+    "detail": "absorb 以 campaign=lstsq 统一加前缀，导致 eigh 内容的节点呈 lstsq: 前缀（如 lstsq:w25-e6-iscale 实为 eigh n=50）；主控按 ledger 原主键引用，未改写 ledger。"
+   }
+  ]
+ },
+ "eig": [
+  {
+   "hypothesis": "lstsq QR 点积改 Mul+ReduceSum（n≥64 门控）可把 c2 time 压 69–79% 且 pr 不退化",
+   "affects_cases": [
+    "c1",
+    "c2",
+    "c4",
+    "c5"
+   ],
+   "gap": "未实现；two-float 补偿与树形归约的数值差异未测",
+   "eig": 7.4
+  },
+  {
+   "hypothesis": "wsSlots 扩到 13n²+24n+208 且带 ZBT 修复后，n=200 是否仍超墙",
+   "affects_cases": [
+    "c5",
+    "c11"
+   ],
+   "gap": "合并变体未做；墙 ∈(181,331]s 已定，预期仍超",
+   "eig": 3.2
+  },
+  {
+   "hypothesis": "n=256 走 R=48 行块 + ZBT 修复后能否进入可跑区间",
+   "affects_cases": [
+    "c2",
+    "c8"
+   ],
+   "gap": "本地 n≥64 仿真 SIGSEGV，数值未验；时间墙前置",
+   "eig": 2.6
+  }
+ ],
+ "next_wave": [
+  {
+   "vp": "VP-621",
+   "title": "lstsq QR 点积向量化（Mul+ReduceSum, n>=64 门控）— 本地数值先行",
+   "node_id": "lstsq:w25-l6-dotvec",
+   "parent": "lstsq:w25-l6-bottleneck",
+   "quota": 1,
+   "why": "唯一 ≥10% 收益且未被否证的方向；c2 点积占 91.63%。必须先本地 dump 对比 non-nk-1 元素是否仍在 1e-4·|g| 容差内。"
+  },
+  {
+   "vp": "VP-622",
+   "title": "eigh ZBT+wsSlots 合并修复后的 n=200 复核（低优先）",
+   "node_id": "eigh:w25-wsSlots-fix",
+   "parent": "eigh:w25-e8-n256-guard",
+   "quota": 1,
+   "why": "ZBT 越界已确证、wsSlots 欠账 62%；但墙 ∈(181,331]s 已定，除非单 case 压到 <60s 否则预期仍 12/12 Fail。"
+  }
+ ]
+}

@@ -1,0 +1,119 @@
+{
+ "query": "VP-601 VP-601 X1 · nk-1 位掩码 finite 守卫（禁 x==x，防 fast-math） 崩组整 case 0 是因为 nk-1（或 ubSol 某元素）为非有限值，平台见 NaN/Inf 直接判 0 本地 m=64 n=16 k=1 与 m=64 n=64 k=8 两 shape CPU sim PASS；\n源码中用 (bits & 0x7F800000U) == 0x7F800000U 判定，全文无 x!=x 形式；\ncompliance_check 规则1+2 = 0；diff 仅新增有限性清扫，不改任何有限值\n 基线 work/W32-V712-nonzero-clear/code；在 SolveOne 末尾、DataCopyPad 输出前，\n对 ubSol[0..n*k) 逐元素位掩码检查，非有限则置 0f；同时保留 Dekker tsum_mul。\n",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "lstsq:p0a-nk1-is-zeropad-only",
+   "claim": "V707（置 0）在本地 CPU sim 的失配只有人为置 0 的 solution[n*k-1]：m=64 n=16 k=1 唯一失配 i=15 want=-278.0015；m=64 n=64 k=8 唯一失配 i=511 want=-618.2617；同 shape 删置 0（V708）本地两 shape 全 PASS（margin 0.005 / 0.837）。与真机 V707 的 (total-1)/total 读数（63/64、511/512、44/45、299/300、2399/2400、3071/3072、2398/2400）逐 case 精确对齐 ⇒ 置 0 的代价恒为每 case 1 个元素，与精度无关。",
+   "campaign": "lstsq",
+   "kind": "experiment",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md",
+     "line": null
+    }
+   ],
+   "score": 0.1261,
+   "transfer": "portable"
+  },
+  {
+   "node_id": "lstsq:ubsol-clear-refuted-and-vecgate-signature",
+   "claim": "【否证】V712 对 ubSol 整块 Duplicate(0) 清零后，真机 c1/c3..c10 仍整 case pr=0 ⇒ 「ubSol 未初始化/UB 残留 NaN」假说不成立；W31 backsub-chain-poison（不置0 ⇒ UB 残留污染后续 63 个解）与代码不符（回代按列独立、ubSol 每元素都被写），降级为未证实。【新签名】崩组 c1/c3..c10 与 mA∈[64,256) 向量化门控区间完全重合；不崩组为 c0(m<64)、c2(m>=256)、c11(batch>1) ⇒ 下一波优先测「关闭该门控」与「原置0位置改 PipeBarrier+volatile 自赋值（保持不置0）」。",
+   "campaign": "lstsq",
+   "kind": "refutation",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md",
+     "line": null
+    }
+   ],
+   "score": 0.1052,
+   "transfer": "portable"
+  },
+  {
+   "node_id": "wave:W24:VP-602",
+   "claim": "只对 solution[nk-1] 走 two-float（dfDiv+dfMul），其余 f32：8 shape（至 384×192，含 batch=2）实测 nk-1 与纯 f32 逐位相同，Δ=0，非 nk-1 元素 bit diff=0；tol=2.7e-3…5.3e-2，可改变量是容差的 0 倍。误差主体来自 C 继承（VP-502：C 96%/对角 2.15%/除法 0%），单点 two-float 无法推进容差窗，8 个 total−1 不会变 total；A≡V228 去置 0，真机为原值→整 case 0，负收益。强化 lstsq:no-viable-pass-route。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 41
+    }
+   ],
+   "score": 0.0944,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W23:VP-511",
+   "claim": "SVD/QR 家族签名区分力否证：nk-1 那一格对任何 golden 必失配（V228 写 0，真值 3.1–224，容差 ~1e-4|g|）⇒ 零区分力。non-nk1 通道（90 case/95895 元素）：sgelsd 要 S3 达 30/case 需 cond≈68-70，那时 S1=1.7、S6=1.3/case（平台 0）不能共存；cond≤42 时 S3≤16/case；sgesdd 全程 S3≤8/case；cond=1e3 时 S3=955.7/case（平台 32 倍）。SVD 实现间离散度比平台签名大 2-3 个数量级。rcond 自由度已排除（0/95895）。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 82
+    }
+   ],
+   "score": 0.0833,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:VP-601",
+   "claim": "sgeqp3 列主元 QR 家族否证（f32 复刻，36 组=6 shape×3 seed×两序，cond=1e3）。K0=V228 已与 kernel 对拍。sgeqp3 对 nk-1 扰动中位 1.06e-6、上界 2.04e-3；35/36 组 <1e-4 仍落「原值极窄邻域」，按 V223/V512 实测整 case 0，比 V228 置 0 的 total-1 更差。原序 nswap 恒 0（18/18）；列乱序 nswap 10~764 时 nk-1 差仍 ≤1.3e-5。K1s（保留列缩放）大档仍失 1~9 个非 nk-1 元素。improved_cases=0，不出 diff。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 40
+    }
+   ],
+   "score": 0.0814,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:VP-603",
+   "claim": "V240 Axpy 向量化（+ubV[0,j) 清零）移植到 V228：编译 rc=0，solution+residuals dump 与 V228 逐位相同（1040B md5 1db025a3…，差异 0；另 2 组亦 0），diff 30 行。对齐：offset=0、512B 通过 CheckTensorAlignment，ubC[1] 负向对照 SIGABRT(addr 4708)。V228 同参数本地本就 FAIL（bad_sol=1 源自 lastslot 置 nk-1=0，去掉即 PASS），非移植回归；本地 wall_ms 反为基线 2 倍，time 与真机 pr 待真机。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 42
+    }
+   ],
+   "score": 0.076,
+   "transfer": null
+  }
+ ],
+ "untested": [],
+ "conflicts": [],
+ "neighbours": [],
+ "kb": {
+  "cards": 309,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 9,
+  "refuted": 3,
+  "untested": 0,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

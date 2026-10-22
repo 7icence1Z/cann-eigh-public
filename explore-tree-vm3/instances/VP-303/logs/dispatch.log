@@ -1,0 +1,35 @@
+===== 2026-10-19T17:11:00+08:00 dispatch VP-303 =====
+## 结论先
+
+**VP-303 判 FAIL**（J3 精度门槛不满足），假设被证伪并落为**死路卡**：QR 投影累加的两浮点补偿既不降 `C=QᵀB` 的误差，也不降解误差 —— 落 J5 的“无变化 ⇒ C 的误差不是累加舍入可修（转 n07）”分支。
+
+## 关键数字（同 harness、同形状、`%.9e`）
+
+| 形状 (b=1) | 指标 | V303-ccomp | V70 基线 | 比值 |
+|---|---|---|---|---|
+| 128×64 k4 | sol_worst_rel | 3.215160303e-04 | 3.199490856e-04 | **1.0049x（变差）** |
+| 256×128 k4 | sol_worst_rel | 2.580581235e-04 | 2.020778303e-04 | **1.2770x（变差）** |
+| 128×64 | res_worst_rel | 3.7290e-08 | 1.0436e-07 | 好 2.80x |
+| 256×128 | res_worst_rel | 8.2436e-08 | 1.1146e-07 | 好 1.35x |
+| 128×64 | C worst / rms | 3.9253e-04 / 3.5086e-05 | 3.5320e-04 / 3.2737e-05 | 1.11x / 1.07x（差） |
+| 256×128 | C worst / rms | 2.9031e-04 / 1.8525e-05 | 3.0255e-04 / 1.8165e-05 | 0.96x / 1.02x（≈不变） |
+
+J2：`--m=32 --n=16 --k=4 --batch=4 --cores=4` → `sol_worst_rel=2.747e-05 bad_sol=0 bad_res=0`，构建 rc=0。
+J1：`diff -ru` 只命中 `op_kernel/linalg_lstsq.cpp`（8 hunk，全在 Process 的 UB 管线、SolveOne 形参、QR 前清零、3a/3b 列更新）；QR 结构、3c 对角写、回代段 L263-283 逐字未改。
+J4：改的是 3a/3b 的 QR RHS 投影累加，与 VP-204（V77-backsub 改的是 L266 起的回代段）区段不相交。
+
+## 一个重要实现陷阱（决定本节点是否有判别力）
+
+列更新 `c_i -= v_i·w` 每轮对每个元素只做一次减法，若把 TwoSum 残差**当轮**折回 `fl(sum+comp)`，结果会 round 回同一个浮点数（收益恒 0）——那就是个“空操作变体”，会给出假死路。所以我把 comp 做成**按列跨 j 轮持久**、在该元素最后一次被更新（`j==i` 轮）时折回并清零，UB 布局 `[A 的 n 列 | B 的 k 列] × alignUp8(m)`，>`160KB` 分级降级（先丢 A 段、再整体退化为 V70）。生效性已用 bits md5 验证（变体 ≠ 基线，且两次独立进程一致）。
+
+## 产物
+
+- `instances/VP-303/result.json`（合法 JSON，verdict=FAIL，含 `exploration`：`n03-c-compensate` / `n-k3-c-last` / `dead_end`）
+- `instances/VP-303/notes.md`、`instances/VP-303/evidence/`（diff、build、5 个仿真日志、4 个 bits 日志、summary.md、bits_harness 三件套）
+- `/home/wzh/go/cannjudge/lstsq/explore/lstsq/n03-c-compensate.md`（双段式探索卡，含死因与候选子女 n07/n03b）
+- 变体代码：`work/W19-V303-ccomp/code`（未提交，符合纪律）
+
+## 遗留
+
+平台 c11 分数本实例按纪律不可取（提交只由 `submit/worker.py` 串行执行）；用“kernel BT vs f64 参考 C”作本地替身，两形状方向相反、±10% 级涨落，已如实标注在 result.json 的 J5 条目里。另有上限提示：`(n+k)·alignUp8(m)·4 > 160KB` 的形状（如 n=192/m=384）变体会自动退化到 V70 逐位相同，真机试错时勿误判为“无效果”。
+===== 2026-10-19T17:20:03+08:00 exit rc=0 =====

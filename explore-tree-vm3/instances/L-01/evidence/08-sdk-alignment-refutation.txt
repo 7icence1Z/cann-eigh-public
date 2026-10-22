@@ -1,0 +1,75 @@
+=== 507035 定义 ===
+#define  ACL_ERROR_RT_LABEL_CONTEXT              507031 // label not in current context
+#define  ACL_ERROR_RT_PROGRAM_USE_OUT            507032 // program register num use out
+#define  ACL_ERROR_RT_DEV_SETUP_ERROR            507033 // device setup error
+#define  ACL_ERROR_RT_VECTOR_CORE_TIMEOUT        507034 // vector core timeout
+#define  ACL_ERROR_RT_VECTOR_CORE_EXCEPTION      507035 // vector core exception
+#define  ACL_ERROR_RT_VECTOR_CORE_TRAP_EXCEPTION 507036 // vector core trap exception
+#define  ACL_ERROR_RT_CDQ_BATCH_ABNORMAL         507037 // cdq alloc batch abnormal
+#define  ACL_ERROR_RT_DIE_MODE_CHANGE_ERROR      507038 // can not change die mode
+
+=== DataCopyPadUB2GMImpl(dav_c220/910B): 只断言 UB src 32B 对齐 ===
+
+template <typename T>
+__aicore__ inline void DataCopyPadUB2GMImpl(__gm__ T* dst, __ubuf__ T* src, const DataCopyParams& intriParams)
+{
+    if ASCEND_IS_AIC {
+        return;
+    }
+    ASCENDC_DEBUG_ASSERT((TransUBAddr<TPosition::VECIN>(reinterpret_cast<uint64_t>(src)) % ONE_BLK_SIZE == 0), KERNEL_LOG_INTERNAL(KERNEL_ERROR, "Failed "
+        "to check src tensor address alignment in DataCopyPad from VECIN / VECOUT to GM, it should be 32B aligned.\n"));
+    CheckDataCopyPadParams<T>(intriParams.blockCount, static_cast<uint32_t>(intriParams.blockLen), false);
+    if constexpr (g_gm_overflow_check && (sizeof(T) == B8_BYTE_SIZE || sizeof(T) == B16_BYTE_SIZE
+        || sizeof(T) == B32_BYTE_SIZE || sizeof(T) == B64_BYTE_SIZE)) {
+        __gm__ uint8_t* workSpace = GetSysWorkSpacePtr();
+        AscendCUtils::CheckGmMemOverflowNormal(dst, workSpace, false, true, intriParams);
+    }
+    if constexpr (sizeof(T) == B8_BYTE_SIZE) {
+        copy_ubuf_to_gm_align_b8(dst, src, 0, intriParams.blockCount, intriParams.blockLen, static_cast<uint8_t>(0), static_cast<uint8_t>(0),
+            static_cast<uint32_t>(intriParams.srcStride), static_cast<uint32_t>(intriParams.dstStride));
+    } else if constexpr (sizeof(T) == B16_BYTE_SIZE) {
+        copy_ubuf_to_gm_align_b16(dst, src, 0, intriParams.blockCount, intriParams.blockLen, static_cast<uint8_t>(0), static_cast<uint8_t>(0),
+            static_cast<uint32_t>(intriParams.srcStride), static_cast<uint32_t>(intriParams.dstStride));
+    } else if constexpr (sizeof(T) == B32_BYTE_SIZE || sizeof(T) == B64_BYTE_SIZE) {
+        copy_ubuf_to_gm_align_b32(dst, src, 0, intriParams.blockCount, intriParams.blockLen, static_cast<uint8_t>(0), static_cast<uint8_t>(0),
+            static_cast<uint32_t>(intriParams.srcStride), static_cast<uint32_t>(intriParams.dstStride));
+    } else {
+        ASCENDC_ASSERT((false), { KERNEL_LOG(KERNEL_ERROR, "Failed to check dtype in DataCopyPad from VECIN / VECOUT to"
+            " GM, current api support dtype combination is src and dst both: int8_t / uint8_t / half / bfloat16_t / "
+            "int16_t / uint16_t / float / int32_t / uint32_t / double / int64_t / uint64_t.");});
+    }
+}
+
+template <typename T>
+__aicore__ inline void DataCopyPadUB2GMImpl(__gm__ T* dst, __ubuf__ T* src, const DataCopyExtParams& intriParams)
+{
+    if ASCEND_IS_AIC {
+        return;
+    }
+    ASCENDC_DEBUG_ASSERT((TransUBAddr<TPosition::VECIN>(reinterpret_cast<uint64_t>(src)) % ONE_BLK_SIZE == 0), KERNEL_LOG_INTERNAL(KERNEL_ERROR, "Failed "
+        "to check src tensor address alignment in DataCopyPad from VECIN / VECOUT to GM, it should be 32B aligned.\n"));
+    CheckDataCopyPadParams<T>(intriParams.blockCount, intriParams.blockLen, false);
+    if constexpr (g_gm_overflow_check && (sizeof(T) == B8_BYTE_SIZE || sizeof(T) == B16_BYTE_SIZE
+        || sizeof(T) == B32_BYTE_SIZE || sizeof(T) == B64_BYTE_SIZE)) {
+        __gm__ uint8_t* workSpace = GetSysWorkSpacePtr();
+        AscendCUtils::CheckGmMemOverflowNormal(dst, workSpace, false, true, intriParams);
+    }
+    if constexpr (sizeof(T) == B8_BYTE_SIZE) {
+        copy_ubuf_to_gm_align_b8(dst, src, 0, intriParams.blockCount, intriParams.blockLen, static_cast<uint8_t>(0), static_cast<uint8_t>(0),
+            static_cast<uint32_t>(intriParams.srcStride), static_cast<uint32_t>(intriParams.dstStride));
+    } else if constexpr (sizeof(T) == B16_BYTE_SIZE) {
+        copy_ubuf_to_gm_align_b16(dst, src, 0, intriParams.blockCount, intriParams.blockLen, static_cast<uint8_t>(0), static_cast<uint8_t>(0),
+            static_cast<uint32_t>(intriParams.srcStride), static_cast<uint32_t>(intriParams.dstStride));
+    } else if constexpr (sizeof(T) == B32_BYTE_SIZE || sizeof(T) == B64_BYTE_SIZE) {
+        copy_ubuf_to_gm_align_b32(dst, src, 0, intriParams.blockCount, intriParams.blockLen, static_cast<uint8_t>(0), static_cast<uint8_t>(0),
+            intriParams.srcStride, intriParams.dstStride);
+    } else {
+
+=== copy_ubuf_to_gm_align_b32 声明 ===
+1111:void copy_ubuf_to_gm_align_b32(__gm__ void* dst, __ubuf__ void* src, uint64_t config, uint64_t gapConfig);
+1112:void copy_ubuf_to_gm_align_b32(__gm__ void* dst, __ubuf__ void* src, uint8_t sid, uint16_t nBurst, uint32_t lenBurst, uint8_t leftPaddingNum, uint8_t rightPaddingNum, uint32_t srcGap, uint32_t dstGap);
+
+=== CPU 仿真基线：非 32B 对齐 GM 写不报错 ===
+[cfg] m=32 n=16 k=4 batch=1 cores=1 cond=100 mode=aiv
+[result] attempt=1 wall_ms=351.1  sol_worst_rel=3.298e-06 margin=0.013 bad_sol=0  res_worst_rel=1.718e-07 margin=0.001 bad_res=0  => PASS
+[summary] PASS

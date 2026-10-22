@@ -1,0 +1,38 @@
+{
+ "vp": "VP-614",
+ "verdict": "PASS",
+ "evidence": [
+  "J1 4 文件已落 variants/W25-V614-n200tile/，源=目标 md5 逐文件一致：kernel 44f062bdd6be852662dae8296663432c(168803B) / tiling.h ed1cec1671d6c0a717884a3cc7a71059(428B) / tiling_key.h c6c571dd0ab2d307eeca93a2df4fa32b(320B) / host 3ff5efbe5464a7ee699775c6f6a66d36(4442B)：见 evidence/j1-landing.md",
+  "J2 语法编译 rc=0：g++ -std=c++17 -fsyntax-only（INC=tikicpulib+tikcfw+asc，DEF=ASCENDC_CPU_DEBUG/__CCE_KT_TEST__/__NPU_ARCH__=2201，A=/home/wzh/go/ascend/cann-9.0.0）→ KERNEL_RC=0 HOST_RC=0，0 error；kernel log 411 行全为框架头 warning，host log 0B：evidence/j2-build.md + build-kernel.log + build-host.log",
+  "J3 diff 审计：底 md5 复核 = 936c99bc07bfcf0d9e929e7e260d529c (166024B) ✓；变体 kernel 44f062bd (168803B)；diff -u → hunks=5 added=76 deleted=33，5 处全部在 TfCtx 字段 / M1DTridiagGm 两趟块搬 / Process 的 aRows=32+blkRows+UB 守护 / InitBuffer(tBkt) / TfCtx 传参；host md5 3ff5efbe 与底 linalg_eigh_host.cpp 逐字节相同（0 diff）。5 条 tf_* 删除行经逐条对照均为「行号索引重命名搬入新循环体」（ob=rowBase+r*rowSlots, i≡i0+r），行内 j 仍升序、行间无依赖 ⇒ 数值路径零改动：evidence/j3-diff-audit.md + n200tile-vs-n200opt.diff + j3-diff-audit.json/.py",
+  "J3 DMA 计数（运行时求值）：n=200 BR=80（reserved=51328, avail=137088, 137088/1600=85→80）；tridiag 59,697→1,068、bkt 398 未改、A搬入/Q回写 25→7，总计 60,147→1,482 = 40.59×；n=256（附带）98,493→2,670（BR=56）= 36.89×",
+  "J4 本地数值（变体 kernel，EXTRA_DEF=-DEIGH_KERNEL_PATH=.../variants/W25-V614-n200tile/op_kernel/linalg_eigh.cpp）：bash work/dstedc/sim/run.sh 200 1 0 5 → PYTHONPATH=/home/wzh/go/pylibs python3 work/dstedc/sim/check_sim.py → pr_V=1.000000 mism=0/40000 反号列=0/200 λ_relmax=6.068e-08 PASS，与 VP-608 记录一致；附带 seed=1 → pr_V=0.995075 mism=197/40000 反号列=1/200，与 N200OPT 逐位相同；UB 实占 44,832 floats=179,328B≤188,416B。证据 evidence/j4-sim.md",
+  "J5 submit-candidate：/home/wzh/go/cannjudge/eigh/work/m4-compute-apply-20261016/cannlab-kit/variants/W25-V614-n200tile（4 文件），可经 `bash variants/switch-variant.sh W25-V614-n200tile` 切入 submit/code；switch-variant.sh 列表已识别该变体，host needGmWs=n>50&&n<=200；compliance_check.py rc=0（规则1/2/3=0 违规）；期望判读表 evidence/j5-readout.md：12/12 Fail⇒关闭该线(dead_end)、pr 非 0⇒记录 time、先验预期 per-case 115-120s/整批 405-420s 仍超墙(181-412s)"
+ ],
+ "artifacts": [
+  "instances/VP-614/evidence/j1-landing.md",
+  "instances/VP-614/evidence/j2-build.md",
+  "instances/VP-614/evidence/build-kernel.log",
+  "instances/VP-614/evidence/build-host.log",
+  "instances/VP-614/evidence/j3-diff-audit.md",
+  "instances/VP-614/evidence/j3-diff-audit.json",
+  "instances/VP-614/evidence/j3-diff-audit.py",
+  "instances/VP-614/evidence/n200tile-vs-n200opt.diff",
+  "instances/VP-614/evidence/j4-sim.md",
+  "instances/VP-614/evidence/j4-sim-n200-seed5.txt",
+  "instances/VP-614/evidence/j4-sim-n200-seed1.txt",
+  "instances/VP-614/evidence/j5-readout.md",
+  "instances/VP-614/evidence/j5-submit-candidate.json",
+  "instances/VP-614/notes.md"
+ ],
+ "cost_tokens_est": 0,
+ "notes": "本实例只做「打包 + 编译 + diff 审计 + 本地数值 + 判读表」，未提交平台（纪律1）。J1-J5 全绿 ⇒ PASS，但 PASS 的含义是「gate 可提交候选就绪」，不是「真机有分」：先验整批 405-420s 仍超 181-412s 墙，且 n=200 seed=1 pr_V=0.995075（继承自 N200OPT 的既有数值缺陷），故真机 1 发最可能给 12/12 Fail ⇒ 该线（tridiag DMA 增量）应按判读表关闭。VP-608 evidence 记 kernel 154,991B 与当前 168,803B 不符，已核当前文件全部改动标记均为 [W24-VP608]、host md5 与 vN200opt 逐字节相同，判为 VP-608 记录笔误，不影响实现同一性。",
+ "exploration": {
+  "node_id": "w25-e9-n200tile",
+  "parent": "eigh:vp-608-nlargen-gm",
+  "status": "done",
+  "summary": "eigh n=200 分块变体 W25-V614-n200tile 打包为 gate 候选：底 vN200opt(936c99bc)+R=80 行块搬，diff 5 hunk、数值核心零改动；tridiag DMA 59,697→1,068，batch 总 60,147→1,482(40.6×)，UB 179,328B；编译 rc=0、compliance 0 违规；b=1 seed=5 pr_V=1.0(0/40000)、seed=1 0.995075 同基线⇒块搬不改数值。整批预期 405-420s 超 181-412s 墙，真机 12/12 Fail⇒关闭 tridiag DMA 线。",
+  "card": "explore/eigh/w25-e9-n200tile.md"
+ },
+ "submit_variant": "W25-V614-n200tile"
+}

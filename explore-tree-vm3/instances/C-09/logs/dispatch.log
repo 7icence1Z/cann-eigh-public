@@ -1,0 +1,23 @@
+===== 2026-10-18T13:36:55+08:00 dispatch C-09 =====
+C-09 已完成，`verdict = PASS`。
+
+## 结论
+`/home/wzh/go/verimode3/instances/C-09/result.json` 已落盘（4329 B，`json.tool` 校验通过），五条判据逐条命中。
+
+## 关键证据
+
+| 判据 | 结果 |
+|---|---|
+| 1 改动要求 | `code/op_kernel/linalg_lstsq.cpp` 的 `Process()` 中 `for (b=blk; b<mBatch; b+=mUsed)` 整体删除，替换为 `if (blk < mBatch) { PRINTF("P1"); SolveOne(blk,...); PRINTF("P9"); }`，diff **+6/-3** |
+| 1b 硬性 | `grep -c PRINTF` = **7**（P0/P1/P2/P3/P4/P5/P9 全部保留）；`tsum_add`/alpha/beta/回代/residuals 零改动 |
+| 2 合规 | `compliance_check.py` **EXIT=0**，输出“✓ 提交红线（规则1+规则2）0 违规，可提交。” |
+| 3 两档 | `[c09/b4] ... sol_worst_rel=2.119e-06 => PASS`；`[c09/b3] ... sol_worst_rel=2.086e-05 => PASS` |
+| 4 CHANGELOG | `$V/CHANGELOG.md`（4258 B）含改动摘要/★前提/两档结果/真机预期/falsifies |
+
+## 两个必须说清的点
+
+1. **前提已核实并写入 CHANGELOG**：`op_host/linalg_lstsq.cpp:45-48` 是 `used = min(batch, cores)` 且 `SetBlockDim(used)`，所以 `mUsed == blockDim == min(batch,cores)`，`batch <= blockDim` 时与循环版等价；**`batch > blockDim` 会漏 `[blockDim, batch)` 的 batch**（本平台两档不触发）。
+2. **本地 PASS 的证明边界**：两档本身就是“每核 1 batch”的良态（b4 `blkNum=4`、b3 `blkNum=3`），循环版在此也只迭代一次 ⇒ 本地 PASS 只证明“去循环后数值同档、每核恰好进 SolveOne 一次”（`P1/P9` 逐 b 计数各 1 次），**不能**据此断言真机病根已除；最终判定要靠真机 pr 与 P1–P9 打点。此点已写入 `falsifies`。
+
+未调用任何提交接口，写入范围限于 `instances/C-09/` 与 `/tmp/vm3-C-09-lane/`、`/tmp/vm3-lane/`；每步检查过 `STOP`，全程不存在。
+===== 2026-10-18T13:38:09+08:00 exit rc=0 =====

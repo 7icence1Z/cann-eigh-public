@@ -1,0 +1,29 @@
+{
+  "vp": "VP-110",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 diff 单变量：`cd /home/wzh/go/cannjudge/lstsq && diff -ru submit/code work/W13-V172-noinline/code` → 1 个文件、1 个 hunk，唯一改动为 op_kernel/linalg_lstsq.cpp:101 `__aicore__ inline void SolveOne` → `__aicore__ __attribute__((noinline)) void SolveOne`（evidence/J1-diff.txt，diff_rc=1）",
+    "J2 编译门禁：`VM3_VP=VP-110 LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-110-build bash local/cpu_sim/_tmp_build_W13-V172-noinline.sh --build-only` → BUILD_RC=0，日志 [2/3] 编译 → [3/3] --build-only 跳过运行（evidence/J2-build.log）",
+    "J3 全写仿真：`... _tmp_build_W13-V172-noinline.sh --m=32 --n=16 --k=4 --batch=4 --cores=4` → RUN_RC=0，不崩；[result] bad_sol=0 bad_res=0 => PASS（evidence/J3-fullrun.log）",
+    "J3 部分写计数律（/tmp 探针 harness，复制 cpu_sim_main.cpp 加 --launchcores/--sentinel，不改 work/submit）：`--batch=4 --cores=4 --launchcores=1 --sentinel=-777` → [sentinel] sGM_remaining=192 of 256；[result] bad_sol=192 ⇒ 未写元素数 3*16*4=192 与 bad_sol 精确相等（evidence/run_launch1.log）",
+    "J3 部分写二次核对：`--launchcores=2 --sentinel=-777` → sGM_remaining=128、bad_sol=128（=2*16*4）（evidence/run_launch2.log）；全写 sentinel 对照 `--launchcores=4` → sGM_remaining=0 (written=256)、bad_sol=0 => PASS（evidence/run_full_sentinel.log）",
+    "J4 无新增 UB 越界：`python3 instances/VP-110/evidence/J4-bounds_check.py` → shape combos=6x5x5x4, index checks=10120, violations=0；变体未改动任何 SetValue/GetValue/DataCopyPad，逐点上界推导见 evidence/J4-J5-notes.md；运行时 npuchk 15M、日志无越界/异常（J3-fullrun.log）",
+    "J5 判读：基线真机 12 case pass=1/12（c0 pr=1.0、c2 pr=0.7516276、其余 0）。若本变体真机 pr 分布显著优于基线（失败 case 出现 pr>0 或 pass 数增加，c0/c2 不退化）⇒ 内联导致的寄存器/UB 跨批复用是根因（J1 已证唯一变量为 noinline）；若与基线逐 case 完全一致 ⇒ 该假设被排除；若劣于基线或编译/运行失败 ⇒ noinline 引入额外风险、不可作根因判据、应回退"
+  ],
+  "artifacts": [
+    "instances/VP-110/evidence/J1-diff.txt",
+    "instances/VP-110/evidence/J2-build.log",
+    "instances/VP-110/evidence/J3-fullrun.log",
+    "instances/VP-110/evidence/run_launch1.log",
+    "instances/VP-110/evidence/run_launch2.log",
+    "instances/VP-110/evidence/run_full_sentinel.log",
+    "instances/VP-110/evidence/J4-bounds_check.py",
+    "instances/VP-110/evidence/J4-bounds.txt",
+    "instances/VP-110/evidence/J4-J5-notes.md",
+    "instances/VP-110/evidence/cpu_sim_main_partial.cpp",
+    "instances/VP-110/evidence/build_partial.sh",
+    "instances/VP-110/evidence/run_partial.sh"
+  ],
+  "cost_tokens_est": 12000,
+  "notes": "只读复核，未修改 work/ 与 submit/，未做任何平台提交。J1 单变量（1 文件 1 hunk）；J2 变体 KERNEL_SRC 编译 rc=0；J3 全写 PASS，部分写计数律在 launchcores=1/2 下精确成立（bad_sol=192/128 = 未写元素数），并以 sentinel=-777 预填证明全写时 256/256 元素均被覆盖（排除 golden 近零导致的假通过）；J4 参数化枚举 10120 项 0 违规；J5 判读已写死三种分支。唯一保留：J3 的'部分写'需 /tmp 改版 harness（--launchcores），原 harness 的 usedCores 恒等于启动核数、无法直接制造部分写；该改动只在 /tmp 与 evidence 副本中，未触碰项目树。"
+}

@@ -1,0 +1,40 @@
+{
+  "vp": "VP-508",
+  "node_id": "g08-fullff",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 OK — 底目录 /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code 的 op_kernel/linalg_lstsq.cpp md5 实测 = 9bc6c9bbe9a8c5cebe7b99206bc5a031（与门槛一致）。建 work/W23-V508-fullff/code（6 文件全量 cp：2×CMakeLists.txt + op_host/linalg_lstsq.cpp + op_kernel 3 头/源）。先删底 L334-338 的「列均衡 + 只置 nk-1=0」块，diff 只命中该 3 行删除（evidence/diff_J1_only.patch）。此后全部改动只落 op_kernel/linalg_lstsq.cpp：diff -r 底/code vs 变体 只有这一个文件不同，op_host 与 workspace 布局零改动（evidence/diff_final.patch，+265/-42 行，改动全部集中在 op_kernel/linalg_lstsq.cpp）。删除行逐条核对 = 被 two-float 版本替换的旧 f32 实现（ss/vtv/alpha/v0/v_hat、3a、3b、3c 对角、回代 xj 与 x_i 更新、反缩放）+ 置 0 三行，无其它删除。",
+    "J2 OK（a/b/c/d 全覆盖）— 新增 two-float(DF) 原语：twoSum/quickTwoSum/twoProd(Dekker, split=4097)/dfAdd/dfSub/dfMul/dfDiv/dfSqrt，一篇 (hi,lo) 双 f32 ≈ 48 bit 尾数。(a) AT 变换列以 hi(GM 列主序镜像)+lo(UB 常驻，n*mp floats) 双路读写：3a 每次更新读 (ch,cl)、twoProd(vh,wh) 补 vh*wl+vl*wh、dfSub 得 (nh,nl)，hi 写回 GM、nl 经 two-sum 归一（quickTwoSum）后写回 lo 缓冲，跨列不再降级到 f32。(b) 反射器构造全 DF：ss/vtv 用 twoProd(vh,vh)+2*vh*vl 逐项累加到 DF 和，nrm/nv 用 dfSqrt（f32 sqrt + (a-nh²)/(2nh) 一阶修正），alpha 与其 lo 同号、v0=a0-alpha 用 dfSub，v_hat=col*invv 用 dfDiv(1,0/nv)+dfMul。(c) 回代 xj=C_jj/R_jj 用 dfDiv（含 R_jj 的 lo），x_i-=R_ij*xj 用 twoProd+dfSub，反缩放 x=(y_hi+y_lo)*dfDiv(1,0/s_j) 用 dfMul。(d) B 列（C 路径）与 3a 同构，lo 走独立 ubBtLo。另：1b 列缩放也走 twoProd（否则 AT 一写 GM 只剩 24 bit）。",
+    "J2 存储位置决策（对 planner 方案的偏离，理由已量化）— planner 提议扩 workspace 加 lo 区并同步改 host/harness；但 CPU 仿真 harness 的 wsBytes 在 local/cpu_sim/cpu_sim_main.cpp:241 硬编码为 (2n+2k)*mp*batch*4+1024，且项目树只读 ⇒ 扩 GM 会让仿真 OOB（或被迫改只读树）。改为 lo 全部 UB 常驻（不扩 workspace、host 零改动）：lo 占用 (n+k+1)*mp floats，Printf 实测 n=64→34KB、n=96→75KB、n=128→133KB，加现有约 15KB 均 < 192KB UB。Init 里按 dfUbFloats*4+16KB<=160KB 门控，超限（如 n=256）自动退化回 f32 路径。",
+    "J3 OK — bash tools/build_variant.sh .../W23-V508-fullff/code VP-508 --build-only rc=0（evidence/build.log）。仿真 --cores=1：m=128 n=64 k=4 batch=1 → margin=0.001 bad_sol=0 / bad_res=0 => PASS（evidence/sim_v508_m128.log）；m=192 n=96 k=4 batch=1 → margin=0.001 bad_sol=0 => PASS（evidence/sim_v508_m192.log）。J2 要求的 n=128 也补测：m=256 n=128 k=4 → usedf=1 loKB=133，margin=0.001 PASS（evidence/sim_v508_m256n128.log）。三个 shape 的 P0b 均 usedf=1，确认全链启用。",
+    "J4 OK — 用打了 --dump 补丁的 /tmp harness 副本（evidence/patch_cpu_sim_dump.py + run_dump.sh，只改 /tmp 副本）跑三版本（base=V228 原样 / prev=V228 去置0 / v508）× 两 shape，逐元素比对（evidence/sim_three_versions.log、margin_table.txt、analyze_dump.py、dump/）。m=128 n=64：nk-1(255) err/lim 0.004255→0.000034，降 125.37x（门槛 10x）；其余 255 个元素 217 更小 / 28 相同 / 10 变大（最大 0.00025→0.00085，仍 <0.001），匹配→不匹配翻转 0，全局 worst 0.041859→0.000850。m=192 n=96：nk-1(383) 0.003584→0.000238，降 15.07x；其余 351/26/6，翻转 0，全局 worst 0.088613→0.000829。两 shape bad_sol=0/bad_res=0。base（置 0 版）nk-1 ratio 9815/9833、bad_sol=1，作为对照说明 prev 的 0.0043 已是「去置0」后的基线。",
+    "J5 未触发（全链可行，无需最小可行子集）— 性能：-O0 CPU 仿真 wall_ms prev 3520.6/7476.4 → v508 3545.9/7604.6（+0.7%/+1.7%），算法结构（O(mn²) 标量 QR）与 DMA 次数未变，只是标量运算从 1 次 mul+sub 变成 ~10 次 flop。UB：lo 实测 34/75/133KB（n=64/96/128）+ 现有约 15KB，均 < 192KB。因此没有「收益不足需裁剪」的情形；退化门控只作 n>128 大 shape 的 UB 保护，已用 m=256 n=256 实测：P0b usedf=0 loFloats=66816（buffer 实占 8 floats）、margin=0.369 bad_sol=0 bad_res=0 => PASS，证明退化路径不越界（evidence/sim_v508_m256n256_usedf0.log）。退化路径仍是 DF 运算（lo 恒 0），故 wall_ms 45.6s 不缩短 —— 有优化空间但非本节点目标。"
+  ],
+  "artifacts": [
+    "instances/VP-508/result.json",
+    "instances/VP-508/notes.md",
+    "instances/VP-508/evidence/diff_J1_only.patch",
+    "instances/VP-508/evidence/diff_final.patch",
+    "instances/VP-508/evidence/build.log",
+    "instances/VP-508/evidence/sim_v508_m128.log",
+    "instances/VP-508/evidence/sim_v508_m192.log",
+    "instances/VP-508/evidence/sim_v508_m256n128.log",
+    "instances/VP-508/evidence/sim_v508_m256n256_usedf0.log",
+    "instances/VP-508/evidence/sim_three_versions.log",
+    "instances/VP-508/evidence/margin_table.txt",
+    "instances/VP-508/evidence/analyze_dump.py",
+    "instances/VP-508/evidence/patch_cpu_sim_dump.py",
+    "instances/VP-508/evidence/run_dump.sh",
+    "instances/VP-508/evidence/dump/",
+    "code: /home/wzh/go/cannjudge/lstsq/work/W23-V508-fullff/code"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "verdict=PASS：整链 two-float（AT/BT 变换列 hi/lo 双路 + 反射器补偿 + 回代/反缩放 DF）把 nk-1 的 err/lim 在两个规定 shape 上降 125x / 15x，且没有任何非 nk-1 元素从匹配翻到不匹配；同时两个 shape 均 bad_sol=0/bad_res=0，全局 worst margin 从 0.042/0.089 降到 0.00085/0.00083（-50x/-100x）。这与 VP-507（单点乘积补偿，107/150 个元素变差、cond=1e4 上 PASS→FAIL）形成直接对照：收益必须来自「跨列不量化」，即 lo 必须常驻，且反射器本身也必须是 48 bit。192x96 的 15.07x 已接近 f32 输出网格下界（|x[nk-1]|≈59，0.5ulp≈3.5e-6，实测 err 1.42e-6），继续加深表示不会再有量级收益。未提交平台；只写 instances/VP-508、/tmp/vm3-VP-508-*、work/W23-V508-fullff/。",
+  "exploration": {
+    "node_id": "g08-fullff",
+    "parent": "n-qr-err",
+    "status": "dead_end",
+    "summary": "全链 two-float（AT/BT hi/lo 双路 + 反射器 + 回代）本地对 f64 golden 把 nk-1 margin 降 125x/15x 且无元素翻转，但**真机反证**：V508 不置 0 时 11 个 case 全 0；V508+置 0 时 c0 60/64（V228 63/64）、c2 2304/3072（V228 3042）⇒ two-float 让所有非 nk-1 元素变差 ｜死因：平台 golden 是纯 f32 结果；two-float 偏离 golden（真机实测，置信 0.95）",
+    "card": "explore/lstsq/g08-fullff.md"
+  }
+}

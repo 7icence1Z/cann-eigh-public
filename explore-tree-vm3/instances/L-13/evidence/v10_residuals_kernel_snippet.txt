@@ -1,0 +1,35 @@
+        // ---------- 5) residuals（仅 m>n）：Σ_{i=n}^{m-1} (B_i - A_i·X)² ----------
+        //   用 AT0/BT0（原始矩阵的列主序副本）逐列累加，不走 QᵀB 尾部公式
+        if (mA > mN) {
+            AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
+            for (uint32_t i = mN; i < mA; ++i) {
+                ubC.SetValue(i, 0.0f);          // ubC 作累加器
+            }
+            for (int32_t c = (int32_t)mK - 1; c >= 0; --c) {
+                for (uint32_t i = mN; i < mA; ++i) {
+                    ubC.SetValue(i, 0.0f);
+                }
+                for (uint32_t j = 0; j < mN; ++j) {
+                    const uint64_t colA = at0Base + (uint64_t)j * mMp;
+                    AscendC::DataCopyPad(ubCol, mWs[colA], cpCol, pad0);
+                    AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                    AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+                    const float xj = ubSol.GetValue((uint64_t)j * mK + (uint32_t)c);
+                    for (uint32_t i = mN; i < mA; ++i) {
+                        ubC.SetValue(i, ubC.GetValue(i) + ubCol.GetValue(i) * xj);
+                    }
+                }
+                const uint64_t bCol = bt0Base + (uint64_t)c * mMp;
+                AscendC::DataCopyPad(ubCol, mWs[bCol], cpCol, pad0);
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+                float ss = 0.0f, ssC = 0.0f;
+                for (uint32_t i = mN; i < mA; ++i) {
+                    const float r = ubCol.GetValue(i) - ubC.GetValue(i);
+                    tsum_add(ss, ssC, r * r);
+                }
+                ubV.SetValue(0, ss + ssC);
+                AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+                AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+                AscendC::DataCopyExtParams cp1(1, (uint32_t)sizeof(float), 0, 0, 0);
+                AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c], ubV, cp1);

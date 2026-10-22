@@ -1,0 +1,42 @@
+===== 2026-10-18T09:20:36+08:00 dispatch L-14 =====
+===== 2026-10-18T10:16:54+08:00 dispatch L-14 =====
+===== 2026-10-18T10:21:23+08:00 exit rc=1 =====
+===== 2026-10-18T10:21:23+08:00 dispatch L-14 =====
+===== 2026-10-18T10:25:51+08:00 exit rc=1 =====
+===== 2026-10-18T10:25:53+08:00 dispatch L-14 =====
+===== 2026-10-18T10:30:22+08:00 exit rc=1 =====
+===== 2026-10-18T11:45:19+08:00 dispatch L-14 =====
+**结论：PASS**（L-14 的假设成立）
+
+## 三条判据与证据
+
+**1) 代码路径核对**
+- `submit/code/op_kernel/linalg_lstsq.cpp` 中 `mResGm` 仅出现 3 处：`:41`（在 `Init` 内绑定指针）、`:321`（写入）、`:335`（声明）。
+- 唯一写入语句 `:321 AscendC::DataCopyPad(mResGm[...])` 整体位于 `:289 if (mA > mN) {` 块内，块外没有对 residuals 的任何写入。
+- `Init` 只调用 `SetGlobalBuffer`（`:41`），而该实现（`kernel_tensor_impl.h:1169-1191`）只是给指针字段赋值，并不会解引用 buffer ⇒ 即使 residuals 是空张量或 `nullptr`，`Init` 也不会崩溃。
+- host 侧 `residuals` 被声明为 `OPTIONAL` 输出（`op_host/linalg_lstsq.cpp:84`），`InferShape` 仍为空实现。
+
+**2) 仿真 `--m=64 --n=64 --k=4` 与 numpy 对拍（residuals 不参与）**
+
+| 实验 | 结果 |
+|---|---|
+| 任务书官方入口 `build_and_run_lstsq.sh --m=64 --n=64 --k=4` | `sol_worst_rel=5.767e-04 bad_sol=0 bad_res=0 => PASS`（m==n 时 harness 的 `if (a.m > a.n)` 残差比较段不执行） |
+| NaN 哨兵 `--res-sentinel=1`（rGM 预填 `0x7fc00000`） | `branch=m==n checked=12 changed=0 => RES_UNTOUCHED` |
+| 对照 `--m=68 --n=64` | `branch=m>n checked=12 changed=4 => RES_WRITTEN`（证明哨兵能检出写入） |
+| 真空张量 `--res-null=1`（residuals 传 `nullptr`） | `exit success`，solution `PASS`，无崩溃/无 507035 |
+| numpy 对拍（`--case-raw` + `--sol-out`） | `max_abs_err=3.836e-06 bad=0/256 PASS`；numpy 侧 `residuals.shape=(0,)`，印证“m=n 时为空张量”的契约 |
+
+**3) 判定**：PASS
+
+## 产物
+- `instances/L-14/result.json`（`json.tool` 校验通过）
+- `instances/L-14/evidence/`：`01-codepath.txt`、`02`–`07` 各实验日志、`patch_sim.py`/`mk_case.py`/`cmp_numpy.py`/`run_app.sh`/`codepath.sh`
+- `instances/L-14/notes.md`：测法、坑、复现命令
+
+## 坑与边界
+- `res_worst_rel=0.000e+00 / bad_res=0` 在 m==n 时**只表示没比较**，不能单独当证据——所以补了哨兵与 nullptr 两个实验。
+- 直接跑 `app_cpu` 会缺 `libascend_hal.so`，必须先 `source $ASCEND_HOME_PATH/set_env.sh`。
+- 系统 `python3` 无 numpy，本机可用的是 `/home/wzh/cuda-venv/bin/python`。
+- 全程未提交平台、未改项目树（`cpu_sim_main.cpp` 的探针只打在 `/tmp/vm3-L-14` 副本；`submit/` 的 kernel md5 与原件一致），检查过 `STOP` 不存在。
+===== 2026-10-18T11:47:57+08:00 exit rc=0 =====
+[dispatch] 清理转储 97M  /tmp/vm3-L-14/build-probe/npuchk

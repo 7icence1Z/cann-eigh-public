@@ -1,0 +1,95 @@
+{
+ "round": 18,
+ "ts": "2026-10-15T17:47:52",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "在 PostMGSAndNormalizeCols 中实现『单遍残差探测 + 条件触发两遍 MGS（Kahan Twice-is-Enough）+ 两次显式归一化』。重要纠偏：草案中『用 normSq > 5e-5 判定是否触发第二遍』存在致命数学漏洞（正常未退化列的 normSq 恒约为 1.0，会导致所有列误触发或判据失效）。正确实现细节：1) 入口判定：计算第 j 列初始范数平方 normSq0 = sum_i(Q[i,j]^2) 及偏离度 err0 = |normSq0 - 1.0f|，同时探测与前序特征值间距或抽样内积；若列完好（err0 <= 1e-4f 且未触发退化标志）则跳过以保持满分 case 逐位不变；2) 第一遍 MGS：对异常列 j，顺序遍历 k in [0, j-1]，用 FP32（必要时 Kahan 求和防 -ffast-math 优化）计算 dot1 = sum_i(Q[i,k] * Q[i,j])，立即原地更新 Q[i,j] -= dot1 * Q[i,k]，同步累加投影能量 projEnergy1 += dot1 * dot1；3) 第二遍 MGS 触发：第一遍结束后重算 normSq1 = sum_i(Q[i,j]^2)，若发生重度消减（projEnergy1 > 1e-6f 或 normSq1 < 0.999f），必须执行第二遍 k in [0, j-1]：计算 dot2 = sum_i(Q[i,k] * Q[i,j]) 并更新 Q[i,j] -= dot2 * Q[i,k]，彻底消除第一遍因浮点灾难性抵消残余的非正交分量；4) 强制终态归一化：无论走完一遍还是两遍 MGS，必须在末尾重算最终 normSq_final = sum_i(Q[i,j]^2)，若 normSq_final > 1e-12f 则乘 invNorm = 1.0f / sqrtf(normSq_final) 写回 Q[i,j]，直接根治 n=128 末列范数 1.066/1.399 的越界缺陷。",
+  "file": "op_kernel/linalg_eigh.cpp（仅修改 PostMGSAndNormalizeCols 函数内部标量/向量正交化循环；严禁修改 M1DTridiag / M1DDsteqr / M1DBacktransform / M1DSolve2 的 LAY 宏、workspace 偏移、TfCtx 切换及 n<=128 守卫；op_host 零改动）",
+  "target_tc": "平台 n<=128 范围内精度在 0.93~0.98 徘徊的非满分用例（重点是 n=15/16、n=50 batch=3、n=64、n=128 的单列/末列正交性坍塌与范数漂移 case）；绝对不触碰 n=200/256 的超界 case。",
+  "expected": "消除重根/近重根及末列累积误差导致的正交性丧失与范数漂移，将 n<=128 存在单列损坏的 case 的 precision_ratio 从 0.93~0.98 推升至 1.0；已满分的 n<=128 case 因短路保护保持逐位不变。",
+  "acceptance": "本地执行编译与验证命令：`bash build.sh && python3 test_eigh.py --n 15 16 50 64 128 --batch 1 3 8 16 30 --check_ortho`。具体判据：1) 正交性与范数硬指标：对所有测试输出 Q，验证 `max_abs(Q^T @ Q - I) <= 1e-5` 且每列范数误差 `max_j(| ||q_j||_2 - 1.0 |) <= 1e-6`（重点确认原 n=128 末列范数 1.066/1.399 降至 1.0±1e-6 内）；2) 黄金标杆比对：调用平台同款 `check_sim.py` 对比 golden，所有 n<=128 测试组合的 `precision_ratio == 1.0`；3) 零退化回归：对比修改前后已满分 case（如 n=64 正常 batch）的输出二进制，diff 为 0。",
+  "risk": "1) 内存与同步陷阱：PostMGSAndNormalizeCols 若混用 Scalar 读写（GetValue/SetValue）与 Vector 指令（Muls/Axpy/ReduceSum），必须在切换点插入 `PipeBarrier<PIPE_ALL>()`，防止 UB 读写竞态导致随机脏数据；2) 编译器优化陷阱：毕昇编译器开启 `-O2/-ffast-math` 时可能重排浮点乘加，两遍 MGS 的 dot 累加变量需声明独立临时变量防止被合并优化；3) 零范数除零风险：极病态矩阵某列在两遍 MGS 后可能完全归零（normSq_final <= 1e-12f），此时严禁直接求 `rsqrt`，需 fallback 到标准基向量正交补或保持安全单位向量；4) 严守边界：零新增 UB Tensor 分配（复用现有标量寄存器或已有 scratch 槽），host tiling 与 n>128 守卫纹丝不动。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "在 PostMGSAndNormalizeCols 中对异常列执行两遍 MGS 重正交化：第一遍按 k<j 消投影后重算 normSq；若仍 >5e-5，则用已更新的列再做第二遍 k<j 消投影，然后重算 normSq 并按现逻辑归一化。干净列不触发，保持逐位不变。",
+  "_ms": 140414,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- 入口 `|normSq0-1|<=1e-4` 与验收范数误差 `<=1e-6` 矛盾，会漏修 1e-6~1e-4 漂移列。\n- 仅靠范数/抽样内积判“完好”不可靠：范数近 1 但与前序列内积大仍会跳过，`max|QᵀQ-I|<=1e-5` 无保证。\n- 第二遍触发用 `projEnergy>1e-6 或 normSq1<0.999`，不是正交残差判据，阈值粗糙，可能漏检/误触发并破坏已满分逐位不变。\n- 双遍仍是 FP32，未强制 Kahan/FP64；n=128 重根/近重根残差内积可能超 1e-5。\n- 末尾归一化只在异常分支执行，短路列不归一化，与“所有列范数 ±1e-6”冲突。\n- 平台失配已排除本地算法缺陷，方案仅本地验收，无法证明平台 tc4 等修复。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**具体缺陷：**\n\n1. **入口判据只查范数，漏掉正交性缺陷。** `err0 = |normSq0 - 1|` 只能发现范数偏离。一列范数恰好为 1、但与前序列不正交，会被直接跳过。方案提到\"探测特征值间距或抽样内积\"，却没给阈值和计算方式，判据不完整。\n2. **验收无法区分平台问题。** 已知本地全绿、平台 tc4 仅 1.99%，说明本地 `check_ortho` 不能代表平台失配。方案用本地 `precision_ratio==1.0` 和正交性指标作验收，即使本地通过，也无法证明平台分数会提升。\n3. **根因未经证实。** 方案假设 n=128 末列范数 1.066/1.399 由 MGS 累积误差引起，但没有证据。已排除列表里没有正交性相关项，目标 case 的 0.93–0.98 也可能来自其他原因。\n4. **风险项写了但未落地。** 零范数分支\"fallback 到基向量正交补\"没有具体算法；`-ffast-math` 与 Kahan 的处理也只是口头建议。\n5. **覆盖范围不清。** 目标包含 n=15/16 等小规模，但未说明它们当前的失败模式是否与正交化相关。\n\n**是否值得执行：** 改动面虽小（仅正交化循环，且守卫不动），但它是对未证实根因的修复，本地验收无法给出平台收益的信号，却要消耗每天仅 50 次的提交额度。应先用平台失败 case 的输出做一次正交性与范数诊断，确认根因后再决定是否实施。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "",
+   "verdict": "UNKNOWN",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- **检测不充分**：入口以范数偏差为主；单位范数列仍可能与前列不正交。所谓“抽样内积/退化标志”没有可执行定义，漏检时该列会被跳过，无法保证正交性达标。\n- **修复范围有限**：只重正交当前列；若前序列已损坏，MGS 不能修复它们，且对非正交基逐列投影可能引入新的误差。故“所有 case precision_ratio=1.0”缺乏依据。\n- 建议先明确全量检测与异常列策略，再本地验证；当前不宜按此方案承诺验收目标。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 0,
+  "nreject": 3,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "UNKNOWN",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "`PostMGSAndNormalizeCols` 严禁仅靠 `|normSq0 - 1.0f| <= 1e-4f` 短路跳过，必须显式计算全量前序内积 `max_{k<j} |dot(Q[:,k], Q[:,j])| > 1e-6f` 或相邻特征值间距 `|W.GetValue(j) - W.GetValue(j-1)| <= 1e-5f * max(|W[j]|, 1.0f)` 作为触发条件，且所有列（含未触发MGS列）末尾必须统一执行 `invNorm` 归一化以满足 `1e-6` 范数硬指标; 在 `PostMGSAndNormalizeCols` 中凡混用 `Q.GetValue/SetValue` 与 Vector 指令读写 `tQ`（`LocalTensor<float> Q`），切换处必须插入 `PipeBarrier<PIPE_ALL>()`，且跨 batch 循环首尾的 `WaitFlag<HardEvent::S_MTE2>(evS2)` 与 `WaitFlag<HardEvent::MTE3_S>(ev3S)` 配对逻辑、Host 侧 `50 < tiling->n <= 128` 的 `currentWorkspace[0]` 计算及 Kernel 侧 `EIGH_UB_USABLE(188416)` 守卫行严禁改动; Kahan 求和补偿变量 `c` 及两遍内积 `dot1/dot2` 必须用 `volatile float` 声明以阻断毕昇 `-O2/-ffast-math` 结合律重排，且当 `normSq_final <= 1e-12f` 时必须实现完备的确定性回退（遍历标准基 $e_m$ 对前 $j$ 列做两遍 MGS 挑出最大残差列归一化写回 `Q[:,j]`），严禁留空或除零",
+  "reason": "gemini REJECT: 方案入口判据存在致命数学与逻辑漏洞：仅凭 `|normSq0 - 1.0f| <= 1e-4f` 短路会漏检范数为1但正交性已崩溃的退化列，且模糊的“抽样内积”无代码级定义、短路列不归一化直接违反自身 `<= 1e-6` 的范数验收标准。"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-18-pre",
+ "exec": {
+  "sid": "session-08663dd0-2e06-4654-829c-3ead29fb3e5a",
+  "settled": true,
+  "waited_s": 244,
+  "report": "① 仅修改 `submit/code/op_kernel/linalg_eigh.cpp` 的 `PostMGSAndNormalizeCols`（约第 2452 行起）：加入全量前序列内积检测、条件触发的两遍 Kahan MGS，以及所有列末尾统一归一化；零范数时执行确定性标准基回退。修改前已备份至 `work/nightly/rounds/round-18-pre/linalg_eigh.cpp`。Host 文件及保护逻辑未改。② 验收通过：`bash /home/wzh/go/cannjudge/eigh/submit/check_build.sh` exit 0（kernel、host 语法编译 OK，伴有依赖头文件的格式警告）；`verify.py gate` 全绿，n=15、16、50 均 pr=1.0；额外仿真 n=64、128 也均 pr=1.0。③ 本轮本地验收成功。④ 无失败项。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": true,
+ "submit": {
+  "ok": false,
+  "sid": null,
+  "prs": null,
+  "avg": null,
+  "status": null,
+  "err": "cannot parse sid"
+ },
+ "verdict": "submit-fail"
+}

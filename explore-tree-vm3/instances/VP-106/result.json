@@ -1,0 +1,26 @@
+{
+  "vp": "VP-106",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 diff 单变量：`cd /home/wzh/go/cannjudge/lstsq && diff -ru submit/code work/W13-V141-printP0only/code` → 5 个 hunk、6 行删除、0 行新增（排除 ---/+++ 头后 `grep -cE '^\\+[^+]'`=0；`grep -cE '^-[^-]'`=6），删除行全部是 AscendC::PRINTF（P1/P9/P2/P3/P4/P5），唯一文件 op_kernel/linalg_lstsq.cpp，符合『只改一处、删 6 处打印』（evidence/j1_diff.txt）",
+    "J1 打印计数：submit 版 `grep -c PRINTF`=7，变体版=1（仅保留 L84 的 P0）；仿真日志中实际只出现 P0（每个 block 一行），无 P1/P9/P2/P3/P4/P5（evidence/j1_diff.txt、j3_sim_b4c4.log）",
+    "J2 编译门禁：`bash /tmp/vm3-VP-106-run/build_and_run_lstsq.sh --build-only`（脚本 KERNEL_SRC 指向 work/W13-V141-printP0only/code/op_kernel/linalg_lstsq.cpp）→ [3/3] --build-only，RC=0（evidence/j2_build.log）",
+    "J3 全写主用例：`bash /tmp/vm3-VP-106-run/build_and_run_lstsq.sh --m=32 --n=16 --k=4 --batch=4 --cores=4` → 4 核 4 batch 全写，`bad_sol=0 bad_res=0 => PASS`，RC=0，无崩（evidence/j3_sim_b4c4.log）",
+    "J3 第二档：`--batch=1 --cores=1` → P0 只打 1 行，`bad_sol=0 bad_res=0 => PASS`，RC=0（evidence/j3_sim_b1c1.log）",
+    "J3 部分写语义对照（/tmp 内独立副本，未改 work/）：把 Process 循环上界改为 `b < mBatch/2u` 后跑 `--batch=4 --cores=4 --retries=1` → `bad_sol=128`，恰等于未写 batch 元素数 2×n×k = 2×16×4 = 128（另有 bad_res=8 = 2×k），证明『写部分 batch ⇒ bad_sol==未写元素数』口径成立；据此反推本变体全部 batch 已写（evidence/j3_partial_b4c4.log）",
+    "J4 索引上界核对：16 个 SetValue/DataCopyPad 访问点逐项 ≤ 容量（ubRow 8n/8k、ubT max(8n,8k)、ubCol/ubC/ubV/ubX mMp、ubSol n*k、workspace mOffEnd=2n·mp·batch+2k·mp·batch 与 op_host L52-54 一致、mSolGm n·k·batch、mResGm k·batch+8、GM 输入 (b+1)mn/(b+1)mk）；变体未改任何索引表达式 ⇒ 无新增越界（evidence/j4_index_bounds.md）",
+    "J5 判读：若真机 pr=1（12 case 全 Pass）⇒ 删至只剩 P0 不改变数值结果，说明 v20『全删 PRINTF → RE』不是『少任一打印』的线性效应，而是全删引起的编译产物/布局阈值效应，梯度版不能替代 v20 结论；若真机 pr<1 或出现个别 case 失败/507035 ⇒ 结果对 PRINTF 布局敏感（6 处打印的编译器扰动即可改变数值/执行），支持『布局敏感』并应把打印位置作为独立变量逐个回加定位；若真机 pr 与基线（v20 前基线提交）逐 case 完全一致且无崩溃 ⇒ 打印在本平台对结果无因果影响，v20 的 RE 应归因于其它改动或平台侧"
+  ],
+  "artifacts": [
+    "instances/VP-106/evidence/j1_diff.txt",
+    "instances/VP-106/evidence/j2_build.log",
+    "instances/VP-106/evidence/j3_sim_b4c4.log",
+    "instances/VP-106/evidence/j3_sim_b1c1.log",
+    "instances/VP-106/evidence/j3_partial_b4c4.log",
+    "instances/VP-106/evidence/j4_index_bounds.md",
+    "instances/VP-106/result.json",
+    "instances/VP-106/notes.md"
+  ],
+  "cost_tokens_est": 6000,
+  "notes": "J1-J5 全部满足 => PASS（这是『判据全满足』的 PASS，不等于假设已被真机证实）。关键局限：本变体在本地 g++ -O0 + tikicpulib 功能仿真上与基线结构等价（只删打印，无性能计数、不重现 ccec 寄存器分配/指令布局），因此『PRINTF 布局敏感性』在本地结构性不可观测；本地能证明的只有：单变量合规、编译通过、数值行为与基线同档一致、无新增 UB。部分写对照（bad_sol=128）用 /tmp 副本完成，work/ 与 submit/ 未做任何修改；变体源码只读，实验脚本落在 /tmp/vm3-VP-106-run 与 /tmp/vm3-VP-106-partial。"
+}

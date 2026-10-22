@@ -1,0 +1,22 @@
+===== 2026-10-18T09:20:18+08:00 dispatch L-05 =====
+===== 2026-10-18T10:03:05+08:00 dispatch L-05 =====
+===== 2026-10-18T10:07:34+08:00 exit rc=1 =====
+===== 2026-10-18T10:07:47+08:00 dispatch L-05 =====
+===== 2026-10-18T10:12:16+08:00 exit rc=1 =====
+===== 2026-10-18T10:12:17+08:00 dispatch L-05 =====
+===== 2026-10-18T10:16:46+08:00 exit rc=1 =====
+===== 2026-10-18T11:36:14+08:00 dispatch L-05 =====
+## 结论
+
+**L-05 verdict = FAIL：假设被证伪**（`instances/L-05/result.json` 已保存，JSON 合法）。
+
+理由（三条判据全部有机器可判定证据）：
+
+1. **不存在 stride 不一致**：`linalg_lstsq.cpp` 里 `ubT.SetValue(c*Rt+r,…)`（L118）与 `DataCopyPad(…, ubT[c*Rt], {1,Re*4})`（L125）用的是**同一个** `Rt`；`Re=1..8` 时 `alignUp8(Re)≡8`，所以列排布与读取边界完全重合。
+2. **不越界**：`Re=1..8` 的 `ubT` 读写最大索引 = `(mN-1)*Rt+Re-1` = **120…127**，而 `InitBuffer` 容量 = 544 B = **136 floats**（排布区 128 + 32 B 尾巴），127 < 128；GM 侧 m=33 最大 632 < 640（`worst` 落 `i0=32,Re=1,c=15`），逐块枚举无一处 over。
+3. **末块 Re=1 无异常**：原版 m=33 PASS（`sol_worst_rel=5.223e-06`, `bad_sol=0`），m=32 PASS（`3.298e-06`），比值 1.58x，同量级。
+
+**加强项（反证）**：在 `/tmp/vm3-L-05-mut` 副本把 4 处 `ubT[c*Rt]` 改成 `ubT[c*Re]`（人为制造错位）后，m=33 立刻触发 `CheckTensorAlignment`（`start address is 548`，非 32 B）+ `bad_sol=64` FAIL；同一变异 m=32 仍 PASS（`Re=8` 时两者等价）。说明 harness 对该错位模式敏感，原版 PASS 是有效信号 ⇒ 真机 507035 不能由本假设解释。
+
+产物：`instances/L-05/{result.json, notes.md, evidence/}`（`analyze_ubt.py` + `ubt_index_analysis.json` + 4 份运行日志）。源树 `submit/` 的 kernel md5 未变（`a6e586e9…`），未提交平台，未触碰其它实例。
+===== 2026-10-18T11:38:09+08:00 exit rc=0 =====

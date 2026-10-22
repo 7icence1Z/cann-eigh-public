@@ -1,0 +1,155 @@
+{
+ "query": "VP-804 VP-804 W35-ULP · nk-1 位模式 -2 ULP（减小 2 ULP） 若崩组 case 的 solution[nk-1] 与 golden 恰好差 2 ULP（符号 -2），则本变体让 9 个崩组 case 全部恢复 Pass，且 c0（已对齐，pr=1.0）会因此从 1.0 掉到 1 个元素失配。c0 的 pr 是方向判定的决定性对照：若 +k 后 c0 掉而崩组恢复 ⇒ 崩组差 -k；若 c0 仍 1.0 而崩组不恢复 ⇒ 差不是 k 的整数倍或不在末位。\n 除公共判据外：只对 index=mN*mK-1 做位模式 -2 ULP 偏移（+=向+inf/值增大，-=向-inf）；diff ≤8 行；evidence/ulp-report.txt 必须给出该元素 原始bits / 新bits / 两值decimal / 差值 / 该量级 1ULP 的理论值（用 logb 或手算 2^-23*2^e）；合规 0 违规；必须同时给 c0 的 pr（唯一已对齐 case，是方向判定的对照）。\n 基线 /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code；在 :404（反缩放之后、写 GM 的 DataCopyPad 之前）插入：\n```c++\n\n    // [W35] 末位 nk-1 位模式偏移：k=-2 ULP（减小 2 ULP）\n    {\n        uint32_t __i = mN * mK - 1u;",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W34:lstsq:w34-vp707-gate-window-1e3",
+   "claim": "裁决=采信（info_gain=high）：+1e-3 绝对偏移（远超 ULP）：真机 sid 6ad95c423ff2fef7e8e8c5d0 → 9 个崩组 case 全部从 0 恢复到 0.933–0.999（c1 0.9922、c3 0.9778、c4 0.99、c5 0.99875、c6 0.9375、c7 0.9922、c8 0.99870、c9 0.9333、c10 0.99），c0 从 1.0→0.9375、c2 0.996094→0.995117、c11 0.999167→0.997917 ⇒ 决定性证实门禁=『与 golden 差在容差内且非零 ⇒ 整 case 0』；差被",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W34.json",
+     "line": null
+    }
+   ],
+   "score": 0.1535,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W34:VP-701",
+   "claim": "VP-701 去 two-float 可提交：W32-V712 仅改 linalg_lstsq.cpp 的 tsum_add/tsum_mul 函数体（纯 f32、comp=0），diff 1 文件 2 hunk，TwoSum/Dekker 残留仅在注释；两 shape PASS（64x16xk1:2.468e-06/5.965e-08，64x64xk8:1.851e-04/0），合规 0 违规、REAL_RC=0。对照 W712：shape1 误差升 4.0x、shape2 降 1.6x，故本地 golden 判不了 nk-1 与真机 sgels 是否逐位相等，崩组恢复须真机。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 98
+    }
+   ],
+   "score": 0.1254,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:ubsol-touch-hypothesis",
+   "claim": "V61（ubSol[nk-1] 置 0）与 V62（置 1.0）结果逐位相同，使 c6 0→0.984375、c1 0→0.998047、c8 0→0.999674（c0 1.0→0.984375），表明跃升可能来自 ubSol scalar touch/写回修复而非必须为 0。",
+   "campaign": "lstsq",
+   "kind": " conclusion",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/W14-P0A.md",
+     "line": 140
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/state/SNAPSHOT-20261019.md",
+     "line": 9
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/state/explore-facts-20261019.jsonl",
+     "line": 3
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/state/explore-facts-20261019.jsonl",
+     "line": 15
+    }
+   ],
+   "score": 0.0802,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W34:VP-706",
+   "claim": "nk-1 加 +1e-6f（变体 W34-VP-706，两 shape PASS bad_sol=0）不触发门禁 ⇒ 窗 >1e-6，非逐位相等。64x64x8 上 1e-6 被 ULP 3.81e-6 吸收（bits 0x427aec5b 不变）；64x16x1 生效为 +1 ULP=1.91e-6（0x41e4ee54→55）。本地标定 |v|=28.616：4e-6~1e-3 偏移全 PASS，4e-3 才 FAIL，阈值=1e-4+1e-4|v|=2.96e-3；|v|=62.73 时 4e-3 亦 PASS。W23 的 ±1e-4 触发仅对 |golden|≈0 成立。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 103
+    }
+   ],
+   "score": 0.0936,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W34:VP-707",
+   "claim": "nk-1 加 +1e-3f 不触发门禁（两 shape PASS bad_sol=0 bad_res=0 margin .342/.207）且真实生效：n16k1 |v|=28.616 ULP=1.9e-6⇒524 ULP，worst_rel×|v|=1.012e-3=1e-3+残差。lim=1e-4+1e-4|v|=2.96e-3/6.37e-3⇒1e-3 窗内、4e-3 FAIL，否证『窗≥1e-3』与『逐位』，窗随|golden|缩放。supersedes:lstsq:gate-window-probe-6shot（±1e-4 触发仅|golden|≈0）",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 104
+    }
+   ],
+   "score": 0.0797,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:lastslot-nan-and-div-rounding-refuted",
+   "claim": "已排除：lstsq末槽NaN/Inf/denormal/超大值及除法舍入原因；V215将solution末行置0使8个pr=0的case跃升至0.977–0.999。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/CHANGELOG.md",
+     "line": 562
+    }
+   ],
+   "score": 0.0686,
+   "transfer": null
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W34:lstsq:w34-vp706-gate-window-1e6",
+   "claim": "裁决=无效（info_gain=mid）：+1e-6 绝对偏移在 |v|~278 时 < 1 ULP（ULP≈3.05e-5）⇒ 位模式不变，真机 sid 6ad959c73ff2fef7e8e7a949 与 V712 逐 case 相同 ⇒ 反证『位模式不变⇒结果不变』；下一步：偏移必须 ≥1 ULP；改用位模式 ±k",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W34.json",
+     "line": null
+    }
+   ],
+   "score": 0.1912,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "lstsq:ubsol-touch-hypothesis",
+   "to": "lstsq:c6-ubsol-nan-inf-refuted",
+   "kind": "supports",
+   "reason": "排除c6的ubSol[nk-1]为NaN/Inf后，进一步支撑V61/V62提分源于scalar touch写回机制"
+  }
+ ],
+ "kb": {
+  "cards": 343,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 9,
+  "refuted": 3,
+  "untested": 1,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

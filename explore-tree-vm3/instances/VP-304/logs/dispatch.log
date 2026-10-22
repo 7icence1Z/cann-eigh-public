@@ -1,0 +1,33 @@
+===== 2026-10-19T17:11:02+08:00 dispatch VP-304 =====
+**VP-304 结论：FAIL**（J1/J2/J4 满足，J3 不满足——`n=64` 档精度变差 2.02x）。
+
+## 结果表
+
+| 形状（batch=1 或 b4） | V70（Householder） | MGS2 变体 | 倍数 |
+|---|---|---|---|
+| 32×16 k4 batch4 cores4 | 3.408e-05 | **8.349e-06** | **0.245x（改善 4.08x）**，bad_sol=0 / bad_res=0 |
+| 128×64 k4 b1 | 3.199e-04 | 6.449e-04 | 2.02x **变差** |
+| 256×128 k4 b1 | 2.021e-04 | **9.098e-05** | **0.45x（改善 2.22x）** |
+
+时间：MGS2/V70 = 1.22x / 1.58x / 1.60x。
+
+## 逐条判据
+
+- **J1 PASS**：`diff -ru` 只命中的是 `op_kernel/linalg_lstsq.cpp`；两个 hunk 分别是「QR 段整体替换」与「QR 后 R 拷回 AT + C 回填 BT」；回代段与 solution 写回段逐字节相同。
+- **J2 PASS**：`--build-only` rc=0；32×16/b4/c4 → `bad_sol=0 bad_res=0`。
+- **J3 FAIL**：两档中 `n=64` 档变差 2.02x（`6.449e-04` vs `3.199e-04`），按判据必须判 FAIL。
+- **J4 满足**：Householder 反射 `H=I-2v̂v̂ᵀ` **对合**（`H²=I`），V78 再作用一次得 `w2=-w1`，等价于撤销；MGS2 的 `q̂` 是 Gram-Schmidt 正交基，投影补 `P=I-q̂q̂ᵀ` **幂等**（`P²=P≠I`），第二遍在已更新列上重算 `r2≈0` 是残余校正——两者算符性质不同，**不是 V78 的重复应用**。
+- **J5 判读**：不支持「正交化精度是唯一根因」的单变量结论——MGS2 只在 b4 与 n=128 改善，n=64 反而变差；c11 代理形状（200×200 b3）因预算耗尽未跑，已在 result 中标注。
+
+## 关键实现坑（已写入探索卡）
+
+MGS 的剩余向量是**稠密**的：`i<j` 分量不为 0 且仍参与后续 dot，因此 R 不能像 Householder 那样挤进列低位。最终布局：AT 存完整向量、`R(i,j)` 暂存 AT0 列 j 的 `i<n` 区（残差段只用 `i>=n`）、`C=Qᵀb` 暂存 `ubSol` 后 QR 结束回填 BT。前两版直接给出 `1.8e+02 / 1.4e+02` 全错，离线 C++ 复刻也复现了同一错误。
+
+## 产物
+
+- `instances/VP-304/result.json`（合法 JSON，含 exploration 字段）
+- `instances/VP-304/evidence/`（diff、build、6 份仿真日志、3 份调试日志）
+- `instances/VP-304/notes.md`
+- `explore/lstsq/n04-mgs2.md`（死路卡：结论/死因/证据指针）
+- 变体：`work/W19-V304-mgs2/code`（kernel md5 `a123d4b628caa4af6c2a23e65c487eae`）；未提交任何平台接口。
+===== 2026-10-19T17:21:51+08:00 exit rc=0 =====

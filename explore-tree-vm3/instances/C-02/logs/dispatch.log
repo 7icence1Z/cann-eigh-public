@@ -1,0 +1,29 @@
+===== 2026-10-18T13:36:41+08:00 dispatch C-02 =====
+## 结论
+
+**C-02 verdict = PASS**（判据 1 / 1b / 2 / 3 / 4 全部满足），`result.json` 已落盘并通过 schema 校验。
+
+## 判据逐条证据
+
+| 判据 | 结果 | 证据 |
+|---|---|---|
+| 1 改动 | ✅ 首选方案 | `linalg_lstsq.cpp:101` → `__aicore__ __attribute__((noinline)) void SolveOne(uint32_t b,`；diff 仅 1 文件 +1/−1（2 行）。本地编译 rc=0、无 `ignored attribute` 告警 ⇒ 未触发“删 inline”退路 |
+| 1b 硬性 | ✅ | `grep -c PRINTF` = **7**；diff 只动签名，`tsum_add`/`alpha`/`beta`/回代/`residuals` 零改动 |
+| 2 合规 | ✅ | `compliance_check.py` EXIT=0，输出含「提交红线（规则1+规则2）0 违规」（4 文件 r1=r2=r3=0） |
+| 3 两档 | ✅ | `[c02/b4] rc=0 sol_worst_rel=2.119e-06 bad_sol=0 ... => PASS`；`[c02/b3] rc=0 sol_worst_rel=2.086e-05 bad_sol=0 ... => PASS` |
+| 4 CHANGELOG | ✅ | `$V/CHANGELOG.md` 5 节：改动摘要(+1/−1)/两档结果表/真机预期信号/falsifies；副本在 `evidence/` |
+
+## 两个必须说明的边界（影响 verdict 的解读）
+
+1. **本地 harness 是 `g++ -O0` CPU 仿真，不是 ccec**（`local/cpu_sim/build_and_run_lstsq.sh:65-69`）。所以“`noinline` 属性真机 tikcpp 是否接受”本地判不了 —— `CHANGELOG` 里已写退路：平台报错即改 `__aicore__ void SolveOne(...)` 重跑。
+2. **官方两档 `batch == cores`（4/4、3/3），每核只跑 1 次 SolveOne**，而假设说的是“**第二次**迭代失效” —— 该机制在两档里结构性不出现。我补了对照实验 `batch=8/cores=4`（每核 2 次迭代，同核可见 `P1 solve b=1` 与 `b=5`，8 P1 / 8 P9 配对），结果是 **noinline 与 inline 数值逐位相同**（`sol_worst_rel` 均 9.267e-06）。
+
+⇒ 因此本 PASS 是「**判据全部满足**」的 PASS，**不是「假设被验证」**。CPU 仿真对内联与否零区分力，假设成立与否只能由真机 pr 判定；若真机 pr 不变，则可直接排除「内联导致第二次迭代寄存器/栈失效」这一根因（本变体与基线只差这一点）。
+
+## 产物
+- `instances/C-02/result.json`（合法 JSON，10 条 evidence、12 个 artifact 全部存在）
+- `instances/C-02/notes.md`（10 行，含坑与三行复现命令）
+- `instances/C-02/evidence/`：改动 diff、合规输出、两档构建输出、`c02-b4/b3.log`、`iter8-*.log`、`c02-final-check.txt`
+
+纪律遵守：未做任何平台提交；只写 `instances/C-02/` 与 `/tmp/vm3-C-02-*`；源仓库 `work/v13-mixguard/code` 经 `diff -r` 确认未被污染；编译全程持 `/tmp/vm3-build.lock`（额外实验也显式 flock，未绕过并发预算）；STOP 文件不存在。
+===== 2026-10-18T13:38:47+08:00 exit rc=0 =====

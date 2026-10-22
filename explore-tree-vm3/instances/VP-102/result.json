@@ -1,0 +1,26 @@
+{
+  "vp": "VP-102",
+  "verdict": "FAIL",
+  "evidence": [
+    "J1: `diff -ru submit/code work/W13-V43-unroll4/code` 只命中 1 个 hunk（op_kernel/linalg_lstsq.cpp @@ -87,13 +87,14 @@），hunk 数=1，但该 hunk 内含 2 个语义变量：①batch 循环四段展开 + 尾部 for(b=4..)；②`if (blk != 0u) { return; }` 把原 `if (blk >= mUsed) return;` + `for (b=blk; b<mBatch; b+=mUsed)` 的多核步进改为仅 blk0 单核处理全部 batch ⇒ 违反『只改一处 / 单变量』",
+    "J2: `LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-102-out bash /tmp/vm3-VP-102-bin/build_variant.sh --build-only`（HERE/KERNEL_SRC 指向 work/W13-V43-unroll4，KERNEL_SRC=work/.../op_kernel/linalg_lstsq.cpp）rc=0，日志 `[3/3] --build-only，跳过运行`",
+    "J3: `--m=32 --n=16 --k=4 --batch=4 --cores=4` rc=0，`[result] attempt=1 wall_ms=1331.6 sol_worst_rel=2.086e-05 bad_sol=0 bad_res=0 => PASS` / `[summary] PASS`（第二次重跑 wall_ms=1647.1 同样 PASS）",
+    "J3 边界: `--m=32 --n=16 --k=4 --batch=6 --cores=4` rc=0，bad_sol=0 => PASS（展开 b=0..3 + 尾部循环 b=4,5 均被写到）",
+    "J3 预期行为自证: 把变体复制到 /tmp 并删除尾部 for 循环（仅保留 4 段展开）后跑 batch=6 ⇒ `bad_sol=128`，恰等于 2 个未写 batch × n*k=16*4=64 ⇒ harness 的 bad_sol 语义确为『未写元素数』，本变体因保留尾部循环故 bad_sol=0",
+    "J4: 静态上界核算（m=32 n=16 k=4 batch=4 mp=32）全部 `max_idx <= cap`，ALL_UPPER_BOUNDS_OK=True：ubRow/ubT 127<=128、ubCol/ubC/ubV/ubX 31<=32、ubSol 63<=64、mWs 4607<=5120、mSolGm 255<=256、mResGm 15<=16、mAinGm 2047<=2048、mBinGm 511<=512",
+    "J5 对照: submit 基线 `--batch=4 --cores=4` wall_ms=431.8 => PASS；变体 1331.6/1647.1ms，约为基线的 3.08x/3.81x ⇒ pr 变化首先由并行度 4 核→1 核解释，不能归因于代码生成",
+    "J5 判读: 若真机 pr≈基线（±5%）则说明单核化被其他因素抵消，但变量仍非单，不能认定『编译器代码生成是根因』；若 pr 显著变差（≥2x）则应归因于 blk!=0 单核化而非循环展开；若 pr 显著变好同样无法归因（缺『仅展开、保留多核步进』的对照变体）⇒ 本变体设计上无法回答该根因问题"
+  ],
+  "artifacts": [
+    "instances/VP-102/evidence/J1_diff.txt",
+    "instances/VP-102/evidence/J2_build.log",
+    "instances/VP-102/evidence/J3_run_b4.log",
+    "instances/VP-102/evidence/J3_run_b6.log",
+    "instances/VP-102/evidence/J3_probe_notail_b6.log",
+    "instances/VP-102/evidence/J4_bounds.txt",
+    "instances/VP-102/evidence/J5_baseline_submit_b4.log",
+    "instances/VP-102/evidence/J5_variant_b4_run2.log"
+  ],
+  "cost_tokens_est": 32000,
+  "notes": "J2/J3/J4 均通过；判 FAIL 的唯一依据是 J1 单变量不成立（diff 虽只 1 个 hunk，但同时引入 blk!=0 单核化，与四段展开并列）。CPU 仿真耗时对照 431.8ms(4 核基线) vs 1331.6/1647.1ms(变体单核) 证明该混杂变量足以主导 pr，故『pr 变化 ⇒ 代码生成根因』的推断链在真机上不成立。全程未修改 work/ 与 submit/；变体与探针均在 /tmp 副本上跑。"
+}

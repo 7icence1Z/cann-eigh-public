@@ -1,0 +1,114 @@
+=== PAGE_TEXT_BEGIN ===
+CANNJudge
+开放题库
+开放赛事
+小组空间
+U-Illll
+退出
+赛事
+/
+昇腾AI行业创新大赛——2026电力行业算子专场
+/
+多工况潮流数据分析算子 lstsq
+/
+答题
+下载空工程
+提交代码
+题目内容
+自定义算子工程
+描述
+算子说明
+算子功能
+
+电力系统多工况潮流数据（例如不同负荷水平下的注入功率与电压、相角响应）在局部可以近似为线性关系。当工况数多于待定参数时，A X ≈ B 一般没有精确解，需要在最小二乘意义下拟合该线性关系。
+
+本算子接收高瘦矩阵 A（m ≥ n）与观测矩阵 B，输出使残差 Frobenius 范数最小的解，以及各右端项的残差平方和。
+
+计算规则：
+
+min_X ‖A X − B‖_F                A ∈ R^{m×n}, B ∈ R^{m×k}, m ≥ n
+residuals[:, j] = ‖A X[:, j] − B[:, j]‖₂²        （m > n 时输出）
+
+A 列满秩时最小二乘解唯一。
+
+输入输出规格
+张量	形状	数据类型	含义
+A	[\*, m, n]	float32	系数矩阵（* 为零个或多个 batch 维）
+B	[\*, m, k]	float32	右端项（观测）
+solution	[\*, n, k]	float32	最小二乘解
+residuals	[\*, k]	float32	残差平方和 ‖AX − B‖₂²，m > n 时输出，m = n 时为空张量
+
+维度约束：m ∈ [1, 1024]，n ∈ [1, min(m, 512)]，k ∈ [1, 64]，batch 维大小 ∈ [1, 32]，且始终 m ≥ n。输入数据保证 A 列满秩，条件数有界（cond₂(A) ≤ 1e3）。
+
+支持范围：固定 driver='gels'，不支持 'gelsy'/'gelsd'/'gelss'；只覆盖列满秩输入，秩亏缺输入不作为考核内容；不覆盖 m < n 的欠定情形。
+
+属性参数
+参数	类型	默认值	含义
+driver	str	'gels'	后端算法，本题固定为 'gels'
+rcond	float / None	None	有效秩判定阈值；本题固定 'gels'，该参数不参与计算
+功能示例
+
+精确可解系统：取 A 列满秩、X₀ 任意、令 B = A X₀，则输出 solution = X₀，residuals 为全 0（数值误差量级）。方阵退化：当 m = n 且 A 可逆时，solution = A⁻¹B，此时官方不返回 residuals（空张量）。该示例用于确认解与残差的定义正确。
+
+任务要求
+
+针对不同 shape 规模和右端数量，设计算子逻辑，保证算子精度正确：solution 与（非空的）residuals 均按 atol ≤ 1e-4、rtol ≤ 1e-4 逐元素比较。
+
+在保证正确性的前提下，充分发挥系统的计算能力和数据搬运能力，优化算子效率。
+
+禁止事项：禁止调用完整的最小二乘求解实现、CPU回退、对残差开方。
+
+工程目录
+op_host/linalg_lstsq.cpp
+op_host/linalg_lstsq.cpp
+↺
+⧉
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+// Host侧Tiling实现
+#include "register/op_def_registry.h"
+#include "tiling/platform/platform_ascendc.h"
+#include "../op_kernel/linalg_lstsq_tiling.h"
+#include "../op_kernel/tiling_key_linalg_lstsq.h"
+namespace optiling {
+    static ge::graphStatus TilingFunc(gert::TilingContext *context) {
+        // 示例: 获取平台信息
+        auto platform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
+        int32_t num_cores_aiv = platform.GetCoreNumAiv();
+        uint64_t ub_size;
+        platform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ub_size);
+        // 示例: 获取算子输入数组信息
+        const gert::Tensor *tensor_A = context->GetRequiredInputTensor(0);
+        const gert::Tensor *tensor_B = context->GetRequiredInputTensor(1);
+        ge::DataType dtype_A = tensor_A->GetDataType(); // 获取数据类型
+        int dtype_size_A = ge::GetSizeByDataType(dtype_A); // 获取数据类型的字长
+        uint32_t length_A = tensor_A->GetShapeSize(); // 获取元素个数
+        uint32_t size_A = tensor_A->GetSize(); // 获取内存大小
+        // 示例: 获取算子输入属性
+        const gert::RuntimeAttrs *attrs = context->GetAttrs();
+=== PAGE_TEXT_END ===
+=== API_BEGIN ===
+HTTP 200
+{"enable_cannlab":false,"_id":"6ab0ff69b0477ec41e3515bc","ID":2139,"contest_id":"6aa3bb4f2d3dd2c5aeab7eef","user_id":"6a915aaf98561350244a424d","name":"lstsq","canonical_name":"lstsq","version_no":1,"version_label":"v1","title":"多工况潮流数据分析算子 lstsq","desc":"## 算子说明\r\n\r\n### 算子功能\r\n\r\n电力系统多工况潮流数据（例如不同负荷水平下的注入功率与电压、相角响应）在局部可以近似为线性关系。当工况数多于待定参数时，`A X ≈ B` 一般没有精确解，需要在最小二乘意义下拟合该线性关系。\r\n\r\n本算子接收高瘦矩阵 `A`（m ≥ n）与观测矩阵 `B`，输出使残差 Frobenius 范数最小的解，以及各右端项的残差平方和。\r\n\r\n计算规则：\r\n\r\n```\r\nmin_X ‖A X − B‖_F                A ∈ R^{m×n}, B ∈ R^{m×k}, m ≥ n\r\nresiduals[:, j] = ‖A X[:, j] − B[:, j]‖₂²        （m > n 时输出）\r\n```\r\n\r\n`A` 列满秩时最小二乘解唯一。\r\n\r\n### 输入输出规格\r\n\r\n| 张量 | 形状 | 数据类型 | 含义 |\r\n|------|------|---------|------|\r\n| A | [\\*, m, n] | float32 | 系数矩阵（`*` 为零个或多个 batch 维） |\r\n| B | [\\*, m, k] | float32 | 右端项（观测） |\r\n| solution | [\\*, n, k] | float32 | 最小二乘解 |\r\n| residuals | [\\*, k] | float32 | 残差平方和 `‖AX − B‖₂²`，m > n 时输出，m = n 时为空张量 |\r\n\r\n维度约束：m ∈ [1, 1024]，n ∈ [1, min(m, 512)]，k ∈ [1, 64]，batch 维大小 ∈ [1, 32]，且始终 m ≥ n。输入数据保证 `A` 列满秩，条件数有界（`cond₂(A) ≤ 1e3`）。\r\n\r\n支持范围：固定 `driver='gels'`，不支持 `'gelsy'`/`'gelsd'`/`'gelss'`；只覆盖列满秩输入，秩亏缺输入不作为考核内容；不覆盖 m < n 的欠定情形。\r\n\r\n### 属性参数\r\n\r\n| 参数 | 类型 | 默认值 | 含义 |\r\n|------|------|--------|------|\r\n| driver | str | 'gels' | 后端算法，本题固定为 'gels' |\r\n| rcond | float / None | None | 有效秩判定阈值；本题固定 'gels'，该参数不参与计算 |\r\n\r\n### 功能示例\r\n\r\n精确可解系统：取 `A` 列满秩、`X₀` 任意、令 `B = A X₀`，则输出 `solution = X₀`，`residuals` 为全 0（数值误差量级）。方阵退化：当 m = n 且 `A` 可逆时，`solution = A⁻¹B`，此时官方不返回 `residuals`（空张量）。该示例用于确认解与残差的定义正确。\r\n\r\n### 任务要求\r\n\r\n针对不同 shape 规模和右端数量，设计算子逻辑，保证算子精度正确：`solution` 与（非空的）`residuals` 均按 atol ≤ 1e-4、rtol ≤ 1e-4 逐元素比较。\r\n\r\n在保证正确性的前提下，充分发挥系统的计算能力和数据搬运能力，优化算子效率。\r\n\r\n**禁止事项**：禁止调用完整的最小二乘求解实现、CPU回退、对残差开方。","code_template":"custom_template","cann_version":"9.0.0","create_time":"2026-09-21T09:56:57.886Z","score_mode":1,"use_baseline":false,"iterations":5,"difficulty":4,"tags":[],"testcases":[{"testcase_id":{"_id":"6aba2ce4694b590c3ccb5bb4","type":"default","baseline":null,"ID":17364}},{"testcase_id":{"_id":"6aba2ce4694b590c3ccb5bb8","type":"default","baseline":null,"ID":17365}},{"testcase_id":{"_id":"6aba2ce4694b590c3ccb5bbc","type":"default","baseline":null,"ID":17366}},{"testcase_id":{"_id":"6aba2ce4694b590c3ccb5bc0","type":"default","baseline":null,"ID":17367}},{"testcase_id":{"_id":"6aba2ce4694b590c3ccb5bc4","type":"default","baseline":null,"ID":17368}},{"testcase_id":{"_id":"6aba2ce4694b590c3ccb5bc8","type":"default","baseline":null,"ID":17369}},{"testcase_id":{"_id":"6aba2ce4694b590c3ccb5bcc","type":"default","baseline":null,"ID":17370}},{"testcase_id":{"_id":"6aba2ce4694b590c3ccb5bd0","type":"default","baseline":null,"ID":17371}},{"testcase_id":{"_id":"6aba2ce4694b590c3ccb5bd4","type":"default","baseline":null,"ID":17372}},{"testcase_id":{"_id":"6aba2ce4694b590c3ccb5bd8","type":"default","baseline":null,"ID":17373}},{"testcase_id":{"_id":"6aba2ce4694b590c3ccb5bdc","type":"default","baseline":null,"ID":17374}},{"testcase_id":{"_id":"6aba2ce4694b590c3ccb5be0","type":"default","baseline":null,"ID":17375}}],"ranking_submission_mode":"latest","theory_show_answer":false,"theory_max_attempts":null,"theory_quota_days":1,"theory_quota_limit":50,"theory_pass_score":60,"theory_shuffle_questions":false,"theory_shuffle_options":false,"theory_selection_mode":"fixed","theory_questions":[],"theory_quota_reset_at":"2026-09-21T09:56:57.887Z","theory_selection_rules":[],"__v":1,"version_root_id":"6ab0ff69b0477ec41e3515bc"}
+=== API_END ===

@@ -1,0 +1,113 @@
+{
+ "round": 33,
+ "ts": "2026-10-16T07:48:17",
+ "dry": false,
+ "p0_platform_truth": {
+  "sid": "6ad0a87faad397b6d9f626b4",
+  "avg": 0.6565532986111111,
+  "plat_status": "Wrong Answer"
+ },
+ "ctx_ok": true,
+ "ctx_sizes": {
+  "kernel": 20000,
+  "brief": 20731,
+  "changelog": 10000,
+  "ledger": 3586,
+  "prior_report": 482
+ },
+ "fp": "afb486ad",
+ "family": "n-gt-128-gm-aq-offload",
+ "plan": {
+  "family": "n-gt-128-gm-aq-offload",
+  "direction": "双线推进：(1) 实现 n>128 真正 GM workspace 与 A/Q 全卸载路径，解除 n=200/256 的 4 个 0 分占位；(2) 修复 n=64/128 的 0.9336/0.9453 符号翻转与尾差，冲击 12/12 PASS。\n【Host 侧】submit/code/op_host/linalg_eigh.cpp `TilingFunc`：\n- 定义 `constexpr int64_t kMaxGmN = 256;`；将 `needGmWs = (n > 50 && n <= kMaxGmN)`。\n- 定量计算 `perCore`：当 `n <= 128` 时维持原大小 `2 * (6*n*n + 12*n + 128) * sizeof(float)`；当 `128 < n <= kMaxGmN` 时，因 UB 192KB 放不下 `tA`/`tQ`（n=256 单矩阵 256KB），需在 GM 额外分配 two-float `AB` (2*n² floats) 和 `Qout` (2*n² floats)，故 `wsFloats = 2 * (8*n*n + 12*n + 128)`，按 512B 对齐：`perCore = ((wsFloats * sizeof(float) + 511) & ~511LL)`。总大小 `totalWs = min<int64_t>(usedCoreNum, batch) * perCore`（n=256 时每核 ~4.21MB，48 核 ~202MB，严禁超出 kMaxGmN 无界申请）。\n【Kernel 侧】submit/code/op_kernel/linalg_eigh.cpp `Process()`：\n- 修正分段变量：将 `iFloats = (n <= 128) ? (6*(n+8)) : 8` 改为 `iFloats = (n <= kMaxGmN) ? (6*(n+8)) : 8`（8B/32B 对齐向上取整至 8 的倍数）；`wsSlots` 对 `n > 128` 按 `8*n*n + 12*n + 128` 重新切分，切出 `gmAB_hi/lo`, `gmQout_hi/lo` 及 dstedc 所需的 `gmQ/gmQ2/gmW`。\n- UB 内存隔离：在 `Init()` / `Process()` 中，仅当 `n <= 128` 时 `pipe.InitBuffer(tA, ...)` 和 `pipe.InitBuffer(tQ, ...)`；当 `128 < n <= kMaxGmN` 时，只分配行级流式 UB buffer（如 `tRow1, tRow2` 各 `2 * 256 * sizeof(float)` = 2KB，确保 `curPoolAddr` 远低于 192KB 上限）。\n- 分支扩展：严格保持 `if (n <= 50)` 与 `else if (n <= 128)` 现有代码路径与指令序列，新增 `else if (n <= kMaxGmN)` 分支：用 `DataCopyPad`（配合 `n * sizeof(float)` 字节长度，避免 n=200 非 32B 对齐踩踏）将 `Agm` 按行读入 UB 转为 two-float (hi=A, lo=0) 写入 `gmAB`；调用支持 GM 矩阵读写的 `M1DTridiag`、`M1DDlaed0`、`M1DBacktransform`；保留 R12 成功的 `mgs-normalize-only` 对 `gmQout` 逐列归一化。\n【n=64/128 精度与符号纠偏（0.9336/0.9453 -> 1.0）】\n- 根因：特征向量最大绝对值分量出现在两个幅值几乎相等的分量上（tie-breaking 临界），或 `M1DDlaed4` 长期迭代中 `delta`/`dpsi`/`dphi` 擦除导致特征向量分量微扰触发符号翻转。\n- 在写回 `Vgm` 前的符号固定（Sign-fixing / Canonicalization）阶段：找每列最大绝对值位置 `max_idx` 时，使用 two-float 幅值 `abs_val = |v_hi| + |v_lo|`，并引入相对容差防抖：仅当 `abs_val > max_abs * (1.0f + 1e-6f)` 时才更新 `max_idx`（消除近似相等分量因 ~1e-7 舍入噪声引起的索引跳变）；在 `M1DDlaed0` 合并与 `M1DBacktransform` 乘法累加中，用 `volatile float` 包装 two-float `TwoSum`/`TwoProd` 的误差项 `err`，防止 `bisheng -O2` 常量折叠或结合律优化吞掉低位字。",
+  "file": "submit/code/op_host/linalg_eigh.cpp (TilingFunc: needGmWs/perCore/kMaxGmN); submit/code/op_kernel/linalg_eigh.cpp (Init/Process: wsSlots/iFloats/else if (n<=kMaxGmN) 分支/M1DTridiag/M1DDlaed0/M1DBacktransform 及列符号 canonicalization)",
+  "target_tc": "tc2/tc5/tc8/tc11（n=200/256 的 4 个 0 分点）及 tc1/tc7（n=64/128 的 0.9336/0.9453 提分），同时守住 tc0/tc3/tc4/tc6/tc9/tc10",
+  "expected": "解除 n=200/256 占位路径使 dstedc 分治段完整执行，4 个 0 分点跃升至 0.99~1.0；n=64/128 消除临界符号翻转，从 0.9336/0.9453 提升至 1.0；n=16/25/50 保持 1.0/0.9997 不退化，总分冲击 12/12 PASS。",
+  "acceptance": "1. 编译与红线检查：`bash submit/check_build.sh` (EXIT=0) && `bash work/nightly/tools/check_domain.sh` (PASS)；\n2. n>128 零分点突破验证：\n   `SKIP_BUILD=0 bash work/dstedc/sim/run.sh 200 1 0 12345 && python3 work/dstedc/sim/check_sim.py` (无 InitBuffer/curPoolAddr 越界，λ_relmax < 1e-5, pr_w >= 0.99, pr_V >= 0.99)；\n   `SKIP_BUILD=1 bash work/dstedc/sim/run.sh 256 1 0 12345 && python3 work/dstedc/sim/check_sim.py` (λ_relmax < 1e-5, pr_w >= 0.99, pr_V >= 0.99)；\n3. n<=128 精度提分与全量回归（必须全部满足，严禁回退）：\n   依次对 n in 16 25 50 64 128 执行 `SKIP_BUILD=1 bash work/dstedc/sim/run.sh $n 1 0 12345 && python3 work/dstedc/sim/check_sim.py`，判据：n=16/25/128 pr_V==1.000000 (mism=0)，n=50 pr_V>=0.99973，n=64 pr_V>=0.999+（优于基线 0.9336）。",
+  "risk": "1. UB 越界风险：n>128 分支若误走 `InitBuffer(tA/tQ, n*n*4)` 必报 `curPoolAddr <= UB_MAX_BYTE_SIZE` 断言失败，必须用 `if (n <= 128)` 严格隔离 `tA/tQ` 分配；2. 非对齐与同步陷阱：n=200 行字节数为 800B（非 32B 整数倍），GM<->UB 搬运必须用 `DataCopyPad` 且严格配对 `SetFlag/WaitFlag`（MTE2->V->MTE3），防止流水踩踏；3. 回归污染风险：对符号 canonicalization 的修改若破坏 n=25/50/128 既有对齐特征向量，可将其条件限定在 `n >= 64` 或独立开关内，确保基线零退化。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "实现 n>128 的真正 GM workspace 路径：host 按 n 重算每核 workspace 切片（two-float dstedc 工作段 2*(6n²+12n+128) floats + 额外 Qout n² floats，设 kMaxGmN=256 上界保护）；kernel 对 n>128 不再 InitBuffer(tA,tQ)，把输入 A、dstedc 工作段、输出 Q 全部放 GM；将 iFloats 扩展为 6*(n+8) 至 kMaxGmN；新增 else if (n <= kMaxGmN) 分支，从 Agm 逐元素加载 A 到 GM AB，调用 M1DTridia",
+  "_ms": 86810,
+  "_attempt": 2
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- **n>128 分支核心计算改造缺失**：仅称“调用支持 GM 矩阵读写的 M1DTridiag/M1DDlaed0/M1DBacktransform”，未给 GM 分块、UB 流式加载、同步、精度保持实现；2KB 行缓冲远不足支撑这些函数临时需求，极易 UB 越界或性能崩溃。\n- **事实错误**：n=200 行字节数 800B = 32B×25，恰为 32B 对齐；方案误判非对齐并据此设计 DataCopyPad/iFloats，引入不必要复杂性与风险。\n- **符号修复无依据**：容差 1e-6 可能改变 max_idx 选择，与参考符号约定不一致；volatile 包装 TwoSum 误差项在 -O2 下性能差且非标准修法，已否证 two-float 相关族，效果存疑。\n- **GM 总量未验证**：48 核×4.21MB≈202MB，无平台上限测试；本地验收标准与预期不符（n=64 预期 1.0 却只要求 0.999+）。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **事实前提有误**：风险 2 称 n=200 行长 800B 非 32B 整数倍，但 800 = 25×32，实际是对齐的。方案的对齐论证因此不成立。\n2. **核心假设未验证**：方案假定现有 `M1DTridiag`、`M1DDlaed0`、`M1DBacktransform` 可直接以 GM 矩阵工作，但这些函数原本依赖 UB 中的 n×n 缓冲。若没有改写，分支只是换了接口，并未打通规模路径。\n3. **与禁止族重叠**：`volatile` 包装的 TwoSum/TwoProd 本质是 two-float 运算，与已否证的 `two-float-fma` 高度相似。`volatile` 也无法可靠保证向量指令的低位语义。\n4. **符号修正依据薄弱**：0.9336/0.9453 归因于 tie-breaking 或 dlaed4 擦除，均为推测。1e-6 相对容差只改变了 argmax 的选取规则，并未证明能消除翻转。该修改还作用于 n≥64 全体，可能波及已 PASS 的 n=25/50。\n5. **单变量原则被破坏**：大路径改造与小 n 符号修正捆绑在一个方案中，一旦回归，无法归因。\n6. **预期过于乐观**：仿真 λ_relmax=1.0 说明特征值完全未算出，却直接承诺跃升至 0.99~1.0，且未考虑平台 bf16 精度比本地严苛 2~4 倍。\n7. **资源风险未评估**：48 核 × 4.2MB 约 202MB GM workspace，方案未核对平台 GM 上限与分配失败的处理。\n\n**是否值得执行：** 不值得按现方案整体执行。应拆成两个独立小步：先单独验证 M1D* 是否支持 GM 矩阵并在 n=200 上通过仿真，再单独处理 n=64 的符号问题。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**具体缺陷：**\n\n1. **Workspace 总量超容量、未给上限护栏。** host 每 core `wsFloats = 2*(8n²+12n+128)`，n=256 时 ~4.21MB/核属实，但 `totalWs = min(usedCoreNum, batch) * perCore` 在 48 核约 ~202MB——任务书未说明 GM workspace 上限是多少，方案仅一句“严禁超出 kMaxGmN 无界申请”却没定义实际物理上限或 `usedCoreNum` 是否受 burst/核数限制。若平台 GM 上限低于此（如 <128MB），整条路径启动即失败。需在此之前实测/查 API 最大可申请量，并给出 n 上限策略（如 >192 降核数或拒绝）。\n\n2. **48 核 vs 24 核口径混乱。** 任务书明示平台是“24 核并行切片”，方案按 48 AIV 计算总量与验收，SLOC 估算与真机资源可能差一倍，直接影响 workspace 是否越界。\n\n3. **n>128 精度目标（λ_relmax<1e-5、pr_V≥0.99）在真机 bf16 中间精度下**引用的是本地仿真结果（seed=12345 单一用例），且方案正文自承 dstedc 分治需 two-float GM 数据流，链路中 `DataCopyPad 逐行 GM↔UB` + 列级归一化将在真机 24 核切分下产生新的精度/同步路径，零本地验证手段（只有单核仿真）。验收判据用本地 check_sim.py 给出 0.99+ 的结论缺乏真机依据。\n\n4. **Sign-fixing 容差硬编码 1e-6f** 未说明来源，n=25/50 回归保护机制“条件限定在 n≥64 或独立开关”表述含糊——若纳入 else-if 派生须明示判定优先级。\n\n**结论：** 方向正确（补规模路径是真缺口），host/kernel 切分思路合理，风险意识完整；但 workspace 物理上限、核数口径、真机精度依据均未落实。\n\n**值得执行？** 方案本身可执行，但上述三点属\"会破坏实施\"的硬伤而非\"可选优化\"。若 planner 侧已隐性核过 GM 上限，可减半周期执行；否则须先补这三个定量。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- **具体缺陷：**符号修正把 two-float 幅值算成 `|hi|+|lo|`，这不等于 `|hi+lo|`；低位与高位异号时会错误选择最大分量。再加 `1e-6` 容差，可能保留实际较小分量的索引，反而改变符号约定。\n- n=64/128 的根因仍是猜测；`volatile` 也不能保证修复数值误差。\n- n>128 GM 路径方向值得做，但当前同时改 workspace、搬运和分治算子，切分及真机行为尚未验证。建议先单独实现并验收 GM 路径，再处理符号修正；**不建议按当前方案整体执行**。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 3,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "PASS",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "严禁修改n>128的workspace与UB分支（op_host/linalg_eigh.cpp L59-64与op_kernel/linalg_eigh.cpp L2609-2625, L2721保持原样），本轮仅聚焦修复基准A(n=100)第99列反号; 严禁引入`|v_hi|+|v_lo|`的错误幅值公式及`1e-6f`硬编码argmax容差，且严禁在TwoSum/TwoProd中加`volatile`; 必须在符号生成链（如M1DDlartg@L394、M1DDlaed2@L1805、M1DDlaed1@L2048或M1DBacktransform@L2370）定位n=100第99列与fp64参考符号分叉的确切位置并定点修复",
+  "reason": "gemini REJECT: 方案严重偏离本轮唯一硬验收目标（n=100第99列在生成点修反号），不仅未在生成链定位反号根因，反而捆绑高风险的n>128改动，且所提`|hi|+|lo|`幅值计算在hi/lo异号时数学错误、`1e-6f`容差缺乏依据。",
+  "advisory": true,
+  "block_reason": "方案严重偏离本轮唯一硬验收目标（n=100第99列在生成点修反号），不仅未在生成链定位反号根因，反而捆绑高风险的n>128改动，且所提`|hi|+|lo|`幅值计算在hi/lo异号时数学错误、`1e-6f`容差缺乏依据。"
+ },
+ "blocked_by": null,
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-33-pre",
+ "exec": {
+  "sid": "session-7fc61f75-3245-4fe7-9c63-257dea3d34ee",
+  "settled": true,
+  "waited_s": 122,
+  "report": "①**改动**：没有修改任何源码文件；基准仿真产物写在 `/tmp/dstedc_sim_build`。  \n②**本地验收**：执行任务书指定的 n=100 命令，复现了 `pr_V=0.990100`、`mism=99/10000`、`反号列=1/100`、`λ_relmax=2.816e-07`，未达到三项全过标准。  \n③**是否成功**：未成功，本轮没有代码修复。  \n④**原因**：任务书要求若无法反证审核意见，则停止并报告“需要更强定位手段”。目前尚未定位第 99 列与参考符号分叉的确切生成点；同时 n>128 路径涉及 workspace、UB 布局、GM 矩阵访问及分治计算的整体改造，现有代码中的相关算子仍按 GM-backed `TfCtx` 访问矩阵，无法仅凭任务书给出的接口描述安全地推出完整实现。若在没有逐值定位和可验证实现的情况下继续修改，就无法回应审核意见中的核心质疑。因此按任务书要求停手。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ],
+   [
+    64,
+    true
+   ],
+   [
+    128,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

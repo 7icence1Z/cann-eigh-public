@@ -1,0 +1,330 @@
+===== 2026-10-22T08:07:27+08:00 dispatch VP-704 =====
+[deepseek · planning]
+[2m  ▎ thinking[0m
+  · 8459 tok · in 7877 (4608 cached / 3269 new) · out 582 (406 reasoning) · ¥0.0134
+  -> ls {"path": "/home/wzh/go/cannjudge/pr-pinv"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances"}
+  -> ls {"path": "/home/wzh/go/verimode3/tools"}
+[2m  ▎ thinking[0m
+  · 11325 tok · in 11076 (8448 cached / 2628 new) · out 249 (76 reasoning) · ¥0.0096
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-704"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear", "recursive": true}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-704/evidence"}
+[2m  ▎ thinking[0m
+  · 11712 tok · in 11503 (11264 cached / 239 new) · out 209 (43 reasoning) · ¥0.0023
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-704/task-brief.md"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-704/goal-card.md"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-704/kb-brief.md"}
+[2m  ▎ thinking[0m
+  · 16948 tok · in 16696 (11648 cached / 5048 new) · out 252 (68 reasoning) · ¥0.0169
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp", "offset": 240, "lim...
+  -> grep {"pattern": "tau|beta|xnorm|dlapy2|norm", "path": "/home/wzh/go/cannjudge/pr-pinv/linalg_pinv.cpp"}
+[2m  ▎ thinking[0m
+  · 25656 tok · in 23981 (16896 cached / 7085 new) · out 1675 (1503 reasoning) · ¥0.0317
+  -> read_file {"path": "/home/wzh/go/cannjudge/pr-pinv/linalg_pinv.cpp", "offset": 380, "limit": 160}
+  -> read_file {"path": "/home/wzh/go/cannjudge/pr-pinv/linalg_pinv.cpp", "offset": 640, "limit": 90}
+[2m  ▎ thinking[0m
+  · 35043 tok · in 31107 (25600 cached / 5507 new) · out 3936 (3725 reasoning) · ¥0.0408
+  -> read_file {"path": "/home/wzh/go/verimode3/tools/build_variant.sh"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all", "recursive": true}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/tools"}
+  -> ls {"path": "/home/wzh/go/verimode3/STOP"}
+  ⊘ ls ls /home/wzh/go/verimode3/STOP: open /home/wzh/go/verimode3/STOP: no such file or directory
+  · Tool round limit reached; asking the assistant to summarize progress.
+[2m  ▎ thinking[0m
+# VP-704 执行计划（planner → executor）
+
+## 结论先行（已完成的研究）
+假设已基本证实为真，且有一处关键事实需要修正假设措辞：
+
+- **pinv 并不使用 Householder "tau"**。pinv 源码里的 `tau`（L2360/L2383）是 Cholesky 主元截断阈值，与反射子无关。pinv 的 Householder 反射子用的是**经典 Golub–Van Loan `beta = 2/(v·v)` 形式**：
+  - L407 `float beta = 2.0f / (tb + 1e-30f);`（QR 阶段①，v 未归一：`v0 = x0 - alpha`，v_i 取原值）
+  - L443 / L661 / L702 `beta2/beta = 2.0f / tb`（LQ 与 QᵀM 阶段，v'[0]=1）
+- **V712 用 LAPACK dlarfg tau 形式**（W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp）：
+  - L291 `beta = sign(a0)*dlapy2(a0,xnorm)`，L292 `tau=(beta-a0)/beta`，L293 `denom=a0-beta`
+  - L296/298 `v[j]=1; v[i]=x[i]/denom`
+  - L327/333/357 `w = tau * (v·c)`
+
+⇒ 三段全部 **实质不同**（数学上同一反射子 H=I−βvvᵀ，但浮点运算路径/舍入不同，这正是 nk-1 末位偏差的候选来源）。这与假设一致，且 pinv 是唯一已 Pass 参照。
+
+## 目标 / 非目标
+- **目标**：产出 `evidence/pinv-diff.md`（三段行号+原文+判定）；将 pinv 的 beta 形式移植到 V712 → 变体 `W34-VP-704-pinv-diff`；通过公共判据 1–5；写 `result.json`。
+- **非目标**：不提交平台（submit/worker 是唯一写者）；不改 pinv 源码；不碰其它实例；不裸调模型通道（本任务无需模型批评者，纯静态比对+本地 cpu_sim 编译运行）。
+
+## 已核实的触达点（verified）
+- 变体基线：`/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/`（op_kernel/linalg_lstsq.cpp 26867 字节）。
+- 工具链就绪：`build_variant.sh`（sed 生成 `/tmp/vm3-VP-704-build.sh` 后跑 cpu_sim harness，args 透传 `--m/--n/--k/--batch/--cores`）；`compliance_check.py` 存在；`/home/wzh/go/verimode3/STOP` 不存在（无停止信号）。
+- 兄弟变体约定：`W34-VP-701-de-2f-all/code` 等已存在，目录结构同 V712（op_host + op_kernel）。
+
+## 执行步骤（顺序）
+
+### 1. 写 `evidence/pinv-diff.md`（核心交付物，先落盘）
+三段各含：pinv 行号 + V712 行号 + 原文 + 判定。建议判定为「实质不同」并附可执行建议：
+
+| 段 | pinv 原文（行号） | V712 原文（行号） | 判定 |
+|---|---|---|---|
+| ① beta | L407 `float beta = 2.0f / (tb + 1e-30f);`（前导 L393 `alpha`/L394 `v0 = x0-alpha`/L405-406 tb 求和） | L291 `beta = ((a0>=0)?-1:1)*dlapy2(a0,xnorm)` + L292 tau | 实质不同（2/(v·v) vs -sign·hypot） |
+| ② v 归一化 | L394/400 原始 v（`v0=x0-alpha`, v_i 原值不除）；或 L655-657 `iv0=1/v0; v'=v·iv0` | L296/298 `v[0]=1; v[i]=x[i]/(a0-beta)` | 实质不同（不除 / 除 v0，vs 除 (a0-beta)） |
+| ③ w | L413-420 `w=Σv_t·row_t; row -= beta·v_t·w`（无 tau） | L327/333/357 `w = tau*(v·c)` | 实质不同（beta 系数 vs tau 系数） |
+
+可执行建议（至少 1 条）：把 V712 QR 段的 dlarfg-tau 计算（L284-299）与 w 系数（L327/333/357）整体替换为 pinv 的经典 beta 形式，落到变体目录（见步骤 2-3）。
+
+### 2. 建变体目录并复制基线
+```
+mkdir -p /home/wzh/go/cannjudge/lstsq/work/W34-VP-704-pinv-diff
+cp -r /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /home/wzh/go/cannjudge/lstsq/work/W34-VP-704-pinv-diff/code
+```
+> 命名取 `pinv-diff`（判据 1 与 5 硬性要求，`submit_variant=W34-VP-704-pinv-diff`）。执行入口里写的 `pinv-port` 视为被判据覆盖的旧名，不用。
+
+### 3. 只改 `W34-VP-704-pinv-diff/code/op_kernel/linalg_lstsq.cpp`（单文件单变量）
+把 L284-299 的 dlarfg 计算替换为 pinv 经典 beta 形式（列导向映射）：
+- `xnorm = sqrt(ss + ssC)` → 保留或改为 pinv 的 `FastSqrt(ss + 1e-30f)`（**决策点**见风险 R1）
+- `beta = sign(a0)*dlapy2(...)` → `alpha = (a0>=0)? -xnorm : xnorm; v0 = a0 - alpha; beta = 2.0f/(v0*v0 + ss)`
+- v 存储：`v[j]=v0`（不再 `v[j]=1`），`v[i]=x[i]`（不除 denom）
+- w 系数（L327/333/357）：`w = tau*...` → `w = beta*...`，且内层点积从 `i=j` 起（v[j]=v0 参与求和）
+
+要求：`diff -ruN` 结果只有 op_kernel/linalg_lstsq.cpp 一个文件改动，hunk 数如实写进 result.json.notes。
+
+### 4. 跑公共判据 1–4（逐条记录输出到 evidence/）
+```
+# 判据1（diff 单文件）
+diff -ruN .../W32-V712-nonzero-clear/code .../W34-VP-704-pinv-diff/code > .../instances/VP-704/evidence/diff.patch
+
+# 判据2（两 shape 本地 PASS）
+bash /home/wzh/go/verimode3/tools/build_variant.sh .../W34-VP-704-pinv-diff/code VP-704 --m=64 --n=16 --k=1 --batch=1 --cores=1
+bash /home/wzh/go/verimode3/tools/build_variant.sh .../W34-VP-704-pinv-diff/code VP-704 --m=64 --n=64 --k=8 --batch=1 --cores=1
+
+# 判据3（合规）
+python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py .../W34-VP-704-pinv-diff/code
+
+# 判据4（真机编译门禁）
+bash /home/wzh/go/verimode3/tools/build_variant.sh .../W34-VP-704-pinv-diff/code VP-704 --build-only
+```
+完整输出原样贴到 `evidence/`（log 文件 + 在 notes 里引用）。
+
+### 5. 写产物并收尾
+- `evidence/diff.patch`、两 shape 完整输出、compliance 输出、build-only 输出。
+- `notes.md`（3~10 行：怎么测、坑、复现命令）。
+- `result.json`：按 schema 填，`submit_variant="W34-VP-704-pinv-diff"`（仅当判据 2 两 shape 均 PASS 且 bad_sol=0 bad_res=0）。
+
+## 风险 / 决策点
+- **R1（two-float vs 普通求和）**：V712 用 `tsum_mul(ss, ssC, v, v)` 做两浮点补偿求和，pinv 用普通 `s2 += vv*vv`。为忠实复刻 pinv 舍入，建议 beta 段改用 pinv 的普通求和（`ss += v*v`），但这会同时改掉补偿求和。**决策**：优先忠实复刻 pinv（普通求和 + `2/(v·v)`），因为目标是让 nk-1 逐位对齐 pinv；若因此导致其它位置 bad 增多，回退为「仅替换 beta/w 系数、保留 two-float 求和」的折中变体再测。两种结果都如实记录。
+- **R2（判定口径）**：三段数学上同一反射子，但浮点运算路径不同。按假设语义，判定「实质不同」是正确的（末位偏差只可能来自舍入路径差异）。在 md 中注明「数学等价，但浮点实现实质不同」。
+- **R3（越界告警）**：变体目录在 lstsq/work 下，不在 instances/VP-704 或 /tmp。这是判据 1 明确要求的受控写入点（任务书“执行入口”授权），与其它 W34 变体同构，允许。
+- **R4（成本 55 分钟）**：先落 md 与 diff，再跑编译；若 build 卡死或超预算，立即落 INCONCLUSIVE + 已产出行号清单。
+
+## 验收标准（verdict 判定）
+- 判据 1–5 全满足且两 shape `[summary] PASS` + `bad_sol=0 bad_res=0` → **PASS**（假设成立：至少一处写法差异可解释 nk-1 末位偏差），`submit_variant=W34-VP-704-pinv-diff`。
+- 三段均实质不同、但变体仍 bad_sol>0 或 bad_res>0 → 假设未证实 → **INCONCLUSIVE**，result.json 附 pinv 中其它可能影响末位的行号清单（L390-407 / L443 / L646-671 / L696-717 / L2360-2383 等），`submit_variant` 留空。
+- 若移植后 diff 非单文件、或编译失败 → 记录 FAIL/INCONCLUSIVE 并说明原因。
+
+## exploration 回灌（result.json 必填）
+- `node_id`: `vp-704-pinv-beta-vs-tau`
+- `status`: `done`（若判据全过）/ `uncertain`（若变体未消除偏差）
+- `summary`（≤300 字，含关键数值）：例如「PR#49 pinv 的 Householder 用经典 `beta=2/(v·v)`（L407/L443/L661/L702，v 未归一或 v/v0），其源码中 `tau` 只是 Cholesky 主元阈值；V712(W32) 用 dlarfg `beta=-sign(a0)·dlapy2`+`tau`+`denom` 形式，三段（beta/v 归一化/w 系数）实质写法不同；移植 beta 形式后两 shape bad_sol/bad_res=0/0 ⇒ 差异为 nk-1 末位偏差候选源」。
+
+## 给 executor 的启动提示
+先执行步骤 1（落 pinv-diff.md）与步骤 2（cp 基线），每完成一条判据就更新一次 result.json（避免上下文用尽丢结果）；全程不调用任何提交脚本。
+  · 43341 tok · in 35928 (34944 cached / 984 new) · out 7413 (4584 reasoning) · ¥0.0483
+
+[deepseek · executing]
+我先核对环境与现有证据，再按任务书逐条执行并写入证据。
+  · 49193 tok · in 48913 (768 cached / 48145 new) · out 280 · ¥0.0487
+  -> bash {"command": "ls /home/wzh/go/verimode3/instances/VP-704/ 2>/dev/null; echo \"---STOP---\"; ls /home/wzh/go/verimode3/STO...
+  -> bash {"command": "ls -l /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py"...
+[2m  ▎ thinking[0m
+  · 49945 tok · in 49776 (49152 cached / 624 new) · out 169 (16 reasoning) · ¥0.0019
+  -> reasoning-language {"command": "cat /home/wzh/go/verimode3/tools/build_variant.sh"}
+  -> bash {"command": "sed -n '240,420p' /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp"...
+  ⊘ reasoning-language unknown tool "reasoning-language"
+  ⊘ bash dependency · not executed · blocked: skipped because an earlier modification in this tool batch failed or was blocked. Fix or re-run the failed change first; verification was not executed.
+  · 50029 tok · in 49976 (49664 cached / 312 new) · out 53 · ¥0.0014
+  -> bash {"command": "cat /home/wzh/go/verimode3/tools/build_variant.sh"}
+[2m  ▎ thinking[0m
+  · 50664 tok · in 50570 (49920 cached / 650 new) · out 94 (14 reasoning) · ¥0.0018
+  -> bash {"command": "sed -n '240,420p' /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp"...
+[2m  ▎ thinking[0m
+  · 54327 tok · in 54234 (50560 cached / 3674 new) · out 93 (13 reasoning) · ¥0.0049
+  -> bash {"command": "cd /home/wzh/go/cannjudge/pr-pinv; grep -n -i \"tau\\|beta\\|xnorm\\|dlapy2\\|norm\" linalg_pinv.cpp | head...
+[2m  ▎ thinking[0m
+  · 56183 tok · in 56033 (54272 cached / 1761 new) · out 150 (85 reasoning) · ¥0.0031
+  -> bash {"command": "cd /home/wzh/go/cannjudge/pr-pinv; sed -n '360,480p' linalg_pinv.cpp"}
+[2m  ▎ thinking[0m
+  · 58777 tok · in 58678 (56064 cached / 2614 new) · out 99 (34 reasoning) · ¥0.0039
+  -> bash {"command": "cd /home/wzh/go/cannjudge/pr-pinv; sed -n '630,720p' linalg_pinv.cpp"}
+[2m  ▎ thinking[0m
+  · 62032 tok · in 60630 (58752 cached / 1878 new) · out 1402 (1270 reasoning) · ¥0.0059
+  -> bash {"command": "F=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp; grep -n \"dlapy...
+[2m  ▎ thinking[0m
+  · 63718 tok · in 63279 (61952 cached / 1327 new) · out 439 (20 reasoning) · ¥0.0034
+  -> todo_write {"todos": [{"content": "三段逐行比对并落 evidence/pinv-diff.md（pinv 行号+原文+V712 行号+原文+判定+可执行建议）", "status": "in_progress", "activ...
+[2m  ▎ thinking[0m
+  · 64069 tok · in 63749 (63488 cached / 261 new) · out 320 (117 reasoning) · ¥0.0022
+  -> bash {"command": "cd /home/wzh/go/cannjudge/pr-pinv; awk 'NR>=388 && NR<=422 {printf \"%d: %s\\n\", NR, $0}' linalg_pinv.cpp"...
+  -> bash {"command": "F=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp; awk 'NR>=278 &&...
+[2m  ▎ thinking[0m
+  · 67499 tok · in 66274 (64000 cached / 2274 new) · out 1225 (1001 reasoning) · ¥0.0060
+  -> bash {"command": "mkdir -p /home/wzh/go/verimode3/instances/VP-704/evidence && ls -l /home/wzh/go/verimode3/instances/VP-704/...
+  -> bash {"command": "F=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp; awk 'NR>=302 &&...
+[2m  ▎ thinking[0m
+  · 72498 tok · in 68871 (67456 cached / 1415 new) · out 3627 (118 reasoning) · ¥0.0100
+  -> write_file {"path": "/home/wzh/go/verimode3/instances/VP-704/evidence/pinv-diff.md", "content": "# VP-704 · PR#49 pinv vs W32-V712 ...
+[2m  ▎ thinking[0m
+  · 72767 tok · in 72541 (72320 cached / 221 new) · out 226 (67 reasoning) · ¥0.0021
+  -> bash {"command": "cd /home/wzh/go/cannjudge/pr-pinv; awk 'NR>=645 && NR<=672 {printf \"%d: %s\\n\", NR, $0}' linalg_pinv.cpp;...
+[2m  ▎ thinking[0m
+  · 74772 tok · in 74093 (72704 cached / 1389 new) · out 679 (154 reasoning) · ¥0.0042
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-704/evidence && python3 - <<'EOF'\nimport re\np='pinv-diff.md'\ns=op...
+[2m  ▎ thinking[0m
+  · 151043 tok · in 150026 (149631 cached / 395 new) · out 1017 (11 reasoning) · ¥0.0054
+  -> complete_step {"step": "三段逐行比对并落 evidence/pinv-diff.md", "step_index": 1, "result": "evidence/pinv-diff.md 已落盘：三段（β / v 归一化 / w·列更新）各给...
+  -> todo_write {"todos":[{"content":"三段逐行比对并落 evidence/pinv-diff.md（pinv 行号+原文+V712 行号+原文+判定+可执行建议）","status":"completed","activeForm":...
+  · 75832 tok · in 75657 (75520 cached / 137 new) · out 175 · ¥0.0020
+  -> bash {"command": "set -e\nBASE=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code\nVAR=/home/wzh/go/cannjudge/lsts...
+[2m  ▎ thinking[0m
+  · 79518 tok · in 76091 (75776 cached / 315 new) · out 3427 (2342 reasoning) · ¥0.0087
+  -> bash {"command": "F=/home/wzh/go/cannjudge/lstsq/work/W34-VP-704-pinv-diff/code/op_kernel/linalg_lstsq.cpp\npython3 - \"$F\" ...
+  ⊘ bash exit 1 · execution · may be partial · command exited: exit status 1
+[2m  ▎ thinking[0m
+  · 81460 tok · in 81041 (79488 cached / 1553 new) · out 419 (190 reasoning) · ¥0.0040
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-704\ndiff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-cl...
+[2m  ▎ thinking[0m
+  · 82250 tok · in 81603 (81408 cached / 195 new) · out 647 (97 reasoning) · ¥0.0031
+  -> complete_step {"evidence": [{"kind": "diff", "paths": ["/home/wzh/go/cannjudge/lstsq/work/W34-VP-704-pinv-diff/code/op_kernel/linalg_l...
+  ⊘ complete_step evidence 1: diff paths have no matching successful writer receipt in this turn; files written this turn: ["/home/wzh/go/verimode3/instances/VP-704/evidence/pinv-diff.md"] — cite one as it actually ran, or run the check now; todo 2 "建变体目录 W34-VP-704-pinv-diff，仅改 op_kernel/linalg_lstsq.cpp 移植 pinv beta 形式" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 82892 tok · in 82381 (82176 cached / 205 new) · out 511 (100 reasoning) · ¥0.0029
+  -> complete_step {"evidence": [{"command": "diff -u /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq....
+  ⊘ complete_step evidence 1: verification command "diff -u /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp /home/wzh/go/cannjudge/lstsq/work/W34-VP-704-pinv-diff/code/op_kernel/linalg_lstsq.cpp" has no matching successful receipt — cite the command exactly as it ran in the session; commands that ran: ["cd /home/wzh/go/verimode3/instances/VP-704\ndiff -ruN /home/wzh/go/cannjudge/lsts…" "set -e\nBASE=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code\nVAR=/h…" "cd /home/wzh/go/verimode3/instances/VP-704/evidence && python3 - <<'EOF'\nimport …" "cd /home/wzh/go/cannjudge/pr-pinv; awk 'NR>=645 && NR<=672 {printf \"%d: %s\\n\", N…" "F=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg…" "mkdir -p /home/wzh/go/verimode3/instances/VP-704/evidence && ls -l /home/wzh/go/…" "F=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg…" "cd /home/wzh/go/cannjudge/pr-pinv; awk 'NR>=388 && NR<=422 {printf \"%d: %s\\n\", N…" "ls /home/wzh/go/verimode3/instances/VP-704/ 2>/dev/null; echo \"---STOP---\"; ls /…" "ls -l /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq…" "cat /home/wzh/go/verimode3/tools/build_variant.sh" "sed -n '240,420p' /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/…"] — pick the matching one and retry complete_step; todo 2 "建变体目录 W34-VP-704-pinv-diff，仅改 op_kernel/linalg_lstsq.cpp 移植 pinv beta 形式" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 168346 tok · in 166984 (166144 cached / 840 new) · out 1362 (445 reasoning) · ¥0.0069
+  -> bash {"command": "diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /home/wzh/go/cannjudge/lstsq/work/W...
+  · 84795 tok · in 84319 (84096 cached / 223 new) · out 476 · ¥0.0029
+  -> complete_step {"evidence": [{"command": "diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /home/wzh/go/cannjudg...
+  -> todo_write {"todos":[{"content":"三段逐行比对并落 evidence/pinv-diff.md（pinv 行号+原文+V712 行号+原文+判定+可执行建议）","status":"completed","activeForm":...
+  · 85319 tok · in 84894 (84736 cached / 158 new) · out 425 · ¥0.0027
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-704\ndiff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V...
+  ⊘ complete_step evidence 2: file paths have no matching successful read/write receipt in this turn; files touched this turn: ["/home/wzh/go/verimode3/instances/VP-704/evidence/pinv-diff.md"] — cite one as it actually ran, or run the check now; todo 3 "判据1：diff -ruN 只有单文件改动，落 evidence/diff.patch" remains in_progress — repair the evidence and retry this step before moving on
+  · 85923 tok · in 85438 (85248 cached / 190 new) · out 485 · ¥0.0029
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-704\ndiff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V...
+  -> todo_write {"todos":[{"content":"三段逐行比对并落 evidence/pinv-diff.md（pinv 行号+原文+V712 行号+原文+判定+可执行建议）","status":"completed","activeForm":...
+[2m  ▎ thinking[0m
+  · 86259 tok · in 86008 (85760 cached / 248 new) · out 251 (99 reasoning) · ¥0.0025
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-704 && bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/...
+[2m  ▎ thinking[0m
+  · 91284 tok · in 88263 (86144 cached / 2119 new) · out 3021 (2843 reasoning) · ¥0.0099
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-704 && bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/...
+[2m  ▎ thinking[0m
+  · 92906 tok · in 91366 (91136 cached / 230 new) · out 1540 (1178 reasoning) · ¥0.0051
+  -> bash {"command": "F=/home/wzh/go/cannjudge/lstsq/work/W34-VP-704-pinv-diff/code/op_kernel/linalg_lstsq.cpp\npython3 - \"$F\" ...
+  · 186924 tok · in 186592 (185856 cached / 736 new) · out 332 · ¥0.0051
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-704 && bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/...
+[2m  ▎ thinking[0m
+  · 93777 tok · in 93548 (93312 cached / 236 new) · out 229 (59 reasoning) · ¥0.0026
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-704 && bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/...
+[2m  ▎ thinking[0m
+  · 94199 tok · in 93860 (93696 cached / 164 new) · out 339 (169 reasoning) · ¥0.0027
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-704 && bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/...
+[2m  ▎ thinking[0m
+  · 95598 tok · in 94282 (94080 cached / 202 new) · out 1316 (408 reasoning) · ¥0.0047
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-704 && bash /home/wzh/go/verimode3/tools/build_variant...
+  -> todo_write {"todos":[{"content":"三段逐行比对并落 evidence/pinv-diff.md（pinv 行号+原文+V712 行号+原文+判定+可执行建议）","status":"completed","activeForm":...
+  · 95826 tok · in 95699 (95488 cached / 211 new) · out 127 · ¥0.0024
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-704 && python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.p...
+  · 96472 tok · in 96167 (95744 cached / 423 new) · out 305 · ¥0.0029
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-704 && python3 /home/wzh/go/cannjudge/lstsq/tools/comp...
+  -> todo_write {"todos":[{"content":"三段逐行比对并落 evidence/pinv-diff.md（pinv 行号+原文+V712 行号+原文+判定+可执行建议）","status":"completed","activeForm":...
+  · 96705 tok · in 96552 (96384 cached / 168 new) · out 153 · ¥0.0024
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-704 && bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/...
+  ⊘ bash exit 1 · execution · may be partial · command exited: exit status 1
+[2m  ▎ thinking[0m
+  · 96958 tok · in 96780 (96640 cached / 140 new) · out 178 (61 reasoning) · ¥0.0024
+  -> bash {"command": "grep -n \"REAL_RC\\|build-only\\|build_only\" /home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lsts...
+[2m  ▎ thinking[0m
+  · 97777 tok · in 97621 (96896 cached / 725 new) · out 156 (76 reasoning) · ¥0.0030
+  -> bash {"command": "grep -rl \"REAL_RC\" /home/wzh/go/verimode3/tools /home/wzh/go/verimode3/instances 2>/dev/null | head -10"}
+  · 98133 tok · in 97999 (97664 cached / 335 new) · out 134 · ¥0.0026
+  -> bash {"command": "cat /home/wzh/go/verimode3/instances/VP-703/evidence/build_only.log; echo \"=== VP-701 ===\"; ls /home/wzh/...
+[2m  ▎ thinking[0m
+  · 98707 tok · in 98434 (98048 cached / 386 new) · out 273 (187 reasoning) · ¥0.0029
+  -> bash {"command": "ls /home/wzh/go/verimode3/tools/ ; echo ---; grep -rln \"ccec\\|bisheng\" /home/wzh/go/verimode3/tools/ 2>/...
+  · 99108 tok · in 98957 (98688 cached / 269 new) · out 151 · ¥0.0025
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-704 && bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/...
+[2m  ▎ thinking[0m
+  · 99415 tok · in 99179 (98944 cached / 235 new) · out 236 (74 reasoning) · ¥0.0027
+  -> bash {"command": "ls -l --time-style=full-iso /tmp/vm3-VP-704-build/ | head; echo ---; ls -l --time-style=full-iso /home/wzh/...
+[2m  ▎ thinking[0m
+  · 100367 tok · in 99779 (99328 cached / 451 new) · out 588 (40 reasoning) · ¥0.0036
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-704 && bash /home/wzh/go/verimode3/tools/build_variant...
+  -> todo_write {"todos":[{"content":"三段逐行比对并落 evidence/pinv-diff.md（pinv 行号+原文+V712 行号+原文+判定+可执行建议）","status":"completed","activeForm":...
+[2m  ▎ thinking[0m
+  · 100912 tok · in 100452 (100224 cached / 228 new) · out 460 (250 reasoning) · ¥0.0032
+  -> bash {"command": "ls /home/wzh/go/verimode3/STOP 2>/dev/null && echo STOP_EXISTS || echo no_stop\ncd /home/wzh/go/verimode3/i...
+[2m  ▎ thinking[0m
+  · 101370 tok · in 101169 (100864 cached / 305 new) · out 201 (102 reasoning) · ¥0.0027
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-704/evidence; for f in local-shape1.log local-shape2.log baseline-V7...
+[2m  ▎ thinking[0m
+  · 103906 tok · in 102768 (101248 cached / 1520 new) · out 1138 (308 reasoning) · ¥0.0058
+  -> write_file {"content": "# VP-704 notes\n\n怎么测的：只读比对 `pr-pinv/linalg_pinv.cpp`（4603 行）与 `W32-V712-nonzero-clear/code/op_kernel/linal...
+  · 211655 tok · in 207890 (207616 cached / 274 new) · out 3765 · ¥0.0120
+  -> write_file {"content": "{\n  \"vp\": \"VP-704\",\n  \"verdict\": \"PASS\",\n  \"evidence\": [\n    \"【判据0/比对】evidence/pinv-diff.md：...
+  · 106245 tok · in 106053 (105856 cached / 197 new) · out 192 · ¥0.0027
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-704 && python3 -c \"\nimport json\nd=json.load(open('result.json'))\...
+  ⊘ bash preflight · not executed · blocked: non-terminal inline interpreter command
+  · 106470 tok · in 106319 (106112 cached / 207 new) · out 151 · ¥0.0026
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-704 && python3 -c \"\nimport json\nd=json.load(open('result.json'))\...
+[2m  ▎ thinking[0m
+  · 107672 tok · in 106536 (106368 cached / 168 new) · out 1136 (505 reasoning) · ¥0.0046
+  -> edit_file {"path": "/home/wzh/go/verimode3/instances/VP-704/result.json", "old_string": "    \"summary\": \"PR#49 pinv 无 Household...
+  ⊘ edit_file old_string not found in /home/wzh/go/verimode3/instances/VP-704/result.json (nearest line 35: "    \"summary\": \"PR#49 pinv 无 Householder-tau：其 tau(L2360/L2383) 是 Cholesky 主元阈值；反射子全用经典 β=2/(v·v)（L407/L443/L525/L661/L702），v 不归一（v0=x0−α, v_i 原值）。V712(W32) 用 dlarfg 形式（β=±dlapy2、τ=(β−a0)/β、v̂=[1,x/(a0−β)]、w=τ·(v̂·c)）。三段（β/归一化/w）实质不同但数学等价（β·v0²=τ），差异纯舍入路径。移植 β 形式得变体 W34-VP-704-pinv-diff：单文件 4 hunk，m64n16k1 sol_rel 1.262e-06、m64n64k8 1.974e-04，两 shape bad_sol=0 bad_res=0 PASS（基线同量级 6.147e-07/2.978e-04），compliance r1+r2=0，REAL_RC=0。移植坑：pinv 的 s2 含 x0²（整列范数），漏掉则 bad_sol=15。nk-1 逐位对齐仍需真机判。\""). Re-read the current file before retrying; if several related edits target the same area, combine the final replacements in one multi_edit call.
+[2m  ▎ thinking[0m
+  · 108231 tok · in 108055 (107648 cached / 407 new) · out 176 (87 reasoning) · ¥0.0029
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-704/result.json", "offset": 32, "limit": 8}
+[2m  ▎ thinking[0m
+  · 109098 tok · in 108575 (108160 cached / 415 new) · out 523 (76 reasoning) · ¥0.0036
+  -> bash {"command": "cat > /tmp/vm3-VP-704-fix-summary.py <<'PY'\nimport json, io\np='/home/wzh/go/verimode3/instances/VP-704/re...
+[2m  ▎ thinking[0m
+  · 109826 tok · in 109123 (108928 cached / 195 new) · out 703 (282 reasoning) · ¥0.0038
+  -> bash {"command": "cat > /tmp/vm3-VP-704-fix-summary2.py <<'PY'\nimport json, io\np='/home/wzh/go/verimode3/instances/VP-704/r...
+[2m  ▎ thinking[0m
+  · 110866 tok · in 109851 (109696 cached / 155 new) · out 1015 (594 reasoning) · ¥0.0044
+  -> bash {"command": "cat > /tmp/vm3-VP-704-fix-summary3.py <<'PY'\nimport json, io\np='/home/wzh/go/verimode3/instances/VP-704/r...
+[2m  ▎ thinking[0m
+  · 111768 tok · in 110891 (110720 cached / 171 new) · out 877 (439 reasoning) · ¥0.0041
+  -> bash {"command": "cat > /tmp/vm3-VP-704-fix-summary4.py <<'PY'\nimport json, io\np='/home/wzh/go/verimode3/instances/VP-704/r...
+[2m  ▎ thinking[0m
+  · 112099 tok · in 111794 (111616 cached / 178 new) · out 305 (73 reasoning) · ¥0.0030
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-704 && python3 -c \"\nimport json\nd=json.load(open('result.json'))\...
+[2m  ▎ thinking[0m
+  · 225755 tok · in 224624 (224128 cached / 496 new) · out 1131 (63 reasoning) · ¥0.0072
+  -> bash {"command": "grep -n \"a0 \\* a0\\|nx = sqrt\" /home/wzh/go/verimode3/instances/VP-704/evidence/diff.patch; echo \"---\"...
+  · 113214 tok · in 112551 (112384 cached / 167 new) · out 663 · ¥0.0037
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-704 && python3 -c \"\nimport json\nd=json.load(open('r...
+  -> todo_write {"todos":[{"content":"三段逐行比对并落 evidence/pinv-diff.md（pinv 行号+原文+V712 行号+原文+判定+可执行建议）","status":"completed","activeForm":...
+VP-704 完成，`result.json` 已落盘，verdict = **PASS**。
+
+## 结论
+
+**假设成立但需纠偏一处措辞**：pinv 的 `tau`（L2360/L2383）是 **Cholesky 主元截断阈值**，与 Householder 无关；pinv 的反射子全用经典 `β = 2/(v·v)` 形式（L407 / L443 / L525 / L661 / L702），V712 用 LAPACK `dlarfg`（`β=±dlapy2`、`τ=(β−a0)/β`、`v̂=[1, x/(a0−β)]`、`w=τ·(v̂·c)`）。
+
+三段逐行判定 **实质不同（浮点实现；数学等价）**，等价性推导 `β·v0² = τ` 见 `evidence/pinv-diff.md` §4 —— 所有差异是纯舍入路径，正是 nk-1 末位偏差的候选源。
+
+## 判据
+
+| 判据 | 结果 |
+|---|---|
+| 0 · pinv-diff.md 三段行号+原文+判定+建议 | ✅ 8443B，另附 pinv 其它可能影响末位行号清单 |
+| 1 · diff 单文件 | ✅ 仅 `op_kernel/linalg_lstsq.cpp`，4 hunk（@@279/@@324/@@354/@@368） |
+| 2 · 两 shape 本地 | ✅ 64×16k1 `sol_rel=1.262e-06`；64×64k8 `1.974e-04`；均 `bad_sol=0 bad_res=0 [summary] PASS` |
+| 3 · compliance | ✅ r1=0 r2=0 r3=0「可提交」 |
+| 4 · `--build-only` | ✅ REAL_RC=0，`app_cpu` 2.1MB 时间戳晚于源码 |
+| 5 · result.json | ✅ `submit_variant=W34-VP-704-pinv-diff` |
+
+## 关键坑（值得回灌）
+
+首版移植把 pinv 的 `s2` 当成 tail-only 范数 → shape1 直接 `bad_sol=15 / sol_rel=7.3e-02` FAIL。**pinv L390 的 `s2` 从 `t==kk` 起累加，含 x0²（整列范数）**；漏掉后 `alpha/v0/β` 全错。改为 `ss = a0*a0` 起累加即恢复 PASS。
+
+与基线对照：shape1 `6.147e-07 → 1.262e-06`（略差 2×）、shape2 `2.978e-04 → 1.974e-04`（略优 1.5×），同量级无退化。但**本地 harness 判不出 nk-1 是否逐位对齐 golden**，该点只能由平台真机判据回答 —— 已在 `result.json.notes` 与 `notes.md` 写明。未调用任何提交接口。
+  · 114005 tok · in 113296 (113152 cached / 144 new) · out 709 · ¥0.0038
+===== 2026-10-22T08:13:13+08:00 exit rc=0 =====

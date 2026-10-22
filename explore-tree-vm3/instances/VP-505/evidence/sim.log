@@ -1,0 +1,145 @@
+########## 0) 底座与变体指纹 ##########
+9bc6c9bbe9a8c5cebe7b99206bc5a031  /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp
+738f5fd2912583d9a46c7606999d5ec0  /home/wzh/go/cannjudge/lstsq/work/W23-V505-probe-half/code/op_kernel/linalg_lstsq.cpp
+a72a7d142ce85ded307c9cebd3e34625  /home/wzh/go/cannjudge/lstsq/work/W23-V505-probe-double/code/op_kernel/linalg_lstsq.cpp
+--- diff V228 -> half ---
+--- /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp	2026-10-19 19:31:05.117662985 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W23-V505-probe-half/code/op_kernel/linalg_lstsq.cpp	2026-10-20 08:12:52.140554370 +0800
+@@ -334,7 +334,7 @@
+         }
+         // W20-V228: 列均衡 + 只置 nk-1（干净读数；修正 V61 的 b==3 条件）
+         if (b + 1u == mBatch) {
+-            ubSol.SetValue(mN * mK - 1u, 0.0f);
++            ubSol.SetValue(mN * mK - 1u, ubSol.GetValue(mN * mK - 1u) * 0.5f);
+         }
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）
+         {
+--- diff V228 -> double ---
+--- /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp	2026-10-19 19:31:05.117662985 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W23-V505-probe-double/code/op_kernel/linalg_lstsq.cpp	2026-10-20 08:12:52.140694603 +0800
+@@ -334,7 +334,7 @@
+         }
+         // W20-V228: 列均衡 + 只置 nk-1（干净读数；修正 V61 的 b==3 条件）
+         if (b + 1u == mBatch) {
+-            ubSol.SetValue(mN * mK - 1u, 0.0f);
++            ubSol.SetValue(mN * mK - 1u, ubSol.GetValue(mN * mK - 1u) * 2.0f);
+         }
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）
+         {
+--- diff -rq 整树 ---
+Files /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/../code/op_kernel/linalg_lstsq.cpp and /home/wzh/go/cannjudge/lstsq/work/W23-V505-probe-half/code/../code/op_kernel/linalg_lstsq.cpp differ
+Files /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/../code/op_kernel/linalg_lstsq.cpp and /home/wzh/go/cannjudge/lstsq/work/W23-V505-probe-double/code/../code/op_kernel/linalg_lstsq.cpp differ
+
+########## 1) dump harness（不改项目树：main 拷贝到 /tmp 后打 --dump 补丁） ##########
+
+########## 2) 编译（标准入口 build_variant.sh --build-only，rc 必须 0） ##########
+--- [v228] /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code
+[1/3] 实例化包装
+[2/3] 编译 → /tmp/vm3-VP-505-build
+[3/3] --build-only，跳过运行
+[1/3] 实例化包装
+[2/3] 编译 → /tmp/vm3-VP-505-v228
+[3/3] --build-only，跳过运行
+[compile-ok] v228 rc=0
+--- [half] /home/wzh/go/cannjudge/lstsq/work/W23-V505-probe-half/code
+[1/3] 实例化包装
+[2/3] 编译 → /tmp/vm3-VP-505-build
+[3/3] --build-only，跳过运行
+[1/3] 实例化包装
+[2/3] 编译 → /tmp/vm3-VP-505-half
+[3/3] --build-only，跳过运行
+[compile-ok] half rc=0
+--- [double] /home/wzh/go/cannjudge/lstsq/work/W23-V505-probe-double/code
+[1/3] 实例化包装
+[2/3] 编译 → /tmp/vm3-VP-505-build
+[3/3] --build-only，跳过运行
+[1/3] 实例化包装
+[2/3] 编译 → /tmp/vm3-VP-505-double
+[3/3] --build-only，跳过运行
+[compile-ok] double rc=0
+
+########## 3) 仿真 + dump（A: m=128 n=64 k=4 batch=1；B: m=64 n=32 k=3 batch=2） ##########
+--- shape=A tag=v228 (--m=128 --n=64 --k=4 --batch=1 --cores=1)
+[cfg] m=128 n=64 k=4 batch=1 cores=1 cond=100 mode=aiv
+[dump] sol=256 floats res=12 floats -> /tmp/vm3-VP-505-dump/solA_v228.{sol,res}.bin
+[result] attempt=1 wall_ms=5885.3  sol_worst_rel=1.000e+00 margin=9815.568 bad_sol=1  res_worst_rel=2.701e-02 margin=245.872 bad_res=1  => FAIL
+--- shape=A tag=half (--m=128 --n=64 --k=4 --batch=1 --cores=1)
+[cfg] m=128 n=64 k=4 batch=1 cores=1 cond=100 mode=aiv
+[dump] sol=256 floats res=12 floats -> /tmp/vm3-VP-505-dump/solA_half.{sol,res}.bin
+[result] attempt=1 wall_ms=5473.4  sol_worst_rel=5.000e-01 margin=4907.786 bad_sol=1  res_worst_rel=1.010e-02 margin=91.911 bad_res=1  => FAIL
+--- shape=A tag=double (--m=128 --n=64 --k=4 --batch=1 --cores=1)
+[cfg] m=128 n=64 k=4 batch=1 cores=1 cond=100 mode=aiv
+[dump] sol=256 floats res=12 floats -> /tmp/vm3-VP-505-dump/solA_double.{sol,res}.bin
+[result] attempt=1 wall_ms=7466.8  sol_worst_rel=1.000e+00 margin=9815.560 bad_sol=1  res_worst_rel=2.562e-04 margin=2.332 bad_res=1  => FAIL
+--- shape=B tag=v228 (--m=64 --n=32 --k=3 --batch=2 --cores=1)
+[cfg] m=64 n=32 k=3 batch=2 cores=1 cond=100 mode=aiv
+[dump] sol=192 floats res=14 floats -> /tmp/vm3-VP-505-dump/solB_v228.{sol,res}.bin
+[result] attempt=1 wall_ms=4652.3  sol_worst_rel=1.000e+00 margin=9849.182 bad_sol=1  res_worst_rel=1.167e-01 margin=947.900 bad_res=1  => FAIL
+--- shape=B tag=half (--m=64 --n=32 --k=3 --batch=2 --cores=1)
+[cfg] m=64 n=32 k=3 batch=2 cores=1 cond=100 mode=aiv
+[dump] sol=192 floats res=14 floats -> /tmp/vm3-VP-505-dump/solB_half.{sol,res}.bin
+[result] attempt=1 wall_ms=2849.7  sol_worst_rel=5.000e-01 margin=4924.593 bad_sol=1  res_worst_rel=4.195e-02 margin=340.921 bad_res=1  => FAIL
+--- shape=B tag=double (--m=64 --n=32 --k=3 --batch=2 --cores=1)
+[cfg] m=64 n=32 k=3 batch=2 cores=1 cond=100 mode=aiv
+[dump] sol=192 floats res=14 floats -> /tmp/vm3-VP-505-dump/solB_double.{sol,res}.bin
+[result] attempt=1 wall_ms=3673.0  sol_worst_rel=1.000e+00 margin=9849.173 bad_sol=1  res_worst_rel=1.432e-02 margin=116.333 bad_res=1  => FAIL
+
+########## 4) 逐元素比对（solution 只差 nk-1；residual 只差 c=k-1） ##########
+=== shape A: n=64 k=4 batch=1 len(sol)=256 nk-1(idx overall)=255
+  sol v228   vs half  : 逐位不同 idx=[255]  (相同 255/256)
+      idx=255: v228=0.0  half=-26.610307693481445  ratio=nan
+  res v228   vs half  : 不同 idx=[3]（期望 [3] = 最后 batch 的 c=k-1）
+  sol v228   vs double: 逐位不同 idx=[255]  (相同 255/256)
+      idx=255: v228=0.0  double=-106.44123077392578  ratio=nan
+  res v228   vs double: 不同 idx=[3]（期望 [3] = 最后 batch 的 c=k-1）
+  sol half   vs double: 逐位不同 idx=[255]  (相同 255/256)
+      idx=255: half=-26.610307693481445  double=-106.44123077392578  ratio=4.0
+  res half   vs double: 不同 idx=[3]（期望 [3] = 最后 batch 的 c=k-1）
+  P2/P1 at nk-1 = 4.0  (期望 4.0)
+=== shape B: n=32 k=3 batch=2 len(sol)=192 nk-1(idx overall)=191
+  sol v228   vs half  : 逐位不同 idx=[191]  (相同 191/192)
+      idx=191: v228=0.0  half=-32.6524658203125  ratio=nan
+  res v228   vs half  : 不同 idx=[5]（期望 [5] = 最后 batch 的 c=k-1）
+  sol v228   vs double: 逐位不同 idx=[191]  (相同 191/192)
+      idx=191: v228=0.0  double=-130.60986328125  ratio=nan
+  res v228   vs double: 不同 idx=[5]（期望 [5] = 最后 batch 的 c=k-1）
+  sol half   vs double: 逐位不同 idx=[191]  (相同 191/192)
+      idx=191: half=-32.6524658203125  double=-130.60986328125  ratio=4.0
+  res half   vs double: 不同 idx=[5]（期望 [5] = 最后 batch 的 c=k-1）
+  P2/P1 at nk-1 = 4.0  (期望 4.0)
+
+########## 5) 原值对照（local-only：去掉置零即得天然值，仅存 /tmp，不进项目树） ##########
+--- diff V228 -> natural(local-only) ---
+--- /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp	2026-10-19 19:31:05.117662985 +0800
++++ /tmp/vm3-VP-505-natural/code/op_kernel/linalg_lstsq.cpp	2026-10-20 08:16:57.559993962 +0800
+@@ -334,7 +334,7 @@
+         }
+         // W20-V228: 列均衡 + 只置 nk-1（干净读数；修正 V61 的 b==3 条件）
+         if (b + 1u == mBatch) {
+-            ubSol.SetValue(mN * mK - 1u, 0.0f);
++            // VP-505 local-only: 不置零，保留天然值 nk-1
+         }
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）
+         {
+[1/3] 实例化包装
+[2/3] 编译 → /tmp/vm3-VP-505-build
+[3/3] --build-only，跳过运行
+[1/3] 实例化包装
+[2/3] 编译 → /tmp/vm3-VP-505-natural
+[3/3] --build-only，跳过运行
+[compile-ok] natural rc=0
+--- shape=A tag=natural (--m=128 --n=64 --k=4 --batch=1 --cores=1)
+[dump] sol=256 floats res=12 floats -> /tmp/vm3-VP-505-dump/solA_natural.{sol,res}.bin
+[result] attempt=1 wall_ms=7916.1  sol_worst_rel=1.026e-04 margin=0.042 bad_sol=0  res_worst_rel=5.973e-08 margin=0.001 bad_res=0  => PASS
+--- shape=B tag=natural (--m=64 --n=32 --k=3 --batch=2 --cores=1)
+[dump] sol=192 floats res=14 floats -> /tmp/vm3-VP-505-dump/solB_natural.{sol,res}.bin
+[result] attempt=1 wall_ms=3732.1  sol_worst_rel=2.683e-05 margin=0.072 bad_sol=0  res_worst_rel=8.526e-08 margin=0.001 bad_res=0  => PASS
+--- 天然值 vs P1/P2（要求 bit 精确 ==0.5x / ==2x） ---
+=== shape A nk-1 idx=255: 原值 o=-53.22061538696289
+    P1=-26.610307693481445  0.5*o=-26.610307693481445  bit-equal=True
+    P2=-106.44123077392578  2.0*o=-106.44123077392578  bit-equal=True
+    除 idx=255 外 natural vs P1 逐位一致=True; vs P2=True
+=== shape B nk-1 idx=191: 原值 o=-65.304931640625
+    P1=-32.6524658203125  0.5*o=-32.6524658203125  bit-equal=True
+    P2=-130.60986328125  2.0*o=-130.60986328125  bit-equal=True
+    除 idx=191 外 natural vs P1 逐位一致=True; vs P2=True

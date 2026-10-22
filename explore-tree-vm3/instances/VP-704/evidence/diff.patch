@@ -1,0 +1,79 @@
+diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp /home/wzh/go/cannjudge/lstsq/work/W34-VP-704-pinv-diff/code/op_kernel/linalg_lstsq.cpp
+--- /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W34-VP-704-pinv-diff/code/op_kernel/linalg_lstsq.cpp	2026-10-22 08:11:09.573931789 +0800
+@@ -279,23 +279,30 @@
+             // W24-V603: v 的 [0, j) 必须为 0，才能用「从 0 开始、长度 mA」的 32B 对齐向量指令
+             //   （自 W21-V240 移植；ubV[0,j) 无跨列用途，每列在下方 vtv>0 分支内重写 [j,mA)）
+             for (uint32_t i = 0; i < mA; ++i) { ubV.SetValue(i, 0.0f); }
+-            // [W29-V707] LAPACK dlarfg 形式（tau；v[0] 隐含 1）。目标：与 golden=scipy sgels 的舍入对齐。
+-            //   本地对照（/tmp/w29/vp667_tau.py）：n=16 与 n=64 的容差违例 0/64、0/512（旧单位化形式 n=64 有 2 个）。
++            // [W34-VP-704] 移植 PR#49 pinv 的经典 Golub–Van Loan 反射子形式（pinv L389-407）：
++            //   beta = 2/(‖v‖²+1e-30)，v 不归一（v0 = x0 − α，v_i 取原值），普通 f32 累加（无 two-float / 无 dlapy2）。
++            //   数学上与 dlarfg(tau, v̂) 是同一反射子（beta·v0² == tau），差别只在浮点舍入路径。
+             const float a0 = ubCol.GetValue(j);
+-            float ss = 0.0f, ssC = 0.0f;
++            // pinv L390: s2 从 t==kk 起累加 ⇒ 含 x0²（整列范数），顺序为 x0² 先、tail 后
++            float ss = a0 * a0;
+             for (uint32_t i = j + 1u; i < mA; ++i) {
+                 const float v = ubCol.GetValue(i);
+-                tsum_mul(ss, ssC, v, v);
++                ss += v * v;
+             }
+-            const float xnorm = sqrt(ss + ssC);
+-            const float beta = ((a0 >= 0.0f) ? -1.0f : 1.0f) * dlapy2(a0, xnorm);
+-            const float tau = (beta != 0.0f) ? ((beta - a0) / beta) : 0.0f;
+-            const float denom = a0 - beta;
++            const float nx = sqrt(ss + 1e-30f);
++            const float alpha = (a0 >= 0.0f) ? -nx : nx;
++            const float v0 = a0 - alpha;
++            float tb = v0 * v0;
++            for (uint32_t i = j + 1u; i < mA; ++i) {
++                const float v = ubCol.GetValue(i);
++                tb += v * v;
++            }
++            const float beta = 2.0f / (tb + 1e-30f);
+ 
+-            if (tau != 0.0f && denom != 0.0f) {
+-                ubV.SetValue(j, 1.0f);
++            if (beta != 0.0f) {
++                ubV.SetValue(j, v0);
+                 for (uint32_t i = j + 1; i < mA; ++i) {
+-                    ubV.SetValue(i, ubCol.GetValue(i) / denom);
++                    ubV.SetValue(i, ubCol.GetValue(i));
+                 }
+ 
+                 // 3a) A 的右侧列
+@@ -324,13 +331,13 @@
+                         }
+                         AscendC::ReduceSum<float>(ubRed, ubMul, ubWork, (int32_t)len);
+                         AscendC::PipeBarrier<PIPE_ALL>();
+-                        w = tau * ubRed.GetValue(0);
++                        w = beta * ubRed.GetValue(0);
+                     } else {
+                         float wC = 0.0f;
+                         for (uint32_t i = j; i < mA; ++i) {
+                             tsum_mul(w, wC, ubV.GetValue(i), ubC.GetValue(i));
+                         }
+-                        w = tau * (w + wC);
++                        w = beta * (w + wC);
+                     }
+                     // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
+                     //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
+@@ -354,7 +361,7 @@
+                     for (uint32_t i = j; i < mA; ++i) {
+                         tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
+                     }
+-                    w = tau * (w + wC);
++                    w = beta * (w + wC);
+                     // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环
+                     //   ubV[0,j)==0 ⇒ [0,j) 段 c 逐位不变（c - 0*w 保持原值）；整段 [0,mA) 32B 对齐
+                     AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);
+@@ -368,7 +375,7 @@
+                 }
+             }
+             // 3c) 对角写 alpha（列内 i>j 保留 v 分量）
+-            ubCol.SetValue(j, beta);
++            ubCol.SetValue(j, alpha);
+             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::DataCopyPad(mWs[colJ], ubCol, cpCol);

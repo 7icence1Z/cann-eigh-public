@@ -1,0 +1,39 @@
+{
+ "vp": "VP-604",
+ "verdict": "FAIL",
+ "evidence": [
+  "判据1(通过): 两 shape 均 PASS —— base n16k1 cond=1000 margin=0.005 / n64k8 margin=0.201；variant 同两 shape PASS，bad_sol=0 bad_res=0（evidence/B1-verdict-runs.log）",
+  "判据2(失败): variant n64k8 cond=1000 margin 0.201 vs 基线 0.201，下降 0% < 要求 20%(需 <=0.1608)；worst_rel 1.024e-04 -> 1.026e-04（evidence/B1-verdict-runs.log；executor 独立重跑同值 evidence/B1-rerun-executor.log）",
+  "判据2补充: cond=100/1e3/1e4/1e5 四档逐档与基线同位 margin 0.042/0.201/0.685/0.978 -> 0.042/0.201/0.685/0.978（evidence/B1-base-cond-sweep.log vs B1-variant-cond-sweep.log）",
+  "判据3(通过): diff -u 共 7 hunks / +25 -5 行，全部落在 Process 缓冲与传参区 + SolveOne 回代段 L380-406；QR(L300-378)/residuals(L460+)/转置(L195-290) 零改动（evidence/B1-diff-scope.txt, B1-vp604.diff）",
+  "决定性否证: 回代整段换成 double 全精度(CPU sim 专用诊断) margin 仍 0.201 worst_rel 1.025e-04 ⇒ 不是实现不到位（evidence/B1-upperbound-and-probe.log, B1-diag-double-backsub.log）",
+  "机制: 单元探针 lo/hi=1.03726e-07 —— 双字低字非零(变体生效)但相对量级 ~1e-7，远低于容差尺度，对 margin 无贡献（evidence/B1-tsummul_unit_probe.log + 本轮复跑 B1-tsummul_unit_probe-rerun.log）",
+  "复现: cp -r /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /tmp/vm3-VP-604-base (md5 204015026ef6991345baff243865cf69)；variant 用 evidence/B1-variant-linalg_lstsq.cpp (md5 56a125948f2c70e02e5dfaaa33f42c99)；cd /home/wzh/go/cannjudge/lstsq/local/cpu_sim && LSTSQ_KERNEL_SRC=<...>/op_kernel/linalg_lstsq.cpp LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-604-out-variant bash build_and_run_lstsq.sh --m=64 --n=64 --k=8 --batch=1 --cores=1 --seed=7 --cond=1000"
+ ],
+ "artifacts": [
+  "instances/VP-604/evidence/B1-verdict-runs.log",
+  "instances/VP-604/evidence/B1-base-cond-sweep.log",
+  "instances/VP-604/evidence/B1-variant-cond-sweep.log",
+  "instances/VP-604/evidence/B1-diff-scope.txt",
+  "instances/VP-604/evidence/B1-vp604.diff",
+  "instances/VP-604/evidence/B1-upperbound-and-probe.log",
+  "instances/VP-604/evidence/B1-diag-double-backsub.log",
+  "instances/VP-604/evidence/B1-diag-lo-bits.log",
+  "instances/VP-604/evidence/B1-tsummul_unit_probe.log",
+  "instances/VP-604/evidence/B1-variant-linalg_lstsq.cpp",
+  "instances/VP-604/evidence/B1-make_variant.py",
+  "instances/VP-604/evidence/B1-rerun-executor.log",
+  "instances/VP-604/evidence/B1-tsummul_unit_probe-rerun.log"
+ ],
+ "cost_tokens_est": 0,
+ "notes": "前序会话已完成全部实验并留存 evidence，本轮补落 result.json 并独立重跑 n64k8 cond=1000 复现判据2 核心数字(0.201->0.201)。假设被否证：回代单次乘减不是剩余误差主源。与库内 p0b 不冲突——V712 基线本身已含 TwoProduct(0.837->0.201)，本实例是在其之上再加回代双字的边际试验，收益已饱和；与 VP-502 误差预算(C 分子 96%/R 对角 2.15%/除法 0%)一致。FAIL 无提交变体。",
+ "submit_variant": "",
+ "exploration": {
+  "node_id": "vp-604-backsub-double",
+  "parent": "root",
+  "status": "dead_end",
+  "summary": "回代 ubX[i]-=R[i][jj]*xj 单次乘减不是剩余误差主源。V712 已含 p0b TwoProduct，其上再叠回代双字(hi/lo+tsum_mul+列末hi+lo)：两 shape PASS，但 n64k8 cond=1000 margin 0.201→0.201 零下降(worst_rel 1.024e-4→1.026e-4)，cond 四档逐档同位。回代整段改 double 上界 margin 仍 0.201 ⇒ 非实现问题；探针 lo/hi=1.04e-7 低于容差；与 VP-502 预算(C分子96%)一致 ⇒ 边际已饱和(非推翻 p0b)，此路已死。",
+  "card": "explore/lstsq/vp-604-backsub-double.md",
+  "parent_orig": "lstsq:p0b-dekker-twoproduct-effective"
+ }
+}

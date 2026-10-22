@@ -1,0 +1,27 @@
+{
+  "vp": "VP-01",
+  "verdict": "FAIL",
+  "evidence": [
+    "复现命令：python3 -m py_compile /home/wzh/go/verimode3/instances/VP-01/evidence/run_vp01.py && python3 /home/wzh/go/verimode3/instances/VP-01/evidence/run_vp01.py | tee /home/wzh/go/verimode3/instances/VP-01/evidence/run.log；调用经 gate.lease.chat 的中央 SQLite 租约，通道 gemini（gemini-7790），max_tokens=64。",
+    "并发2：20次，成功13/20=65%（判据要求≥95%）；p95=67.1313s（判据要求<30s）；429请求0/20=0%；HTTP尝试21次，其中1次 curl/HTTP code 0，HTTP 429尝试0次。详情：instances/VP-01/evidence/concurrency-2.json。",
+    "并发4：20次，成功13/20=65%（判据要求≥95%）；p95=35.0963s（判据要求<30s）；429请求0/20=0%；HTTP尝试22次，其中2次503后重试，HTTP 429尝试0次。详情：instances/VP-01/evidence/concurrency-4.json。",
+    "失败请求的 HTTP 最终 code 为200但响应正文为空（empty content, reasoning_tokens=0）；lease.chat 将其计为失败且不对200空正文重试。此项和长尾均使两档未达到PASS标准。",
+    "【2026-10-17 20:47 第三轮复测（重试加固后）】命令：python3 tools/vp/vp01_single_channel.py --channel gemini --levels 2,4 --per-level 20 --out /tmp/vm3-VP-01/probe.json ⇒ cap=2: 20/20 成功(100%)、429=0、p95_dur=22.463s、p95_wait=166.523s；cap=4: 20/20 成功(100%)、429=0、p95_dur=42.489s（超 30s）、p95_wait=267.357s；两档 retries_empty_total=0、empty_content=0；rollback_ok=true（caps_after 与 caps_before 逐键一致）。证据：instances/VP-01/evidence/probe-r3.json",
+    "【重试逻辑注入式单测（证明布局生效，不联网）】python3 tools/lease_empty_retry_test.py ⇒ empty_retries=6 时第 6 次成功（ok=True, calls=6）、全空时 calls=6（非 3）；未配置通道全空仍 calls=3、429 走普通预算 calls=3；SELFTEST PASS。证据：instances/VP-01/evidence/empty-retry-selftest.txt",
+    "【本轮判决依据】成功率与 429 两项已达标（100% / 0%），失败项只剩 cap=4 档 p95_dur=42.489s ≥ 30s。⇒ 按现行判据判 FAIL，但根因从『200 空正文』改写为『4 并发长尾』；准入结论：gemini 的 max_inflight 上限为 2（本轮 cap=2 三项判据均满足），按 2026-10-17 决策 **保持 cap=1**，cap=2 仅作为已验证可选档记录。",
+    "【2026-10-17 21:07 第四轮（第二窗口）】命令：python3 tools/vp/vp01_single_channel.py --channel gemini --levels 2,4 --per-level 20 --out /tmp/vm3-VP-01/probe-r4.json ⇒ cap=2: 100%、429=0、p95_dur=53.047s、p95_wait=271.968s；cap=4: 100%、429=0、p95_dur=31.949s、p95_wait=227.995s；rollback_ok=true。与 r3（cap2 22.5s / cap4 42.5s）合并后结论：该通道 p95 在 22–53s 抖动，与 cap 无单调关系，30s 门槛不稳定；两轮均失败至少一档 ⇒ 保持 cap=1 的决定得到两次独立窗口支持。证据：instances/VP-01/evidence/probe-r4.json"
+  ],
+  "artifacts": [
+    "instances/VP-01/evidence/run_vp01.py",
+    "instances/VP-01/evidence/run.log",
+    "instances/VP-01/evidence/concurrency-2.json",
+    "instances/VP-01/evidence/concurrency-4.json",
+    "instances/VP-01/evidence/probe-r3.json",
+    "instances/VP-01/evidence/empty-retry-selftest.txt",
+    "tools/vp/vp01_single_channel.py",
+    "tools/lease_empty_retry_test.py",
+    "instances/VP-01/evidence/probe-r4.json"
+  ],
+  "cost_tokens_est": 1280,
+  "notes": "2026-10-17 20:47 第三轮：加『空正文专项重试』（gate/lease.py：empty_retries/empty_backoff 独立预算；仅 gemini 配 empty_retries=8、timeout_sec=120）后复测，成功率 65%→100%、429=0、200 空正文 0 次；但 cap=4 档 p95_dur=42.489s 超 30s ⇒ 仍判 FAIL，根因重写为『4 并发长尾』。准入：cap=2 达标（100%/22.5s/0），但按决策保持 group_caps gemini-7790=1，cap=2 记为可选档。旧结论（空正文、lease.chat 不对 200 空正文重试）已过时——旧版确实对 empty content 重试 3 次，本轮把该预算独立放大到 8 次并用注入式单测证明。 2026-10-17 21:07 第四轮（第二窗口）：cap2 p95 53.0s、cap4 p95 31.9s，两轮全部 100% 成功/0 空正文/0 429，但 p95 抖动大（22–53s）⇒ 保持 cap=1 合理。"
+}

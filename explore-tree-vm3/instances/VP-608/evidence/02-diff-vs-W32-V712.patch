@@ -1,0 +1,136 @@
+diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp code/op_kernel/linalg_lstsq.cpp
+--- /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:58:20.377998461 +0800
+@@ -41,6 +41,45 @@
+     comp += e;
+ }
+ 
++// [W33-VP-608 / B3] f32 双字工具（列均衡与回代缩放两段共用）。
++//   基线 W32-V712 的 invS = fl(1/s_j) 只带 24 位相对精度；这里把 invS 拆成 (r, re) 两个字，
++//   消费者用 x*r + x*re（一阶修正）即得 ~48 位精度的缩放因子。
++//   tprod 为 Dekker TwoProduct：p + pe == a*b（f32 精确）。Veltkamp 拆分 SPLIT=2^12+1。
++__aicore__ inline void tprod(float a, float b, float &p, float &pe) {
++    p = a * b;
++    constexpr float SPLIT = 4097.0f;      // 2^12 + 1
++    const float ca = SPLIT * a;
++    const float ah = ca - (ca - a);
++    const float al = a - ah;
++    const float cb = SPLIT * b;
++    const float bh = cb - (cb - b);
++    const float bl = b - bh;
++    pe = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
++}
++
++// 双字倒数：输入 s = hi + lo（hi 为主字、lo 为低字），输出 r + re ≈ 1/s。
++//   t   = fl(1/hi)                       （24 位）
++//   rem = (1 - t*hi) - lo*t              （用 tprod 拿到 t*hi 的精确残差，rem 为 1 - s*t 的一阶值）
++//   r   = fl(t + t*rem)                  牛顿一步后的主字
++//   re  = (t - r) + t*rem                Fast2Sum 余项（精确，无二次舍入）
++__aicore__ inline void tinv2(float hi, float lo, float &r, float &re) {
++    const float t = 1.0f / hi;
++    float p, pe;
++    tprod(hi, t, p, pe);
++    const float rem = ((1.0f - p) - pe) - lo * t;
++    const float adj = t * rem;
++    r = t + adj;
++    re = (t - r) + adj;
++}
++
++// IEEE-754 指数域全 1 判定（Inf 或 NaN），位掩码形式：不用「float 与自身自比较」，
++//   避免 AIV 编译器 fast-math 把 NaN 检测折成常量。
++__aicore__ inline bool f32_nonfinite(float x) {
++    union { float f; uint32_t u; } cv;
++    cv.f = x;
++    return (cv.u & 0x7F800000U) == 0x7F800000U;
++}
++
+ // [W29-V707] LAPACK dlapy2：sqrt(x^2+y^2) 的安全缩放版（与 snrm2/dlapy2 的舍入对齐）
+ __aicore__ inline float dlapy2(float x, float y) {
+     const float ax = (x >= 0.0f) ? x : -x;
+@@ -105,7 +144,9 @@
+         pipe.InitBuffer(tV, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tX, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tSol, (mN * mK + 7u) / 8u * 32u + 32u);
+-        pipe.InitBuffer(tS, ((mN + 7u) & ~7u) * (uint32_t)sizeof(float) + 32u);
++        // [W33-VP-608 / B3] 列均衡 ubS 双字：ubS[0,mN) = hi，ubS[mN,2mN) = lo。
++        //   仍只 InitBuffer 一次（batch>1 反复 InitBuffer 会撞 UB 上限，见上）；不新增 TBuf、不改 SolveOne 签名。
++        pipe.InitBuffer(tS, ((2u * mN + 7u) & ~7u) * (uint32_t)sizeof(float) + 32u);
+         // [W27-V630] QR 点积向量化（L269-271 占 c2 时间 91.63%）：Mul + ReduceSum
+         AscendC::TBuf<AscendC::TPosition::VECCALC> tMul, tRed, tWork;
+         pipe.InitBuffer(tMul, mMp * (uint32_t)sizeof(float) + 32u);
+@@ -179,8 +220,10 @@
+ 
+         // ---------- 0) W17-V76: A 每列 inf-范数 s_j = max_i |A_ij| ----------
+         //   转置按 8 行块读入，故先完整扫一遍 A 再把 s_j 用于写回缩放。
++        // [W33-VP-608 / B3] hi 与 lo 同时清零：lo 是 s_j 的双字低字。
+         for (uint32_t c = 0; c < mN; ++c) {
+             ubS.SetValue(c, 0.0f);
++            ubS.SetValue((uint64_t)(mN + c), 0.0f);
+         }
+         for (uint32_t i0 = 0; i0 < mA; i0 += R) {
+             const uint32_t Re = ((mA - i0) < R) ? (mA - i0) : R;
+@@ -192,7 +235,11 @@
+                 for (uint32_t c = 0; c < mN; ++c) {
+                     float av = ubRow.GetValue((uint64_t)r * mN + c);
+                     if (av < 0.0f) av = -av;
+-                    if (av > ubS.GetValue(c)) ubS.SetValue(c, av);
++                    // max 是精确选择（无舍入）⇒ 换主字时低字置 0，双字对 (hi,lo) 始终精确等于 s_j
++                    if (av > ubS.GetValue(c)) {
++                        ubS.SetValue(c, av);
++                        ubS.SetValue((uint64_t)(mN + c), 0.0f);
++                    }
+                 }
+             }
+         }
+@@ -228,13 +275,26 @@
+         const AscendC::DataCopyExtParams cpColSc(1, colBytes, 0, 0, 0);
+         for (uint32_t c = 0; c < mN; ++c) {
+             const float sj = ubS.GetValue(c);
+-            const float inv = (sj > 1e-30f) ? (1.0f / sj) : 1e30f;
++            const float sjLo = ubS.GetValue((uint64_t)(mN + c));
++            // [W33-VP-608 / B3] invS 双字 + 位掩码守卫：指数域全 1（Inf/NaN）⇒ 1.0f（不再放大成 1e30）。
++            float inv = 1.0f, invLo = 0.0f;
++            if (f32_nonfinite(sj)) {
++                inv = 1.0f;
++                invLo = 0.0f;
++            } else if (sj > 1e-30f) {
++                tinv2(sj, sjLo, inv, invLo);
++            } else {
++                inv = 1e30f;   // 全 0 列：0*1e30=0，不产生 NaN（W17-V76 原语义保留）
++                invLo = 0.0f;
++            }
+             const uint64_t colA = atBase + (uint64_t)c * mMp;
+             AscendC::DataCopyPad(ubCol, mWs[colA], cpColSc, pad0);
+             AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+             AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+             for (uint32_t i = 0; i < mA; ++i) {
+-                ubCol.SetValue(i, ubCol.GetValue(i) * inv);
++                // 双字缩放：x*inv 为主项，x*invLo 为一阶修正（invS 的 48 位尾）
++                const float xv = ubCol.GetValue(i);
++                ubCol.SetValue(i, xv * inv + xv * invLo);
+             }
+             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+@@ -400,8 +460,20 @@
+             for (uint32_t i = 0; i < mN; ++i) {
+                 // W17-V76: 反缩放 x_j = y_j / s_j（s_j 下限 1e-30f）
+                 const float si = ubS.GetValue(i);
+-                const float invS = (si > 1e-30f) ? (1.0f / si) : 1e30f;
+-                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i) * invS);
++                const float siLo = ubS.GetValue((uint64_t)(mN + i));
++                // [W33-VP-608 / B3] 回代缩放段：invS 双字 + 与段 1b 同一套位掩码守卫
++                float invS = 1.0f, invSLo = 0.0f;
++                if (f32_nonfinite(si)) {
++                    invS = 1.0f;
++                    invSLo = 0.0f;
++                } else if (si > 1e-30f) {
++                    tinv2(si, siLo, invS, invSLo);
++                } else {
++                    invS = 1e30f;
++                    invSLo = 0.0f;
++                }
++                const float xv = ubX.GetValue(i);
++                ubSol.SetValue((uint64_t)i * mK + c, xv * invS + xv * invSLo);
+             }
+         }
+         // [W29-V708] tau 形式 + 不置 0：直接读「LAPACK dlarfg 舍入是否让 nk-1 匹配 golden」。

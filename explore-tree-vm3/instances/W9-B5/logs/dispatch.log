@@ -1,0 +1,30 @@
+===== 2026-10-18T16:24:32+08:00 dispatch W9-B5 =====
+W9-B5 已完成，5 条硬判据全部满足，verdict = **PASS**。
+
+## 结论
+
+`mSolGm[solBase]` 改为「每 batch 用 `mSolAddr` 重建局部 `GlobalTensor` 基址、写 `gSolB[0]`」后，在 4 核（b4）与 3 核（b3）两种并发配置下 `bad_sol=0`、`bad_res=0`，每个 batch（含多核并发块）都打印 `P5 sol ok`，写入语义完整，假设成立。
+
+## 判据逐条
+
+| # | 判据 | 结果 |
+|---|---|---|
+| 1 | 差异审查 | kernel 仅 3 个 hunk（`mSolAddr` 赋值 / `gSolB` 基址重建写 / 成员声明），host 文件 `diff` rc=0 无改动 → PASS |
+| 2 | 合规 | `compliance_check.py` exit 0，4 文件全 `[✓]`，规则 1+2 零违规 → PASS |
+| 3 | 编译 | `build_and_check.sh ... w9b5` rc=0；b3/b4 日志均含 `[3/3] 运行`，`error:`/`undefined reference` 0 命中 → PASS |
+| 4 | PRINTF | kernel 内 7 处（P0/P1/P2/P3/P4/P5/P9）→ PASS |
+| 5 | 落盘 | `result.json`（合法 JSON，`"variant": "W9-B5-rebind-gt"`，evidence 7 条）+ `notes.md` + `evidence/` 7 个文件 → PASS |
+
+对拍数值（按任务书仅记录，不作判据）：
+- b4（16×8×4, batch=4, cores=4）：`sol_worst_rel=2.119e-06`，`res_worst_rel=2.408e-07`，`=> PASS`
+- b3（32×16×4, batch=3, cores=3）：`sol_worst_rel=2.086e-05`，`res_worst_rel=1.718e-07`，`=> PASS`
+
+## 关键文件
+- `/home/wzh/go/verimode3/instances/W9-B5/result.json`
+- `/home/wzh/go/verimode3/instances/W9-B5/notes.md`
+- `/home/wzh/go/verimode3/instances/W9-B5/evidence/{diff-kernel.txt,diff-host.txt,compliance.txt,build_and_check.stdout.txt,w9b5-b3.log,w9b5-b4.log}`
+- 改动定位：`work/W9-B5-rebind-gt/code/op_kernel/linalg_lstsq.cpp:51`（记 `mSolAddr`）、`:285-288`（重建基址写 `gSolB[0]`）、`:337`（成员声明）
+
+未调用任何平台提交接口；`/home/wzh/go/verimode3/STOP` 不存在。
+===== 2026-10-18T16:25:17+08:00 exit rc=0 =====
+[dispatch] 清理陈旧仿真镜像 177 个

@@ -1,0 +1,6 @@
+- 入口检查通过：`tools/vp/vp06_egress.py`，通过 `gate/lease.py` 轮转 7789/8080/7790 通道。
+- 复现命令：`cd /home/wzh/go/verimode3 && python3 tools/vp/vp06_egress.py --total 40 --concurrency 40 --out /tmp/vm3-VP-06/egress.json`。
+- 前台运行在 120 秒工具时限触发超时；后台重跑约 7 分钟仍无结果，已停止以遵守预算。
+- `evidence/run.log` 为空，`/tmp/vm3-VP-06/egress.json` 不存在；没有完整 40 次样本统计。
+- smoke.json 与 smoke2.json 仅分别覆盖 6、9 次请求，且不足以证明本任务判据。
+- 当前判定 `INCONCLUSIVE`，不推测 403、5xx 或每出口错误率，也不执行出口摘除。

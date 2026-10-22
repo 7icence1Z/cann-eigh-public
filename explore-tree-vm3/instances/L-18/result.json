@@ -1,0 +1,26 @@
+{
+  "vp": "L-18",
+  "verdict": "INCONCLUSIVE",
+  "evidence": [
+    "入口复现：S=/tmp/vm3-L-18/lstsq; mkdir -p $S; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/ => md5sum 两侧 linalg_lstsq.cpp 均为 a6e586e92b18b145785716b981642741（源码未被改动）",
+    "G3a 参数确认：sed -n '37p' local/numpy_ref.py => (\"G3a\", 768, 384, 4, 1, 1e2)；manifest.json L69-73 => m=768,n=384,k=4,batch=1；平台 best_time=316us（notes/goal-card.md 第四节）",
+    "判据1（次数×1us）：python3 evidence/dma_count_model.py => 每 batch 精确 228,685 次 DataCopyPad = 转置A 73,824 + 转置B 864 + QR 150,912 + 回代 1,541 + residuals 1,544；×1us = 228,685us = 228.685ms = 0.2287s（见 evidence/dma_count.txt）",
+    "判据1 交叉口径：L-17 result.json 不存在（ls => No such file），按 L-17 task-brief 的 O(n^2+m*n) 精简式复算 = 96*769+147840+3072 = 224,736 次（与精确值差 3,949 = 1.73%）；L-17 notes 的 ~295k 是 work 标度 m*n*batch=294,912，×1us = 294.9ms（见 evidence/l17_reattribution.txt）",
+    "判据2（对 best_time）：228685us/316us = 723.7 倍（精简口径 711.2 倍；work 口径 933.3 倍）；对 2.8ms 目标 = 81.7 倍 => 1us 模型下『远超 316us』成立",
+    "判据2 边界：0.3us/次 => 68.6ms（217x）；0.1us/次 => 22.9ms（72x）；eigh 真机标定 3.64ns/步（CHANGELOG.md:89 `87369.73us/24e6=3.6404ns/步`）=> 832.4us（仅 2.63x best，< 2.8ms 目标）=> 与 1us 模型相差 275x",
+    "判据3（批量化收益）：2D DataCopyPad(blockCount=G, blockLen=colBytes=m*4=3072B, src/dstStride) 一次搬 G 列；G=8/16/32/48/64 => 30,253/16,285/9,301/6,973/5,809 次/batch（降 7.6x/14.0x/24.6x/32.8x/39.4x）",
+    "判据3 约束：UB 约 192KiB、内核已占 ~32KiB => 可用 163,840B，单列 3,072B => G_max=53，故 G=64 不可行；可行最优 G=48 => 1us 模型下 6.97ms，仍超 316us 22.1 倍（见 evidence/dma_count.txt）",
+    "判据3 结论：1us/次 假设下要达标需 <=316 次/batch；G=48 仍 6,973 次（22.1x 超），故单纯列批量不足以进 316us，必须叠加分块 QR/整 tile 批量（WY/GEMM）把 DMA 次数降到 O((m/bm)*(n/bn)) 量级"
+  ],
+  "artifacts": [
+    "instances/L-18/evidence/dma_count.json",
+    "instances/L-18/evidence/dma_count.txt",
+    "instances/L-18/evidence/dma_count_model.py",
+    "instances/L-18/evidence/g3a_params.txt",
+    "instances/L-18/evidence/calibration_3.64ns.txt",
+    "instances/L-18/evidence/l17_reattribution.txt",
+    "instances/L-18/notes.md"
+  ],
+  "cost_tokens_est": 18000,
+  "notes": "判据1/2/3 全部给出可复现数值（次数 228,685/batch、1us 模型 0.2287s/723.7x、批量 G=48 降 32.8x）。判 INCONCLUSIVE 的三点原因：① 核心参数『1us/次』无本机实测（npu-smi 不存在、禁止平台提交），只是任务书给定输入；② 字面『秒级』被定量否定——batch=1 下为 0.229s（亚秒/百毫秒级），要到秒级需 batch>=5，而 G3a batch=1；③ 用 eigh 真机 3.64ns/步 标定只得 832us（2.63x best、低于 2.8ms），与 1us 模型相差 275x，两模型给出相反结论。若采信 1us/次：方向（远超 316us）成立、幅度应改写为『百毫秒级』；若采信 3.64ns/步：假设不成立。下一步需真机 microbenchmark（同一 kernel 内 K 次循环 DataCopyPad 空跑、差分反算 ns/次）才能裁决。"
+}

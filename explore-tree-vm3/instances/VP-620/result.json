@@ -1,0 +1,37 @@
+{
+ "vp": "VP-620",
+ "verdict": "PASS",
+ "evidence": [
+  "J1: submit/code 4 文件 md5 = host 1fb812a45f841143e64513a07735853d / kernel 936c99bc07bfcf0d9e929e7e260d529c / tiling.h ed1cec1671d6c0a717884a3cc7a71059 / tiling_key c6c571dd0ab2d307eeca93a2df4fa32b；kernel mtime=2026-10-20 09:42:42、host mtime=09:18:27，均晚于 01:53 提交时刻；kernel 含 14 处 [N200OPT] 标记、无 n>128 return 守卫（仅 3072 行 `if (n > 128)` 为 Q 迁 GM 分支）⇒ submit/code 不是 01:53 基态。",
+  "J1: variants/safe128 4 文件 md5 = host e20c9f6f1c6f6497ac788c5c7ad7b804 / kernel ac1924d79937b0963fdf7614587f1271 / tiling.h 8c14766a0b008ba7f979b97b31a20237 / tiling_key c6c571dd0ab2d307eeca93a2df4fa32b；kernel:2707 有 `if (n > 128 || ... > EIGH_UB_USABLE) return` 守护，host:51 `needGmWs = (n > 50 && n <= 128)` ⇒ 与 01:53 基态 pr 指纹（tc2/8=0、tc5/11=0 即 n>128 守护 return）一致 ⇒ 01:53 基态 = variants/safe128。",
+  "J1 交叉印证：variants/baseline 4 文件 md5 = 1fb812a4…/7cc5517f…/ed1cec16…/c6c571dd…，kernel 无 n>128 守卫；submit/code 的 host+tiling.h+tiling_key 与 baseline 同、kernel 独异 ⇒ submit/code = baseline 谱系 + [N200OPT] 覆盖（非 safe128 谱系）。",
+  "J2: 重建 variants/W25-V620-baseline/ 4 文件与源 variants/safe128 逐文件 md5 4/4 相同（e20c9f6f…/ac1924d7…/8c14766a…/c6c571dd…）；sha256 kernel=6bc4666e53f71c0beb956ede08f046252e493b46d350bdec9a4a46592ec1da72、host=832b5b87…、tiling.h=a0a96b0a…，与 work/W24-V610-rowdma/SHA256SUMS 记录的「基底 safe128」逐字符一致。",
+  "J2 口径说明：与当前 submit/code 比对为 1/4 相同（tiling_key 相同，host/kernel/tiling.h 不同），因 submit/code 已被 [N200OPT] 覆盖；若按 submit/code 重建将得到 12/12 Fail 变体，故 J2 以 J1 认定的基态（safe128）为源，差异对照表见 evidence/j2_rebuild.txt。",
+  "J3: `bash /tmp/vm3-VP-620-build/check_build.sh` → `✅ kernel 语法 OK` / `✅ host 语法 OK` / build_rc=0（evidence/j3_build.log，仅 warning）。",
+  "J4: 合规门禁 `work/nightly/tools/compliance_check.py variants/W25-V620-baseline` → 规则1=0 / 规则2=0 / 规则3=0，`✓ 提交红线（规则1+规则2）0 违规，可提交`；candidate 见 submit-candidate.json（campaign=eigh, variant=W25-V620-baseline, priority=1）。",
+  "J4 回滚判据：提交后 pr 12 元组须回到 [1.0,0.9336,0,1.0,0.9801,0,1.0,0.9453,0,1.0,0.9804,0]、avg=0.656576、整批 ≤390s（目标 ≈371s，当前 rowdma=411s）、tc2/8 与 tc5/11 单 case ≈95µs 且 pr=0；出现 12/12 Fail 即判回滚包无效。",
+  "★ 风险项：submit_gate.sh 的 `--variant baseline` 绑定 submit/code（当前为 N200OPT），worker 若用该名提交将 12/12 Fail；回滚必须显式 `--variant W25-V620-baseline`。"
+ ],
+ "artifacts": [
+  "instances/VP-620/submit-candidate.json",
+  "instances/VP-620/evidence/j1_attribution.txt",
+  "instances/VP-620/evidence/j2_rebuild.txt",
+  "instances/VP-620/evidence/kernel_diff_summary.txt",
+  "instances/VP-620/evidence/j3_build.log",
+  "instances/VP-620/evidence/SHA256SUMS",
+  "instances/VP-620/evidence/MANIFEST.md",
+  "instances/VP-620/evidence/JUDGE-TABLE.md",
+  "instances/VP-620/notes.md",
+  "/home/wzh/go/cannjudge/eigh/work/m4-compute-apply-20261016/cannlab-kit/variants/W25-V620-baseline/ (4 文件，提交面)"
+ ],
+ "cost_tokens_est": 45000,
+ "notes": "J2 原始措辞「与 submit/code 逐文件 md5 相同」在当前工作树不可满足：J1 已证明 submit/code 于 2026-10-20 09:18/09:42 被 [N200OPT] 变体覆盖（该变体真机 12/12 Fail，cann-kb eigh:n200-gm-and-tile-opt-12-fail），而 01:53 基态是 variants/safe128。故按实质口径（重建 = J1 认定的基态，4/4 md5 相同）判 PASS，并与 submit/code 的差异逐文件留痕。回滚包必须用 variant=W25-V620-baseline 提交，不得用 baseline（绑定 submit/code）。本实例未调用任何提交接口。",
+ "exploration": {
+  "node_id": "w25-o1-baseline",
+  "parent": "root",
+  "status": "done",
+  "summary": "01:53基态≠submit/code：其kernel md5 936c99bc(mtime 09:42)含[N200OPT]且无n>128守卫，属12/12 Fail谱系；基态=variants/safe128（有n>128 return守卫）。已重建W25-V620-baseline：4/4 md5同safe128、kernel sha256命中W24 rowdma基底，编译rc=0、合规0。回滚须--variant W25-V620-baseline（baseline名指向submit/code→N200OPT 12/12 Fail）；判据pr回基态、整批≤390s（目标371s）。",
+  "card": ""
+ },
+ "submit_variant": "W25-V620-baseline"
+}

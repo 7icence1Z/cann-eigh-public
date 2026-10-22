@@ -1,0 +1,45 @@
+===== 2026-10-18T09:20:30+08:00 dispatch L-11 =====
+===== 2026-10-18T10:16:48+08:00 dispatch L-11 =====
+===== 2026-10-18T10:21:17+08:00 exit rc=1 =====
+[dispatch] 清理转储 43M  /tmp/vm3-L-11/build-probe/npuchk
+[dispatch] 清理转储 4.5M  /tmp/vm3-L-11/build-base/npuchk
+===== 2026-10-18T10:21:23+08:00 dispatch L-11 =====
+===== 2026-10-18T10:25:52+08:00 exit rc=1 =====
+===== 2026-10-18T10:25:53+08:00 dispatch L-11 =====
+===== 2026-10-18T10:30:22+08:00 exit rc=1 =====
+===== 2026-10-18T11:45:13+08:00 dispatch L-11 =====
+L-11 完成。
+
+## 结论（先行）
+
+**待验证假设不成立**：host 的 `(2*n*mp+2*k*mp)*batch*4+1024` 与 kernel `mOffEnd` **元素数严格相等**，字节差恒为 **+1024 B（host 多给）**，不是欠账，题面域内不存在越界写。故 workspace 尺寸公式不是真机 507035 的根因。
+
+## 三条判据
+
+1. **代数展开**（`submit/code/op_host/linalg_lstsq.cpp:52-54` / `submit/code/op_kernel/linalg_lstsq.cpp:35,43-48`）
+   - kernel：`mOffAT0=n·mp·b`，`mOffBT=2n·mp·b`，`mOffBT0=2n·mp·b+k·mp·b`，`mOffEnd=2n·mp·b+2k·mp·b=2(n+k)·mp·b`（元素）
+   - host：`mp=alignUp8(m)` 同式，`hostBytes=(2n·mp+2k·mp)·b·4+1024=4·mOffEnd+1024`
+
+2. **字节差（含 1024 垫与 alignUp8）**
+   - `Δ = hostBytes − 4·mOffEnd ≡ +1024 B`（=256 float=32 个 32B sector）
+   - `mp−m∈[0,7] float/列`，两侧共用同一 `mp` 故 pad 同时计入，不产生差；反事实若 host 漏乘 mp（`m=513,n=256,k=8,b=1`）会少给 14,784 B，但 host:53 确实乘了 mp
+   - 数值：`m=512,n=256,k=8,b=1` → host 1,082,368 B / kernel 1,081,344 B；`b=32` → 34,604,032 vs 34,603,008 B
+   - 题面域穷举 **24,293,376 组**：`distinct Δ={1024}`、`slack min=max=1024`、`overrun=0`、`maxWriteEx==mOffEnd` 全部成立
+
+3. **修法**：常规域无需修；唯一理论不等点在题面外（kernel `alignUp8` 为 uint32，`m≥0xFFFFFFF9` 回绕，方向不越界且题面 `m≤1024` 不可达），若要闭环改为 uint64 对齐；另建议 host 加 `currentWorkspace[0]` 下界断言。
+
+## 运行时复核（CPU 仿真 canary，不改 kernel）
+
+- `m=192,n=96,k=4`：touched=38400 元素=`mOffEnd`，超 `mOffEnd` **0 B**，金丝雀污染 **0 words**
+- `m=512,n=256,k=4`：touched=266240=`mOffEnd`，超 `mOffEnd` **0 B**，金丝雀污染 **0 words**
+- 与上一轮 `probe_runs.log` 同 case 完全一致（可复现）
+
+## 产物
+
+- `instances/L-11/result.json`（合法 JSON，`verdict=PASS`，8 条 evidence，15 个 artifacts 全部存在，已脚本校验 `json_ok=true`）
+- `instances/L-11/evidence/`（algebra.md、源码摘录、ws_reconcile/ws_domain 源码与输出、两份 canary log、md5/diff）
+- `instances/L-11/notes.md`（测法/坑/复现命令）
+
+未调用任何平台提交接口；改动仅限 `instances/L-11/` 与 `/tmp/vm3-L-11*`。
+===== 2026-10-18T11:48:36+08:00 exit rc=0 =====
+[dispatch] 清理转储 290M  /tmp/vm3-L-11/build-probe/npuchk

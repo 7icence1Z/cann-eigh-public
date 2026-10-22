@@ -1,0 +1,914 @@
+--- work/m4-compute-apply-20261016/cannlab-kit/variants/safe128/op_kernel/linalg_eigh.cpp	2026-10-17 13:29:41.919406576 +0800
++++ submit/code/op_kernel/linalg_eigh.cpp	2026-10-20 09:42:42.592083921 +0800
+@@ -55,6 +55,10 @@
+ struct TfCtx {
+     LocalTensor<float>* ub;   // UB 后端（n≤50）
+     __gm__ float*       gm;   // GM 后端（n>50）
++    LocalTensor<float>* ub2 = nullptr;  // [N200OPT] 分块缓冲（n>128 的 GM 路径）
++    LocalTensor<float>* ubS = nullptr;  // [N200OPT] 小段（D/E/W/DLAMBDA/scratch）UB 镜像
++    int64_t sBase = 0;
++    int64_t sEnd  = 0;
+ };
+ 
+ // 段访问函数定义在文件后部（依赖 TwoFloat 算术）；此处前置声明供 Dlamrg 使用。
+@@ -365,6 +369,10 @@
+     if (c.ub != nullptr) {
+         r.hi = c.ub->GetValue(2 * idx);
+         r.lo = c.ub->GetValue(2 * idx + 1);
++    } else if (c.ubS != nullptr && idx >= c.sBase && idx < c.sEnd) {
++        const int64_t j = 2 * (idx - c.sBase);
++        r.hi = c.ubS->GetValue(j);
++        r.lo = c.ubS->GetValue(j + 1);
+     } else {
+         r.hi = c.gm[2 * idx];
+         r.lo = c.gm[2 * idx + 1];
+@@ -375,6 +383,10 @@
+     if (c.ub != nullptr) {
+         c.ub->SetValue(2 * idx, v.hi);
+         c.ub->SetValue(2 * idx + 1, v.lo);
++    } else if (c.ubS != nullptr && idx >= c.sBase && idx < c.sEnd) {
++        const int64_t j = 2 * (idx - c.sBase);
++        c.ubS->SetValue(j, v.hi);
++        c.ubS->SetValue(j + 1, v.lo);
+     } else {
+         c.gm[2 * idx] = v.hi;
+         c.gm[2 * idx + 1] = v.lo;
+@@ -996,7 +1008,7 @@
+     }
+     const TwoFloat zii   = tf_get(t, zb + ii);
+     const TwoFloat temp  = tf_div(zii, tf_get(t, deltab + ii));
+-    const TwoFloat dw    = tf_add(tf_add(dpsiL, dphiL), tf_mul(temp, temp));   // 内部 DW
++    const TwoFloat dw    = tf_add(tf_add(dpsiL, dphiL), tf_mul(temp, temp));   // 内部 DW（局部）
+     const TwoFloat temp2 = tf_mul(zii, temp);                                 // Z[II]*TEMP
+     w = tf_add(tf_add(tf_add(rhoinv, phiL), psiL), temp2);                    // W=RHOINV+PHI+PSI+TEMP
+ 
+@@ -2146,9 +2158,9 @@
+     for (int64_t i = 1; i <= spm1; ++i) {
+         const int64_t submat = iworkT.GetValue(IWORKB + i) + 1;
+         const int64_t smm1 = submat - 1;
+-        const TwoFloat ae = tf_abs2(tf_get(t, EB + smm1));
+-        tf_set(t, DB + smm1, tf_sub(tf_get(t, DB + smm1), ae));
+-        tf_set(t, DB + submat, tf_sub(tf_get(t, DB + submat), ae));
++        const float ae = tf_abs2(tf_get(t, EB + smm1)).hi;
++        tf_set(t, DB + smm1, tf_sub(tf_get(t, DB + smm1), tf_mk(ae)));
++        tf_set(t, DB + submat, tf_sub(tf_get(t, DB + submat), tf_mk(ae)));
+     }
+ 
+     // ── ③ 叶子（蓝本 1031–1052）──
+@@ -2270,9 +2282,16 @@
+ // chain_fix.tridiag 的 two-float 平移版（Householder / dlarfg 约定：alpha=-sign(x1)*‖x‖）
+ //   输出：D[1..n] = 对角；E[1..n-1] = 次对角（带符号 α）；Vh[k][beg+i] = v[i]（v[0]=1）
+ // ============================================================================
++__aicore__ inline void M1DTridiagGm(const TfCtx& t, int64_t AB, int64_t DB, int64_t EB,
++                                    int64_t TB, int64_t VB, int64_t n,
++                                    int64_t SC1, int64_t SC2);
+ __aicore__ inline void M1DTridiag(const TfCtx& t, int64_t AB, int64_t DB, int64_t EB,
+                                   int64_t TB, int64_t VB, int64_t n,
+                                   int64_t SC1 = -1, int64_t SC2 = -1) {
++    if (t.gm != nullptr && t.ub2 != nullptr && n > 128) {
++        M1DTridiagGm(t, AB, DB, EB, TB, VB, n, SC1, SC2);
++        return;
++    }
+     // [E2E-n64-20261013] 栈上 v[]/upd[] 原为 [26]（硬编码 n≤25）⇒ n>25 会栈溢出/越界。
+     //   SC1/SC2 ≥ 0 时改从 UB scratch 段取（各需 n 槽）；默认 -1 走原栈数组 ⇒ n≤25 调用点零改动、行为逐位不变。
+     TwoFloat vSa[26];
+@@ -2347,6 +2366,97 @@
+ //   收敛阈值 EPS=2^-48（two-float ~48bit 分辨率），SAFMIN=FLT_MIN
+ 
+ 
++// [N200OPT-20261020] GM 版三对角化：更新阶段按行块 DMA（原为 O(n³) 次 GM 标量）。
++//   数值顺序与原实现逐位一致（i 外层、j 内层升序；列读取仍走标量 O(n²)）。
++__aicore__ inline void M1DTridiagGm(const TfCtx& t, int64_t AB, int64_t DB, int64_t EB,
++                                    int64_t TB, int64_t VB, int64_t n,
++                                    int64_t SC1, int64_t SC2) {
++    LocalTensor<float> raw = *t.ub2;
++    const TfCtx cRow{&raw, nullptr};
++    const int64_t rowBase = 0;              // n 个 TwoFloat 行缓冲
++    GlobalTensor<float> gAB;
++    gAB.SetGlobalBuffer(t.gm + 2 * AB, 2 * n * n);
++    TwoFloat vSa[26];
++    TwoFloat updSa[26];
++    const bool vUB = (SC1 >= 0);
++#define M1V2(i)     (vUB ? tf_get(t, SC1 + (i)) : vSa[(i)])
++#define M1V2_SET(i, x) do { if (vUB) tf_set(t, SC1 + (i), (x)); else vSa[(i)] = (x); } while (0)
++#define M1U2(i)     (vUB ? tf_get(t, SC2 + (i)) : updSa[(i)])
++#define M1U2_SET(i, x) do { if (vUB) tf_set(t, SC2 + (i), (x)); else updSa[(i)] = (x); } while (0)
++    for (int64_t k = 0; k + 2 < n; ++k) {
++        const int64_t beg = k + 1;
++        const int64_t act = n - beg;
++        TwoFloat sacc = tf_mk(0.0f);
++        for (int64_t i = beg; i < n; ++i) {
++            TwoFloat v = tf_get(t, AB + i * n + k);
++            sacc = tf_add(sacc, tf_mul(v, v));
++        }
++        TwoFloat nrm = tf_sqrt(sacc);
++        if (nrm.hi == 0.0f) {
++            tf_set(t, TB + k, tf_mk(0.0f)); tf_set(t, EB + k + 1, tf_mk(0.0f));
++            continue;
++        }
++        TwoFloat first = tf_get(t, AB + beg * n + k);
++        const float sgn = (first.hi >= 0.0f) ? 1.0f : -1.0f;
++        TwoFloat alpha = tf_mul_f(nrm, -sgn);
++        tf_set(t, AB + beg * n + k, tf_sub(first, alpha));
++        TwoFloat lead = tf_get(t, AB + beg * n + k);
++        if (lead.hi == 0.0f) {
++            tf_set(t, TB + k, tf_mk(0.0f)); tf_set(t, EB + k + 1, tf_mk(0.0f));
++            continue;
++        }
++        TwoFloat s2 = tf_mk(0.0f);
++        for (int64_t i = 0; i < act; ++i) {
++            M1V2_SET(i, tf_div(tf_get(t, AB + (beg + i) * n + k), lead));
++            s2 = tf_add(s2, tf_mul(M1V2(i), M1V2(i)));
++        }
++        TwoFloat beta = tf_div(tf_mk(2.0f), s2);
++        tf_set(t, TB + k, beta); tf_set(t, EB + k + 1, alpha);
++        for (int64_t i = 0; i < act; ++i) tf_set(t, VB + k * n + (beg + i), M1V2(i));
++        // ① acc 遍历：逐行 DMA（读 [beg, n) 区间）
++        for (int64_t i = 0; i < act; ++i) {
++            DataCopyExtParams cpi(1, (uint32_t)(act * 2 * sizeof(float)), 0, 0, 0);
++            DataCopyPadExtParams<float> pd(false, 0, 0, 0.0f);
++            DataCopyPad(raw[2 * rowBase], gAB[2 * ((beg + i) * n + beg)], cpi, pd);
++            SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
++            WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
++            TwoFloat acc = tf_mk(0.0f);
++            for (int64_t j = 0; j < act; ++j)
++                acc = tf_add(acc, tf_mul(tf_get(cRow, rowBase + j), M1V2(j)));
++            M1U2_SET(i, tf_mul(acc, beta));
++        }
++        TwoFloat proj = tf_mk(0.0f);
++        for (int64_t i = 0; i < act; ++i) proj = tf_add(proj, tf_mul(M1V2(i), M1U2(i)));
++        TwoFloat corr = tf_mul(tf_mul_f(beta, -0.5f), proj);
++        for (int64_t i = 0; i < act; ++i) M1U2_SET(i, tf_add(M1U2(i), tf_mul(M1V2(i), corr)));
++        // ② 更新遍历：逐行 DMA（读-改-写）
++        for (int64_t i = 0; i < act; ++i) {
++            DataCopyExtParams cpi(1, (uint32_t)(act * 2 * sizeof(float)), 0, 0, 0);
++            DataCopyPadExtParams<float> pd(false, 0, 0, 0.0f);
++            DataCopyPad(raw[2 * rowBase], gAB[2 * ((beg + i) * n + beg)], cpi, pd);
++            SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
++            WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
++            for (int64_t j = 0; j < act; ++j) {
++                TwoFloat cur = tf_get(cRow, rowBase + j);
++                TwoFloat d1  = tf_mul(M1U2(i), M1V2(j));
++                TwoFloat d2  = tf_mul(M1V2(i), M1U2(j));
++                tf_set(cRow, rowBase + j, tf_sub(cur, tf_add(d1, d2)));
++            }
++            SetFlag<HardEvent::S_MTE3>(EVENT_ID1);
++            WaitFlag<HardEvent::S_MTE3>(EVENT_ID1);
++            DataCopyExtParams cpo(1, (uint32_t)(act * 2 * sizeof(float)), 0, 0, 0);
++            DataCopyPad(gAB[2 * ((beg + i) * n + beg)], raw[2 * rowBase], cpo);
++        }
++        tf_set(t, AB + beg * n + k, alpha);
++    }
++    if (n >= 2) tf_set(t, EB + (n - 1), tf_get(t, AB + (n - 1) * n + (n - 2)));
++    for (int64_t i = 0; i < n; ++i) tf_set(t, DB + (i + 1), tf_get(t, AB + i * n + i));
++#undef M1V2
++#undef M1V2_SET
++#undef M1U2
++#undef M1U2_SET
++}
++
+ // λ 升序 + Z 列同步置换（two-float 版 SortAscendingWithQ）
+ __aicore__ inline void M1DSortZ(const TfCtx& t, int64_t DB, int64_t ZB, int64_t n) {
+     for (int64_t i = 0; i < n - 1; ++i) {
+@@ -2368,9 +2478,15 @@
+ 
+ // Householder 回溯（官方参考实现 BacktransformHouseholderVectors 实对称版）
+ //   V[:,col] = H_0 H_1 ... H_{n-3} Z[:,col]，降精度写回 Qout（float）
++__aicore__ inline void M1DBacktransformGm(const TfCtx& t, int64_t ZB, int64_t VB, int64_t TB,
++                                          int64_t n, __gm__ float* qGm, int64_t CB);
+ __aicore__ inline void M1DBacktransform(const TfCtx& t, int64_t ZB, int64_t VB,
+                                         int64_t TB, int64_t n, LocalTensor<float>& Qout,
+-                                        int64_t SC3 = -1) {
++                                        int64_t SC3 = -1, __gm__ float* qGm = nullptr) {
++    if (qGm != nullptr && t.ub2 != nullptr) {
++        M1DBacktransformGm(t, ZB, VB, TB, n, qGm, 16);
++        return;
++    }
+     // [E2E-n64-20261013] 栈上 out[] 原为 [26]（硬编码 n≤25）⇒ n>25 越界。SC3 ≥ 0 时改从 UB scratch 段取（需 n 槽）。
+     TwoFloat outSa[26];
+     const bool oUB = (SC3 >= 0);
+@@ -2390,37 +2506,78 @@
+             for (int64_t r = beg + 1; r < n; ++r)
+                 M1O_SET(r, tf_sub(M1O(r), tf_mul(tf_get(t, VB + k * n + r), pr)));
+         }
+-        for (int64_t r = 0; r < n; ++r) Qout.SetValue(r * n + col, M1O(r).hi);
++        for (int64_t r = 0; r < n; ++r) {
++            // [N200OPT-20261020] n>128 时 Q 移到 GM（UB 只留分块缓冲，供 DMA 优化）
++            if (qGm != nullptr) qGm[r * n + col] = M1O(r).hi;
++            else Qout.SetValue(r * n + col, M1O(r).hi);
++        }
+     }
+ #undef M1O
+ #undef M1O_SET
+ }
+ 
+-__aicore__ inline void M1DBacktransformGm(const TfCtx& t, int64_t ZB, int64_t VB,
+-                                          int64_t TB, int64_t n, __gm__ float* QoutGm,
+-                                          int64_t SC3 = -1) {
+-    TwoFloat outSa[26];
+-    const bool oUB = (SC3 >= 0);
+-#define M1O(i)       (oUB ? tf_get(t, SC3 + (i)) : outSa[(i)])
+-#define M1O_SET(i, x) do { if (oUB) tf_set(t, SC3 + (i), (x)); else outSa[(i)] = (x); } while (0)
+-    for (int64_t col = 0; col < n; ++col) {
+-        for (int64_t r = 0; r < n; ++r) M1O_SET(r, tf_get(t, ZB + r * n + col));
++// [N200OPT-20261020] GM 上把 ZB 转置到 ZBT（行主序，行 c = 原列 c）。
++//   仅用于 n>128 的 bkt：让“按列”的回溯变成连续行 DMA。标量 O(n²)，相对 115s 可忽略。
++__aicore__ inline void TransposeGm(__gm__ float* gm, int64_t ZB, int64_t ZBT, int64_t n) {
++    for (int64_t i = 0; i < n; ++i) {
++        for (int64_t j = 0; j < n; ++j) {
++            gm[2 * (ZBT + j * n + i)]     = gm[2 * (ZB + i * n + j)];
++            gm[2 * (ZBT + j * n + i) + 1] = gm[2 * (ZB + i * n + j) + 1];
++        }
++    }
++}
++
++// [N200OPT-20261020] GM 版回溯：列块（CB 列）× k 倒序。
++//   数值顺序与原逐列实现逐位一致（每列独立、k 降序、内层 r 升序）。
++//   GM 访问：ZB 每列 1 次 DMA、VB 每 k 1 次 DMA；out/outV 驻 UB。
++__aicore__ inline void M1DBacktransformGm(const TfCtx& t, int64_t ZB, int64_t VB, int64_t TB,
++                                          int64_t n, __gm__ float* qGm, int64_t CB) {
++    LocalTensor<float> raw = *t.ub2;
++    const TfCtx cOut{&raw, nullptr};
++    const int64_t outBase = 0;              // CB*n 个 TwoFloat
++    const int64_t vRowBase = CB * n;        // n 个 TwoFloat
++    GlobalTensor<float> gZB, gVB;
++    gZB.SetGlobalBuffer(t.gm + 2 * ZB, 2 * n * n);   // 已由调用方转置：行 c = 原列 c
++    gVB.SetGlobalBuffer(t.gm + 2 * VB, 2 * n * n);
++    for (int64_t col0 = 0; col0 < n; col0 += CB) {
++        const int64_t cb = ((n - col0) < CB) ? (n - col0) : CB;
++        // 1) ZBT 行（= 原列）→ outBuf：每列一次连续 DMA（n 个 TwoFloat）
++        for (int64_t c = 0; c < cb; ++c) {
++            DataCopyExtParams cp(1, (uint32_t)(n * 2 * sizeof(float)), 0, 0, 0);
++            DataCopyPadExtParams<float> pad(false, 0, 0, 0.0f);
++            DataCopyPad(raw[2 * (outBase + c * n)], gZB[2 * ((col0 + c) * n)], cp, pad);
++        }
++        SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
++        WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
++        // 2) k 倒序（VB 行每次 1 次连续 DMA）
+         for (int64_t k = n - 3; k >= 0; --k) {
+-            TwoFloat bta = tf_get(t, TB + k);
++            const TwoFloat bta = tf_get(t, TB + k);
+             if (bta.hi == 0.0f) continue;
+-            const int64_t beg = k + 1;
+-            TwoFloat pr = M1O(beg);
+-            for (int64_t r = beg + 1; r < n; ++r)
+-                pr = tf_add(pr, tf_mul(tf_get(t, VB + k * n + r), M1O(r)));
+-            pr = tf_mul(pr, bta);
+-            M1O_SET(beg, tf_sub(M1O(beg), pr));
+-            for (int64_t r = beg + 1; r < n; ++r)
+-                M1O_SET(r, tf_sub(M1O(r), tf_mul(tf_get(t, VB + k * n + r), pr)));
++            {
++                DataCopyExtParams cp(1, (uint32_t)(n * 2 * sizeof(float)), 0, 0, 0);
++                DataCopyPadExtParams<float> pad(false, 0, 0, 0.0f);
++                DataCopyPad(raw[2 * (vRowBase)], gVB[2 * (k * n)], cp, pad);
++                SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
++                WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
++            }
++            for (int64_t c = 0; c < cb; ++c) {
++                const int64_t ob = outBase + c * n;
++                TwoFloat pr = tf_get(cOut, ob + (k + 1));
++                for (int64_t r = k + 2; r < n; ++r)
++                    pr = tf_add(pr, tf_mul(tf_get(cOut, vRowBase + r), tf_get(cOut, ob + r)));
++                pr = tf_mul(pr, bta);
++                tf_set(cOut, ob + (k + 1), tf_sub(tf_get(cOut, ob + (k + 1)), pr));
++                for (int64_t r = k + 2; r < n; ++r)
++                    tf_set(cOut, ob + r, tf_sub(tf_get(cOut, ob + r),
++                                                tf_mul(tf_get(cOut, vRowBase + r), pr)));
++            }
++        }
++        // 3) 写回 f32（每元素一次 GM 写）
++        for (int64_t c = 0; c < cb; ++c) {
++            const int64_t ob = outBase + c * n;
++            for (int64_t r = 0; r < n; ++r) qGm[r * n + (col0 + c)] = tf_get(cOut, ob + r).hi;
+         }
+-        for (int64_t r = 0; r < n; ++r) QoutGm[r * n + col] = M1O(r).hi;
+     }
+-#undef M1O
+-#undef M1O_SET
+ }
+ 
+ // ============================================================================
+@@ -2477,20 +2634,6 @@
+     return (float)(s + c);
+ }
+ 
+-__aicore__ inline float EighKahanNormSqGm(__gm__ float* QoutGm, int64_t n, int64_t j) {
+-    volatile float s = 0.0f;
+-    volatile float c = 0.0f;
+-    for (int64_t i = 0; i < n; ++i) {
+-        const float x = QoutGm[i * n + j];
+-        const float p = x * x;
+-        const float y = p - c;
+-        volatile float t = s + y;
+-        c = (t - s) - y;
+-        s = t;
+-    }
+-    return (float)(s + c);
+-}
+-
+ __aicore__ inline void PostMGSAndNormalizeCols(LocalTensor<float>& Qout, int64_t n) {
+ 
+     for (int64_t j = 0; j < n; ++j) {
+@@ -2532,17 +2675,31 @@
+     }
+ }
+ 
+-__aicore__ inline void PostMGSAndNormalizeColsGm(__gm__ float* QoutGm, int64_t n) {
++// [N200OPT-20261020] GM 版列归一化：n>128 时 Q 驻 workspace（f32 行主序），逻辑与 UB 版逐位一致。
++__aicore__ inline float EighKahanNormSqGm(__gm__ float* q, int64_t n, int64_t j) {
++    volatile float s = 0.0f;
++    volatile float c = 0.0f;
++    for (int64_t i = 0; i < n; ++i) {
++        const float x = q[i * n + j];
++        const float p = x * x;
++        const float y = p - c;
++        volatile float t = s + y;
++        c = (t - s) - y;
++        s = t;
++    }
++    return (float)(s + c);
++}
++
++__aicore__ inline void PostMGSAndNormalizeColsGm(__gm__ float* q, int64_t n) {
+     for (int64_t j = 0; j < n; ++j) {
+-        float normSq = EighKahanNormSqGm(QoutGm, n, j);
++        float normSq = EighKahanNormSqGm(q, n, j);
+         if (normSq != normSq) continue;
+-
+         if (EighAbsF(normSq - 1.0f) > 5e-5f) {
+             for (int64_t k = 0; k < j; ++k) {
+                 volatile float ds = 0.0f;
+                 volatile float dc = 0.0f;
+                 for (int64_t i = 0; i < n; ++i) {
+-                    const float p = QoutGm[i * n + k] * QoutGm[i * n + j];
++                    const float p = q[i * n + k] * q[i * n + j];
+                     const float y = p - dc;
+                     volatile float t = ds + y;
+                     dc = (t - ds) - y;
+@@ -2552,19 +2709,18 @@
+                 if (EighAbsF(dot) > 1e-5f) {
+                     for (int64_t i = 0; i < n; ++i) {
+                         const int64_t idx = i * n + j;
+-                        QoutGm[idx] = QoutGm[idx] - dot * QoutGm[i * n + k];
++                        q[idx] = q[idx] - dot * q[i * n + k];
+                     }
+                 }
+             }
+-            normSq = EighKahanNormSqGm(QoutGm, n, j);
++            normSq = EighKahanNormSqGm(q, n, j);
+         }
+-
+         if (EighAbsF(normSq - 1.0f) > 1e-6f && normSq > 1e-30f) {
+             float inv = 1.0f / SqrtScalar(normSq);
+             inv = inv * (1.5f - 0.5f * normSq * inv * inv);
+             for (int64_t i = 0; i < n; ++i) {
+                 const int64_t idx = i * n + j;
+-                QoutGm[idx] = QoutGm[idx] * inv;
++                q[idx] = q[idx] * inv;
+             }
+         }
+     }
+@@ -2590,55 +2746,39 @@
+ //   段布局由调用方给定（见 Process 内 LAY 常量）；复用 tM1 大缓冲。
+ //   TMPB 承担 3 个生命周期互斥用途（叶子 Z2 / dlaed1 Q2 / 最终重排暂存），SBB 独立给 dlaed3 的 S。
+ // ============================================================================
+-__aicore__ inline void M1DScaleAndDlaed0(const TfCtx& t, LocalTensor<int32_t>& it, int64_t n,
+-                                         int64_t DB, int64_t EB, int64_t ZB, int64_t QL, int64_t TMP,
+-                                         int64_t DLM, int64_t WB, int64_t Z1, int64_t S,
+-                                         int64_t IW, int64_t IQ, int64_t IX, int64_t IC, int64_t IP, int64_t CT,
+-                                         int64_t CB, int64_t SBt) {
+-    TwoFloat org = tf_mk(0.0f);
+-    for (int64_t i = 1; i <= n; ++i) {
+-        const TwoFloat ad = tf_abs2(tf_get(t, DB + i));
+-        if (ad.hi > org.hi || (ad.hi == org.hi && ad.lo > org.lo)) org = ad;
+-        if (i < n) {
+-            const TwoFloat ae = tf_abs2(tf_get(t, EB + i));
+-            if (ae.hi > org.hi || (ae.hi == org.hi && ae.lo > org.lo)) org = ae;
+-        }
+-    }
+-    if (org.hi > 0.0f) {
+-        for (int64_t i = 1; i <= n; ++i) tf_set(t, DB + i, tf_div(tf_get(t, DB + i), org));
+-        for (int64_t i = 1; i < n; ++i)  tf_set(t, EB + i, tf_div(tf_get(t, EB + i), org));
+-    }
+-    M1DDlaed0(t, n, DB, EB, ZB, QL, TMP, DLM, WB, Z1, S,
+-              it, IW, it, IQ, it, IX, it, IC, it, IP, it, CT, CB, SBt);
+-    if (org.hi > 0.0f) {
+-        for (int64_t i = 1; i <= n; ++i) tf_set(t, DB + i, tf_mul(tf_get(t, DB + i), org));
+-    }
+-}
+-
+ __aicore__ inline void M1DSolve2(const TfCtx& t, LocalTensor<int32_t>& it, int64_t n,
+                                  int64_t AB, int64_t ZB, int64_t VB, int64_t DB, int64_t EB, int64_t TB2,
+                                  int64_t CB, int64_t SBt, int64_t QL, int64_t TMP, int64_t DLM, int64_t WB,
+                                  int64_t Z1, int64_t S, int64_t SC1, int64_t SC2, int64_t SC3,
+                                  int64_t IW, int64_t IQ, int64_t IX, int64_t IC, int64_t IP, int64_t CT,
+-                                 LocalTensor<float>& Wout, LocalTensor<float>& Qout) {
++                                 LocalTensor<float>& Wout, LocalTensor<float>& Qout,
++                                 __gm__ float* qGm = nullptr, int64_t ZBT = -1) {
+     M1DTridiag(t, AB, DB, EB, TB2, VB, n, SC1, SC2);
+-    M1DScaleAndDlaed0(t, it, n, DB, EB, ZB, QL, TMP, DLM, WB, Z1, S,
+-                      IW, IQ, IX, IC, IP, CT, CB, SBt);
+-    for (int64_t i = 0; i < n; ++i) Wout.SetValue(i, tf_get(t, DB + (i + 1)).hi);
+-    M1DBacktransform(t, ZB, VB, TB2, n, Qout, SC3);
+-}
+-
+-__aicore__ inline void M1DSolve2Gm(const TfCtx& t, LocalTensor<int32_t>& it, int64_t n,
+-                                   int64_t AB, int64_t ZB, int64_t VB, int64_t DB, int64_t EB, int64_t TB2,
+-                                   int64_t CB, int64_t SBt, int64_t QL, int64_t TMP, int64_t DLM, int64_t WB,
+-                                   int64_t Z1, int64_t S, int64_t SC1, int64_t SC2, int64_t SC3,
+-                                   int64_t IW, int64_t IQ, int64_t IX, int64_t IC, int64_t IP, int64_t CT,
+-                                   LocalTensor<float>& Wout, __gm__ float* QoutGm) {
+-    M1DTridiag(t, AB, DB, EB, TB2, VB, n, SC1, SC2);
+-    M1DScaleAndDlaed0(t, it, n, DB, EB, ZB, QL, TMP, DLM, WB, Z1, S,
+-                      IW, IQ, IX, IC, IP, CT, CB, SBt);
++    {
++        TwoFloat org = tf_mk(0.0f);
++        for (int64_t i = 1; i <= n; ++i) {
++            TwoFloat ad = tf_abs2(tf_get(t, DB + i));
++            if (tf_sub(ad, org).hi > 0.0f) org = ad;
++            if (i < n) {
++                TwoFloat ae = tf_abs2(tf_get(t, EB + i));
++                if (tf_sub(ae, org).hi > 0.0f) org = ae;
++            }
++        }
++        const bool doScale = (org.hi > 0.0f);
++        if (doScale) {
++            for (int64_t i = 1; i <= n; ++i) tf_set(t, DB + i, tf_div(tf_get(t, DB + i), org));
++            for (int64_t i = 1; i <= n - 1; ++i) tf_set(t, EB + i, tf_div(tf_get(t, EB + i), org));
++        }
++        M1DDlaed0(t, n, DB, EB, ZB, QL, TMP, DLM, WB, Z1, S,
++                  it, IW, it, IQ, it, IX, it, IC, it, IP, it, CT, CB, SBt);
++        if (doScale) {
++            for (int64_t i = 1; i <= n; ++i) tf_set(t, DB + i, tf_mul(tf_get(t, DB + i), org));
++        }
++    }
+     for (int64_t i = 0; i < n; ++i) Wout.SetValue(i, tf_get(t, DB + (i + 1)).hi);
+-    M1DBacktransformGm(t, ZB, VB, TB2, n, QoutGm, SC3);
++    // [N200OPT-20261020] n>128：dstedc 结算后把 ZB 转置到 ZBT，供 bkt 连续行 DMA
++    if (ZBT >= 0 && t.gm != nullptr) TransposeGm(t.gm, ZB, ZBT, n);
++    M1DBacktransform(t, (ZBT >= 0 ? ZBT : ZB), VB, TB2, n, Qout, SC3, qGm);
+ }
+ 
+ }  // namespace
+@@ -2701,37 +2841,70 @@
+     const int64_t m1Floats = (n <= 25) ? (6 * n * n + 10 * n + 16)
+                                       : (n <= 50) ? (12 * n * n + 24 * n + 208)
+                                                   : 8;
+-    const int64_t aUbFloats = (n <= 50) ? (n * n) : n;
+-    const int64_t qUbFloats = (n <= 50) ? (n * n) : n;
+-    const int64_t iFloats   = (n <= 256) ? (6 * (n + 8)) : 8;
+-    if (n > 128 || ((aUbFloats + qUbFloats + n + m1Floats) * 4 + iFloats * 4) > (int64_t)EIGH_UB_USABLE) {
++    // [N200GM-20261020] 复用外部 Pass 工程的 tile/分块 + shape 档位思路：
++    //   n>50 的 dstedc 段整体驻 GM，A 不再需要 n² UB（改按行分块搬入），
++    //   只有 Q（回溯输出，n²）与 tI（6(n+8) int32）留在 UB。
++    //   n=200：Q 160000B + A 块 8·200·4=6400B + tw 800B + tM1 32B + tI 4992B ≈ 172KB < 188416 ✓
++    //   n=256：Q 262144B 单项即超 UB ⇒ 仍在守护处 return（与平台拒大 n 真跑的现状一致）。
++    const int64_t aRows = (n <= 50) ? n : ((n <= 128) ? 16 : 8);
++    const int64_t iFloats = (n <= 200) ? (6 * (n + 8)) : 8;
++    // [N200OPT-20261020] n>128 的回溯分块缓冲：16 列 × n 个 TwoFloat + 1 行 VB
++    const int64_t bktFloats = (n > 128) ? (16 * n * 2 + n * 2) : 4;
++    const int64_t ubFloats = (n <= 50) ? (2 * n * n + n + m1Floats)
++                                       : (n * n + aRows * n + n + m1Floats);
++    if (ubFloats * 4 + iFloats * 4 > (int64_t)EIGH_UB_USABLE) {
++        return;
++    }
++    // [N200GM-20261020] 显式封顶：与 host 的 workspace 申请条件一致（n>200 不走 GM，
++    //   而 n>200 的 Jacobi 回退需要整块 tA=n²，本版 tA 已降为分块 ⇒ 必须在此挡掉）。
++    if (n > 200) {
+         return;
+     }
+     (void)stride;
+-    (void)maxSweeps;
+-    (void)tol;
+ 
++    // [A2-20261014] n>50 走 GM：数值段整体驻 workspace，每核一片私有切片。
++    //   真机语义（dav_c220 kernel_operator_sys_var_impl.h:60-72）：
++    //   AIV 的 GetBlockIdx() = block_idx*subblockdim + subblockid ⇒ 天然唯一，
++    //   n>50 走 UB 的既有实现从未出现双写竞争，说明真机只调度 AIV 执行本 body。
++    //   ⇒ 真机不需要任何执行体判别，直接用 blkIdx 索引私有切片即可。
+ #if defined(ASCENDC_CPU_DEBUG) && ASCENDC_CPU_DEBUG == 1
++    // 仅 CPU 仿真：桩会额外 fork 一个 AIC 进程执行同一 body，且其 get_block_idx()
++    // 与 AIV_0 相同（AIC 走裸 block_idx）⇒ 不排除就会抢同一片 GM。
++    // AIC 的 GetSubBlockNum() 恒为 1、AIV 为 TaskRation(=2)，据此排除。
++    // 用条件编译隔开：真机不引入该判据，避免 g_taskRation 取值差异导致误 return。
+     if (n > 50 && GetSubBlockNum() <= 1) {
+         return;
+     }
++    // 仿真桩可能让 blkIdx 超出 blkNum（blockDim=1 但起了多个 sub-core）⇒ 重复处理。
+     if (n > 50 && blkIdx >= blkNum) {
+         return;
+     }
+ #endif
++    const int64_t wsSlots = (n > 50) ? (8 * n * n + 16 * n + 256) : 0;
++    __gm__ float* const ws = reinterpret_cast<__gm__ float*>(workspace_)
++                             + static_cast<int64_t>(blkIdx) * wsSlots * 2;
+     const int64_t batchStride = blkNum;
+     const int64_t batchStart  = blkIdx;
+ 
+     TPipe pipe;
+-    TBuf<TPosition::VECCALC> tA, tQ, tw, tM1, tI;
+-    pipe.InitBuffer(tA, aUbFloats * sizeof(float));
+-    pipe.InitBuffer(tQ, qUbFloats * sizeof(float));
++    TBuf<TPosition::VECCALC> tA, tQ, tw, tM1, tI, tBkt, tSmall;
++    // [N200GM-20261020] n>50 时 tA 降为 aRows 行分块（n<=50 仍是整块 n²，行为不变）
++    pipe.InitBuffer(tA, aRows * n * sizeof(float));
++    // [N200OPT-20261020] n>128：Q 移 GM，UB 只留 16 floats 占位
++    pipe.InitBuffer(tQ, ((n <= 128) ? (n * n) : 16) * sizeof(float));
+     pipe.InitBuffer(tw, n * sizeof(float));
++    // [M1D3] two-float 扁平缓冲：n<=25 需 6n²+10n+16；25<n<=64 需 dstedc 分治（4n²+18n+144）；n>64 占位
+     pipe.InitBuffer(tM1, m1Floats * sizeof(float));
++    // [E2E-n64-20261013] int32 工作段（dstedc 分治用；n≤200 需 6*(n+8) 槽）
+     pipe.InitBuffer(tI, iFloats * sizeof(int32_t));
++    pipe.InitBuffer(tBkt, bktFloats * sizeof(float));
++    // [N200OPT] 小段镜像：12n+80 个 TwoFloat（仅 n>128 用）
++    const int64_t smallFloats = (n > 128) ? (2 * (12 * n + 80)) : 4;
++    pipe.InitBuffer(tSmall, smallFloats * sizeof(float));
+     LocalTensor<float> A = tA.Get<float>();
+     LocalTensor<float> Q = tQ.Get<float>();
+     LocalTensor<float> W = tw.Get<float>();
++    LocalTensor<float> Bkt = tBkt.Get<float>();
+ 
+     const event_t evt0 = EVENT_ID0;
+     const event_t evt1 = EVENT_ID1;
+@@ -2739,11 +2912,11 @@
+     const event_t ev3S  = EVENT_ID3;   // [v3] MTE3 -> S：上轮 V 搬出（读 Q/W）完成后，下轮才能覆盖写 Q/W
+ 
+     bool firstIter = true;
++    __gm__ float* qGm = nullptr;
+     for (int64_t b = batchStart; b < batch; b += batchStride) {
++        // [v3] 跨迭代同步（严格配对：非首轮 Wait；非尾轮 Set）
+         if (!firstIter) {
+-            if (n <= 50) {
+-                WaitFlag<HardEvent::S_MTE2>(evS2);
+-            }
++            WaitFlag<HardEvent::S_MTE2>(evS2);
+             WaitFlag<HardEvent::MTE3_S>(ev3S);
+         }
+         GlobalTensor<float> gA, gW, gV;
+@@ -2751,6 +2924,10 @@
+         gW.SetGlobalBuffer((__gm__ float*)w + b * n, n);
+         gV.SetGlobalBuffer((__gm__ float*)V + b * n * n, n * n);
+ 
++        // [v2] 1) 搬入 A / 2) UPLO 补全 / 3) Q=I
++        // [N200GM-20261020] n>50：A 按 aRows 行分块搬入，直接展开为 TwoFloat 写入 GM 的 AB 段
++        //   （AB 偏移恒为 0，见下方布局 P=0 起）；随后在 GM 上做 UPLO 补全。
++        //   语义与原就地补全完全一致（只写选中三角之外的一侧、读另一侧）。
+         if (n <= 50) {
+             // [v2] 1) DataCopyPad 搬入 A 原样（GM->UB，字节级非对齐安全）
+             {
+@@ -2771,78 +2948,65 @@
+                     for (int64_t j = 0; j < i; ++j)
+                         A.SetValue(i * n + j, A.GetValue(j * n + i));
+             }
+-
+-            // [v2] 3) Q = I
+-            for (int64_t i = 0; i < n; ++i)
+-                for (int64_t j = 0; j < n; ++j)
+-                    Q.SetValue(i * n + j, (i == j) ? 1.0f : 0.0f);
+-
+-            if (n <= 25) {
+-                LocalTensor<float> tM = tM1.Get<float>();
+-                const int64_t AB  = 0;
+-                const int64_t ZB  = n * n;
+-                const int64_t VB  = 2 * n * n;
+-                const int64_t DB  = 3 * n * n;
+-                const int64_t EB  = DB + (n + 2);
+-                const int64_t TB2 = EB + (n + 2);
+-                const int64_t CB  = TB2 + n;
+-                const int64_t SB  = CB + (n + 2);
+-                const TfCtx cUb{&tM, nullptr};
++        } else {
++            for (int64_t i0 = 0; i0 < n; i0 += aRows) {
++                const int64_t rows = ((n - i0) < aRows) ? (n - i0) : aRows;
++                DataCopyExtParams cpIn(1, (uint32_t)(rows * n * 4), 0, 0, 0);
++                DataCopyPadExtParams<float> pad(false, 0, 0, 0.0f);
++                DataCopyPad(A, gA[i0 * n], cpIn, pad);
++                SetFlag<HardEvent::MTE2_S>(evt0);
++                WaitFlag<HardEvent::MTE2_S>(evt0);
++                for (int64_t r = 0; r < rows; ++r) {
++                    const int64_t base = 2 * ((i0 + r) * n);
++                    for (int64_t c2 = 0; c2 < n; ++c2) {
++                        ws[base + 2 * c2]     = A.GetValue(r * n + c2);
++                        ws[base + 2 * c2 + 1] = 0.0f;
++                    }
++                }
++            }
++            if (uplo == 0) {
+                 for (int64_t i = 0; i < n; ++i)
+-                    for (int64_t j = 0; j < n; ++j)
+-                        tf_set(cUb, AB + i * n + j, tf_mk(A.GetValue(i * n + j)));
+-                M1DSolve(cUb, AB, ZB, VB, DB, EB, TB2, CB, SB, n, W, Q);
++                    for (int64_t j = i + 1; j < n; ++j) {
++                        const float v = ws[2 * (j * n + i)];
++                        ws[2 * (i * n + j)] = v;
++                        ws[2 * (i * n + j) + 1] = 0.0f;
++                    }
+             } else {
+-                LocalTensor<float> tM = tM1.Get<float>();
+-                LocalTensor<int32_t> it = tI.Get<int32_t>();
+-                int64_t P = 0;
+-                const int64_t AB  = P; P += n * n;        // A 工作矩阵（n²）
+-                const int64_t ZB  = P; P += n * n;        // Z/Q 子块（n²）
+-                const int64_t VB  = P; P += n * n;        // Householder 向量（n²）
+-                const int64_t DB  = P; P += n + 2;        // 对角
+-                const int64_t EB  = P; P += n + 2;        // 次对角
+-                const int64_t TB2 = P; P += n + 2;        // beta
+-                const int64_t CB  = P; P += n + 2;        // dsteqr C
+-                const int64_t SBt = P; P += n + 2;        // dsteqr S
+-                const int64_t QL  = P; P += n * n + 8;    // dlaed1 子块 Q（1-based ⇒ +8 余量）
+-                const int64_t TMP = P; P += n * n + 8;    // 叶子 Z2 / Q2 / 重排暂存
+-                const int64_t DLM = P; P += 2 * n + 60;   // DLAMBDA(k≤n) + dlaed3 DELTA(k+24) + dlaed4 临时
+-                const int64_t WB  = P; P += n + 2;        // W
+-                const int64_t Z1  = P; P += n + 2;        // dlaed1 的 Z
+-                const int64_t S   = P; P += n * n + 8;    // dlaed3 的 S（≥ n·n12，1-based ⇒ +8）
+-                const int64_t SC1 = P; P += n + 2;        // tridiag v scratch
+-                const int64_t SC2 = P; P += n + 2;        // tridiag upd scratch
+-                const int64_t SC3 = P; P += n + 2;        // backtransform out scratch
+-                const TfCtx cUb{&tM, nullptr};
+                 for (int64_t i = 0; i < n; ++i)
+-                    for (int64_t j = 0; j < n; ++j)
+-                        tf_set(cUb, AB + i * n + j, tf_mk(A.GetValue(i * n + j)));
+-                const int64_t IW = 0, IQ = (n + 8), IX = 2 * (n + 8), IC = 3 * (n + 8);
+-                const int64_t IP = 4 * (n + 8), CT = 5 * (n + 8);
+-                for (int64_t j = 0; j < 6 * (n + 8); ++j) it.SetValue(j, 0);
+-                M1DSolve2(cUb, it, n, AB, ZB, VB, DB, EB, TB2, CB, SBt, QL, TMP, DLM, WB, Z1, S,
+-                          SC1, SC2, SC3, IW, IQ, IX, IC, IP, CT, W, Q);
+-                PostMGSAndNormalizeCols(Q, n);
++                    for (int64_t j = 0; j < i; ++j) {
++                        const float v = ws[2 * (j * n + i)];
++                        ws[2 * (i * n + j)] = v;
++                        ws[2 * (i * n + j) + 1] = 0.0f;
++                    }
+             }
++        }
+ 
+-            // [v2] 4) 写回 w（UB->GM，S->MTE3 同步）
+-            {
+-                SetFlag<HardEvent::S_MTE3>(evt1);
+-                WaitFlag<HardEvent::S_MTE3>(evt1);
+-                DataCopyExtParams cpW(1, (uint32_t)(n * 4), 0, 0, 0);
+-                DataCopyPad(gW, W, cpW);
+-            }
+-            // [v2] 5) 写回 V：Q 直拷（V 的列 = Q 的列 = 特征向量，按列存放约定）
+-            {
+-                SetFlag<HardEvent::S_MTE3>(evt1);
+-                WaitFlag<HardEvent::S_MTE3>(evt1);
+-                DataCopyExtParams cpV(1, (uint32_t)(n * n * 4), 0, 0, 0);
+-                DataCopyPad(gV, Q, cpV);
+-            }
+-        } else {
+-            __gm__ float* const wsB = reinterpret_cast<__gm__ float*>(workspace_) + b * EighGmSliceFloats(n);
+-            __gm__ float* const gmQ = wsB + 2 * EighGmTfSlots(n);
+-            TfCtx tGm{nullptr, wsB};
++        // [v2] 3) Q = I（n>128 时 Q 在 GM，回溯会整块覆盖，无需初始化）
++        if (n <= 128) {
++            for (int64_t i = 0; i < n; ++i)
++                for (int64_t j = 0; j < n; ++j)
++                    Q.SetValue(i * n + j, (i == j) ? 1.0f : 0.0f);
++        }
++
++        // ===== [M1] 单变量分流：n<=25 走 Householder+隐式QL（对齐 LAPACK 符号轨迹，SMLSIZ=25）；n>25 保留 v8 Jacobi =====
++        if (n <= 25) {
++            LocalTensor<float> tM = tM1.Get<float>();
++            const int64_t AB  = 0;
++            const int64_t ZB  = n * n;
++            const int64_t VB  = 2 * n * n;
++            const int64_t DB  = 3 * n * n;
++            const int64_t EB  = DB + (n + 2);
++            const int64_t TB2 = EB + (n + 2);
++            const int64_t CB  = TB2 + n;
++            const int64_t SB  = CB + (n + 2);
++            const TfCtx cUb{&tM, nullptr};
++            for (int64_t i = 0; i < n; ++i)
++                for (int64_t j = 0; j < n; ++j)
++                    tf_set(cUb, AB + i * n + j, tf_mk(A.GetValue(i * n + j)));
++            M1DSolve(cUb, AB, ZB, VB, DB, EB, TB2, CB, SB, n, W, Q);
++        } else if (n <= 50) {
++            // [E2E-n50-20261013] golden=dsyevd：25<n≤50 走 dstedc 分治（对齐 LAPACK n>SMLSIZ 分支）
++            LocalTensor<float> tM = tM1.Get<float>();
+             LocalTensor<int32_t> it = tI.Get<int32_t>();
+             int64_t P = 0;
+             const int64_t AB  = P; P += n * n;        // A 工作矩阵（n²）
+@@ -2853,56 +3017,189 @@
+             const int64_t TB2 = P; P += n + 2;        // beta
+             const int64_t CB  = P; P += n + 2;        // dsteqr C
+             const int64_t SBt = P; P += n + 2;        // dsteqr S
++            const int64_t QL  = P; P += n * n + 8;    // dlaed1 子块 Q（1-based ⇒ +8 余量）
++            const int64_t TMP = P; P += n * n + 8;    // 叶子 Z2 / Q2 / 重排暂存
++            const int64_t DLM = P; P += 2 * n + 60;   // DLAMBDA(k≤n) + dlaed3 DELTA(k+24) + dlaed4 临时
++            const int64_t WB  = P; P += n + 2;        // W
++            const int64_t Z1  = P; P += n + 2;        // dlaed1 的 Z
++            const int64_t S   = P; P += n * n + 8;    // dlaed3 的 S（≥ n·n12，1-based ⇒ +8）
++            const int64_t SC1 = P; P += n + 2;        // tridiag v scratch
++            const int64_t SC2 = P; P += n + 2;        // tridiag upd scratch
++            const int64_t SC3 = P; P += n + 2;        // backtransform out scratch
++            // 载入 A（UPLO 补全后的对称阵）到 tM.AB
++            const TfCtx cUb{&tM, nullptr};
++            for (int64_t i = 0; i < n; ++i)
++                for (int64_t j = 0; j < n; ++j)
++                    tf_set(cUb, AB + i * n + j, tf_mk(A.GetValue(i * n + j)));
++            const int64_t IW = 0, IQ = (n + 8), IX = 2 * (n + 8), IC = 3 * (n + 8);
++            const int64_t IP = 4 * (n + 8), CT = 5 * (n + 8);
++            for (int64_t j = 0; j < 6 * (n + 8); ++j) it.SetValue(j, 0);
++            M1DSolve2(cUb, it, n, AB, ZB, VB, DB, EB, TB2, CB, SBt, QL, TMP, DLM, WB, Z1, S,
++                      SC1, SC2, SC3, IW, IQ, IX, IC, IP, CT, W, Q);
++            // [R12-20261015] dstedc 段末列谱污染修复（25<n≤50，UB 路径）
++            PostMGSAndNormalizeCols(Q, n);
++        } else if (n <= 200) {
++            // [A2-20261014] n>50：段整体驻 GM workspace（每核私有），dstedc 分治链在 GM 上跑。
++            // [N200GM-20261020] 上限 128 → 200：n=200 的 Q 占 160KB UB（+分块 A + tI ≈ 172KB），
++            //   与 n=128 同一条 GM 代码路径，数值逻辑零改动（单变量 = 只放开 n 档）。
++            //   逻辑槽布局与 UB 路径完全一致，故 tf_get/tf_set 无需改调用点、
++            //   数值运算顺序不变（先保 pass，性能优化属于后续 S4）。
++            //   tI 仍驻 UB（6×(n+8) int32，n=128 ⇒ 3.3KB）。
++            TfCtx tGm{nullptr, ws, (n > 128) ? &Bkt : nullptr, nullptr, 0, 0};
++            LocalTensor<int32_t> it = tI.Get<int32_t>();
++            int64_t P = 0;
++            const int64_t AB  = P; P += n * n;        // A 工作矩阵（n²）
++            const int64_t ZB  = P; P += n * n;        // Z/Q 子块（n²）
++            const int64_t VB  = P; P += n * n;        // Householder 向量（n²）
+             const int64_t QL  = P; P += n * n + 8;    // dlaed1 子块 Q
+             const int64_t TMP = P; P += n * n + 8;    // 叶子 Z2 / Q2 / 重排暂存
++            const int64_t S   = P; P += n * n + 8;    // dlaed3 的 S
++            // [N200OPT-20261020] 小段集中到连续区（仅 n>128 时整体镜像到 UB，见 sBase/sEnd）
++            const int64_t sBase = P;
++            const int64_t DB  = P; P += n + 2;        // 对角
++            const int64_t EB  = P; P += n + 2;        // 次对角
++            const int64_t TB2 = P; P += n + 2;        // beta
++            const int64_t CB  = P; P += n + 2;        // dsteqr C
++            const int64_t SBt = P; P += n + 2;        // dsteqr S
+             const int64_t DLM = P; P += 2 * n + 60;   // DLAMBDA + DELTA + dlaed4 临时
+             const int64_t WB  = P; P += n + 2;        // W
+             const int64_t Z1  = P; P += n + 2;        // dlaed1 的 Z
+-            const int64_t S   = P; P += n * n + 8;    // dlaed3 的 S
+             const int64_t SC1 = P; P += n + 2;        // tridiag v scratch
+             const int64_t SC2 = P; P += n + 2;        // tridiag upd scratch
+             const int64_t SC3 = P; P += n + 2;        // backtransform out scratch
+-            const __gm__ float* srcA = reinterpret_cast<const __gm__ float*>(Agm) + b * n * n;
+-            for (int64_t i = 0; i < n; ++i) {
+-                for (int64_t j = 0; j < n; ++j) {
+-                    const float aij = (uplo == 0)
+-                        ? ((i >= j) ? srcA[i * n + j] : srcA[j * n + i])
+-                        : ((i <= j) ? srcA[i * n + j] : srcA[j * n + i]);
+-                    tf_set(tGm, AB + i * n + j, tf_mk(aij));
+-                }
+-            }
++            const int64_t sEnd = P;
++            LocalTensor<float> Small = tSmall.Get<float>();
++            if (n > 128) {
++                GlobalTensor<float> gSmall;
++                gSmall.SetGlobalBuffer(ws + 2 * sBase, 2 * (sEnd - sBase));
++                DataCopyExtParams cps(1, (uint32_t)((sEnd - sBase) * 2 * sizeof(float)), 0, 0, 0);
++                DataCopyPadExtParams<float> pds(false, 0, 0, 0.0f);
++                DataCopyPad(Small, gSmall, cps, pds);
++                SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
++                WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
++                tGm.ubS = &Small; tGm.sBase = sBase; tGm.sEnd = sEnd;
++            }
++            // [N200OPT-20261020] n>128：Q 输出段（f32，n²）落在 workspace 尾部，UB 让给分块缓冲
++            const int64_t QB = P * 2;
++            qGm = (n > 128) ? (ws + QB) : nullptr;
++            const int64_t ZBT = (n > 128) ? (QB + n * n) : -1;   // 转置缓冲（仅 n>128 用）
++            // [N200GM-20261020] A→AB 的搬运已在本轮开头的分块路径完成（n>50），此处不再重复复制整块 A。
+             const int64_t IW = 0, IQ = (n + 8), IX = 2 * (n + 8), IC = 3 * (n + 8);
+             const int64_t IP = 4 * (n + 8), CT = 5 * (n + 8);
+             for (int64_t j = 0; j < 6 * (n + 8); ++j) it.SetValue(j, 0);
+-            M1DSolve2Gm(tGm, it, n, AB, ZB, VB, DB, EB, TB2, CB, SBt, QL, TMP, DLM, WB, Z1, S,
+-                        SC1, SC2, SC3, IW, IQ, IX, IC, IP, CT, W, gmQ);
+-            PostMGSAndNormalizeColsGm(gmQ, n);
+-
+-            {
+-                SetFlag<HardEvent::S_MTE3>(evt1);
+-                WaitFlag<HardEvent::S_MTE3>(evt1);
+-                DataCopyExtParams cpW(1, (uint32_t)(n * 4), 0, 0, 0);
+-                DataCopyPad(gW, W, cpW);
++            M1DSolve2(tGm, it, n, AB, ZB, VB, DB, EB, TB2, CB, SBt, QL, TMP, DLM, WB, Z1, S,
++                      SC1, SC2, SC3, IW, IQ, IX, IC, IP, CT, W, Q, qGm, ZBT);
++            // [R12-20261015] dstedc 段末列谱污染修复（50<n≤128，GM 路径）
++            if (qGm != nullptr) PostMGSAndNormalizeColsGm(qGm, n);
++            else PostMGSAndNormalizeCols(Q, n);
++        } else {
++        float normA = 0.0f;
++        for (int64_t i = 0; i < n; ++i)
++            for (int64_t j = 0; j <= i; ++j) {
++                const float v = A.GetValue(i * n + j);
++                normA += (i == j) ? v * v : 2.0f * v * v;
+             }
+-            {
+-                DataCopyExtParams cpRow(1, (uint32_t)(n * 4), 0, 0, 0);
+-                for (int64_t r = 0; r < n; ++r) {
+-                    for (int64_t c = 0; c < n; ++c) {
+-                        Q.SetValue(c, gmQ[r * n + c]);
+-                    }
+-                    SetFlag<HardEvent::S_MTE3>(evt1);
+-                    WaitFlag<HardEvent::S_MTE3>(evt1);
+-                    DataCopyPad(gV[r * n], Q, cpRow);
+-                    SetFlag<HardEvent::MTE3_S>(evt1);
+-                    WaitFlag<HardEvent::MTE3_S>(evt1);
++        normA = SqrtScalar(normA);
++
++        for (int64_t sweeps = 0; sweeps < maxSweeps; ++sweeps) {
++            float off2 = 0.0f;
++            for (int64_t p = 0; p + 1 < n; ++p) {
++                for (int64_t q = p + 1; q < n; ++q) {
++                    const float apq = A.GetValue(p * n + q);
++                    off2 += 2.0f * apq * apq;
++                    if (apq == 0.0f) continue;
++                    float t, c, s;
++                    ComputeRotation(A.GetValue(p*n+p), A.GetValue(q*n+q), apq, t, c, s);
++                    ApplyRotationSym(A, n, p, q, t, c, s);
++                    AccumQ(Q, n, p, q, c, s);
+                 }
+             }
++            if (SqrtScalar(off2) <= tol * normA) break;
+         }
+ 
+-        if (b + blkNum < batch) {
+-            if (n <= 50) {
+-                SetFlag<HardEvent::S_MTE2>(evS2);
++        for (int64_t i = 0; i < n; ++i) W.SetValue(i, A.GetValue(i * n + i));
++
++        // [v8] MGS 重正交先行（修正 Q 的正交性，随后用 Rayleigh 商保证 λ 与 Q 自洽）
++        ReorthQ(Q, n);
++
++        // [v8] 重读原始 A（gA）用于 Rayleigh 商：λ_j = q_j^T A q_j
++        {
++            DataCopyExtParams cpA2(1, (uint32_t)(n * n * 4), 0, 0, 0);
++            DataCopyPadExtParams<float> padA2(false, 0, 0, 0.0f);
++            DataCopyPad(A, gA, cpA2, padA2);
++            SetFlag<HardEvent::MTE2_S>(evt0);
++            WaitFlag<HardEvent::MTE2_S>(evt0);
++            if (uplo == 0) {          // L: 上三角用下三角覆盖
++                for (int64_t i = 0; i < n; ++i)
++                    for (int64_t j = i + 1; j < n; ++j)
++                        A.SetValue(i * n + j, A.GetValue(j * n + i));
++            } else {                  // U: 下三角用上三角覆盖
++                for (int64_t i = 0; i < n; ++i)
++                    for (int64_t j = 0; j < i; ++j)
++                        A.SetValue(i * n + j, A.GetValue(j * n + i));
++            }
++        }
++
++        // [v8] Rayleigh 商重算（Kahan 补偿求和，防 float 累加误差）
++        for (int64_t j = 0; j < n; ++j) {
++            float sum = 0.0f, kc = 0.0f;
++            for (int64_t i = 0; i < n; ++i) {
++                const float qij = Q.GetValue(i * n + j);
++                {
++                    const float term = qij * qij * A.GetValue(i * n + i);
++                    const float y = term - kc;
++                    const float t = sum + y;
++                    kc = (t - sum) - y;
++                    sum = t;
++                }
++                for (int64_t k = i + 1; k < n; ++k) {
++                    const float term = 2.0f * qij * Q.GetValue(k * n + j) * A.GetValue(i * n + k);
++                    const float y = term - kc;
++                    const float t = sum + y;
++                    kc = (t - sum) - y;
++                    sum = t;
++                }
++            }
++            W.SetValue(j, sum);
++        }
++
++        // [v8] 排序（Rayleigh 后的 λ' 升序 + Q 列同步置换）
++        SortAscendingWithQ(W, Q, n);
++        }  // end else（n > 25：v8 Jacobi 路径）
++
++        // [v2] 4) 写回 w（UB->GM，S->MTE3 同步）
++        {
++            SetFlag<HardEvent::S_MTE3>(evt1);
++            WaitFlag<HardEvent::S_MTE3>(evt1);
++            DataCopyExtParams cpW(1, (uint32_t)(n * 4), 0, 0, 0);
++            DataCopyPad(gW, W, cpW);
++        }
++        // [v2] 5) 写回 V：Q 直拷（V 的列 = Q 的列 = 特征向量，按列存放约定）
++        if (qGm != nullptr) {
++            // [N200OPT-20261020] Q 在 GM：按行块 DMA 回写 gV
++            GlobalTensor<float> gQ;
++            gQ.SetGlobalBuffer(qGm, n * n);
++            for (int64_t i0 = 0; i0 < n; i0 += aRows) {
++                const int64_t rows = ((n - i0) < aRows) ? (n - i0) : aRows;
++                DataCopyExtParams cpIn2(1, (uint32_t)(rows * n * 4), 0, 0, 0);
++                DataCopyPadExtParams<float> pad2(false, 0, 0, 0.0f);
++                DataCopyPad(A, gQ[i0 * n], cpIn2, pad2);
++                SetFlag<HardEvent::MTE2_S>(evt0);
++                WaitFlag<HardEvent::MTE2_S>(evt0);
++                SetFlag<HardEvent::S_MTE3>(evt1);
++                WaitFlag<HardEvent::S_MTE3>(evt1);
++                DataCopyExtParams cpOut(1, (uint32_t)(rows * n * 4), 0, 0, 0);
++                DataCopyPad(gV[i0 * n], A, cpOut);
+             }
++        } else {
++            SetFlag<HardEvent::S_MTE3>(evt1);
++            WaitFlag<HardEvent::S_MTE3>(evt1);
++            DataCopyExtParams cpV(1, (uint32_t)(n * n * 4), 0, 0, 0);
++            DataCopyPad(gV, Q, cpV);
++        }
++        // [v3] 标记本轮的 buffer 消费完毕（供下一轮复用；仅当存在下一轮时才 Set，保证 Set/Wait 严格配对）
++        if (b + blkNum < batch) {
++            SetFlag<HardEvent::S_MTE2>(evS2);
+             SetFlag<HardEvent::MTE3_S>(ev3S);
+         }
+         firstIter = false;

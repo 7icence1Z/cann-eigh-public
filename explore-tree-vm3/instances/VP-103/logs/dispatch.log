@@ -1,0 +1,20 @@
+===== 2026-10-18T21:58:50+08:00 dispatch VP-103 =====
+**结论：VP-103 = PASS**（J1–J5 全部满足），`instances/VP-103/result.json` 已落盘并校验为合法 JSON（11 条 evidence、11 个 artifact 均存在）。
+
+## 判据逐条
+
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| J1 单变量 diff | PASS | `diff -ru submit/code work/W13-V161-templateB/code` 仅 1 个文件、`grep -c '^@@'`=1，hunk 内即 `template <uint32_t B> SolveOneT` + 5 处实例化调用（`evidence/j1_diff.txt`） |
+| J2 编译门禁 | PASS | `_tmp_build_W13-V161-templateB.sh --build-only` rc=0（`j2_build.log`） |
+| J3 行为自检 | PASS | batch=4/cores=4 与 batch=3/cores=4 均 `bad_sol=0 bad_res=0 => PASS`；batch=5 得 `bad_sol=64`（=n·k）、`bad_res=4`（=k），精确等于未写 batch 4 的元素数 |
+| J4 无新增越界 | PASS | 静态上界逐 buffer 带行号（`j4_bounds.md`）+ npuchk 运行期对照：变体与基线 batch=1 计数完全一致（ErrorRead2=365/ErrorWrite2=344），RANGE/OUT_OF_BOUND 类关键字 0 命中 |
+| J5 判读 | PASS | 判读语句已写入 result.json（V161 通、V43 不通 ⇒ 需独立函数体；两者皆通 ⇒ 字面常量已足够） |
+
+## 两条必须转达上游的实测发现
+
+1. **batch>4 缺陷**：`L97 if (mBatch > 4u) { SolveOneT<3u>(...) }` 是把 b=3 再算一遍，batch 4 起**永不写**；batch=5 实测 `bad_sol=64` 正好等于未写元素数。V43 在同一位置保留 `for (b=4; b<mBatch; ++b)` 兜底 ⇒ V161 相对 V43 是"非等价收窄"。平台 batch∈{3,4} 不触发本次判据，但上真机前建议补兜底。
+2. **脚手架同源**：该 hunk 还含 W13 探针族公共脚手架（`blk != 0` return、删 P1/P9 PRINTF）。`diff -u work/W13-V43-unroll4 work/W13-V161-templateB` 显示两者脚手架完全一致，**V161↔V43 互补对照干净**；但两者都把 4 个 batch 串行压到 core0，真机 pr 天然劣于 submit/code 基线，勿把该差异归因于模板。
+
+只读纪律：`work/`、`submit/` 未改动，构建/运行产物全在 `/tmp/vm3-VP-103-*`，未调用任何提交接口。
+===== 2026-10-18T22:01:39+08:00 exit rc=0 =====

@@ -1,0 +1,42 @@
+VP-801  ulp-report  (W35-VP-801-ulpp1 : solution[mN*mK-1] bit pattern += 1)
+baseline = /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code
+variant  = /home/wzh/go/cannjudge/lstsq/work/W35-VP-801-ulpp1/code
+insert   : op_kernel/linalg_lstsq.cpp 反缩放 for(i<mN) 之后 / 写 GM DataCopyPad 之前（值已是最终 f32 候选）
+harness  : /home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh  (ATOL=RTOL=1e-4)
+
+--- shape 64x16x1 (m=64 n=16 k=1) ---
+  index (mN*mK-1)      : 15   expected n*k-1 = 15   match=True
+  original bits        : 1105522260  = 0x41E4EE54
+  new bits             : 1105522261  = 0x41E4EE55
+  original decimal     : 28.6163712  (28.6163712)   [bits->float 复算: 28.616371154785156]
+  new decimal          : 28.6163731  (28.6163731)   [bits->float 复算: 28.61637306213379]
+  delta (new-old)      : 1.90734863e-06   (prints as 1.90734863e-06)
+  bits(new)-bits(old)  : 1   ==> required == 1 : OK
+  1ULP theory @ |v|    : 2^(4-23) = 2^-23*2^4 = 1.90734863e-06
+  exact f32 gap        : 1.90734863e-06   (f_new - f_old, f64 exact)
+  delta vs 1ULP        : ratio=0.999999998525  |ratio-1|<1e-6 : True
+  sign bit of orig     : 0 (positive) -> bits+1 = 向 +inf 增大 1 ULP
+  c0 (唯一 case, batch=1): bad_sol=0 / n*k=16  => pr=1.000000   harness=PASS
+
+--- shape 64x64x8 (m=64 n=64 k=8) ---
+  index (mN*mK-1)      : 511   expected n*k-1 = 511   match=True
+  original bits        : 1115352155  = 0x427AEC5B
+  new bits             : 1115352156  = 0x427AEC5C
+  original decimal     : 62.7308159  (62.7308159)   [bits->float 复算: 62.73081588745117]
+  new decimal          : 62.7308197  (62.7308197)   [bits->float 复算: 62.73081970214844]
+  delta (new-old)      : 3.81469727e-06   (prints as 3.81469727e-06)
+  bits(new)-bits(old)  : 1   ==> required == 1 : OK
+  1ULP theory @ |v|    : 2^(5-23) = 2^-23*2^5 = 3.81469727e-06
+  exact f32 gap        : 3.81469727e-06   (f_new - f_old, f64 exact)
+  delta vs 1ULP        : ratio=1.000000001147  |ratio-1|<1e-6 : True
+  sign bit of orig     : 0 (positive) -> bits+1 = 向 +inf 增大 1 ULP
+  c0 (唯一 case, batch=1): bad_sol=0 / n*k=512  => pr=1.000000   harness=PASS
+
+--- 汇总 ---
+  64x16x1 (m=64 n=16 k=1): bits_diff=1 delta=1.90735e-06 1ULP=1.90735e-06 c0_pr=1.000000 harness=PASS
+  64x64x8 (m=64 n=64 k=8): bits_diff=1 delta=3.8147e-06 1ULP=3.8147e-06 c0_pr=1.000000 harness=PASS
+
+VERDICT(local hard criteria: rc==0 for both shapes AND bits(new)-bits(old)==1): PASS
+注1：本地容差 ATOL=RTOL=1e-4 ≫ 1ULP(1.9e-6 / 3.8e-6)，1 ULP 偏移必然仍在本地容差内，
+     故本地 c0 pr=1.0 是必然结果，不携带真机方向信息（真机门禁窗在 1e-6~1e-3 之间，见 W34）。
+注2：本地仅 1 个 case（batch=1），真机 9 个崩组 + c0 的 pr 对照需提交后读 sid 才能判定。

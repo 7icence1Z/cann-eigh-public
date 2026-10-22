@@ -1,0 +1,30 @@
+{
+  "vp": "VP-104",
+  "verdict": "PASS",
+  "evidence": [
+    "J1: diff -ru submit/code work/W13-V91-repeat0/code -> 唯一 hunk 在 op_kernel/linalg_lstsq.cpp Process()（删 blk>=mUsed return 与 b 循环/PRINTF，改 blk!=0 return + SolveOne(0) 连续两次）；log: instances/VP-104/evidence/J1-diff.log",
+    "J2: LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-104-build/out VM3_VP=VP-104 bash /tmp/vm3-VP-104-build/build_and_run_lstsq.sh --build-only -> RC=0（KERNEL_SRC 指向 work/W13-V91-repeat0/code/op_kernel/linalg_lstsq.cpp）",
+    "J3: bash .../build_and_run_lstsq.sh --m=32 --n=16 --k=4 --batch=4 --cores=4 -> 不崩，4 次 attempt 均 [result] bad_sol=192 且 [summary] FAIL（192 = 16*4*3，恰为未写 batch1-3 的 n*k 元素数）；log: evidence/J3-run.log",
+    "J3 佐证: --batch=1 --cores=1 -> bad_sol=0 bad_res=0 [summary] PASS；--batch=2 --cores=2 -> bad_sol=64 = 16*4*1（恰为未写 batch1）=> 两次 SolveOne(0) 对 b0 幂等且无状态残留",
+    "J4: 静态上界表（evidence/J4-ub-bounds.md）：ubT SetValue(c*Rt+r)<=127<=128、ubT 源读 <=128、ubCol/ubC/ubV/ubX <=31<32、ubSol SetValue(i*mK+c)<=63<64、DataCopyPad 整列 32 floats=容量、mSolGm 写 64 floats=n*k；变体索引集合为基线子集，无新索引",
+    "J4 佐证: KEEP_NPUCHK=1 batch=1 变体 vs 基线 npuchk 计数 ErrorWrite2 688/344、ErrorRead2 730/365、ErrorRead3 418/209、ErrorBuffer3 176/88（全为精确 2 倍=SolveOne 次数比），ErrorLeak 1/1，无新增错误类别；log: evidence/J4-npuchk-counts.txt",
+    "J4 佐证: SetFlag/WaitFlag 各 23 次（变体与基线相同，成对），InitBuffer 仅在 Process() 每核一次，SolveOne 内无 InitBuffer => 重复调用不增加 UB 占用/遗留 flag",
+    "J5: 真机判读写定于 evidence/J5-reading.md —— pr 仍 1/batch（batch0 正确、其余未写）=> 重复无害、状态残留否证；pr=0 => 存在跨调用状态残留；RE/TLE/Fail(NA) => 重复进入不安全且不可用 pr 判读；0<pr<1/batch => 部分状态残留"
+  ],
+  "artifacts": [
+    "instances/VP-104/result.json",
+    "instances/VP-104/notes.md",
+    "instances/VP-104/evidence/J1-diff.log",
+    "instances/VP-104/evidence/J2-build.log",
+    "instances/VP-104/evidence/J3-run.log",
+    "instances/VP-104/evidence/J3-run-batch1.log",
+    "instances/VP-104/evidence/J3-run-batch2.log",
+    "instances/VP-104/evidence/J4-ub-bounds.md",
+    "instances/VP-104/evidence/J4-npuchk-counts.txt",
+    "instances/VP-104/evidence/J4-npuchk-batch1.log",
+    "instances/VP-104/evidence/J4-npuchk-baseline-batch1.log",
+    "instances/VP-104/evidence/J5-reading.md"
+  ],
+  "cost_tokens_est": 24000,
+  "notes": "J1-J5 全满足 => PASS。变体只改 Process() 一处（单核 + SolveOne(0)x2），无新增 UB 越界；本地 CPU 仿真证明重复调用对 batch0 幂等（batch=1 PASS，batch=2/4 的 bad_sol 精确等于未写元素数）。真机判读：pr=1/batch => 重复无害；pr=0 => 状态残留；RE/TLE => 重复进入不安全。未修改 work/ 与 submit/，未提交平台。"
+}

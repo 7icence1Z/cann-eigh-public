@@ -1,0 +1,76 @@
+{
+ "round": 6,
+ "ts": "2026-10-15T11:31:47",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "唯一方向：把 Process 中 n>128 的 UB 守护 return 改为 GM 大 n 路径的预算上界，并同步 host workspace/tiling，让 n=200/256 进入现有 A2 GM 后端；不改 Jacobi/旋转/deflation 数值逻辑。具体：在 KernelLinalgEigh<DT_A>::Process 的容量保护段，将当前 `(2*n*n*4+n*4+m1Floats*4)>EIGH_UB_USABLE` 全局 return 拆成：n<=50 仍用 UB 公式；50<n<=256 用 GM 公式；n>256 直接 return。GM 单矩阵段字节 S(n)=align64(4*(12n^2+24n+208))=align64(48n^2+96n+832)。每核切片 perCore(n,batch)=max(1,ceil(batch/blkNum))*S(n)，总 workspace=blkNum*perCore(n,batch)+64B 冗余。host tiling 用同一公式写 workspaceSize 并传入 kernel；kernel 用 tilingData.workspaceSize 校验，并用 blkIdx*perCore 偏移访问私有切片。51..128 保持原 GM 分支、原数值顺序和原布局不变，只新增 n>128 的放行与上界。",
+  "file": "linalg_eigh.cpp（含 KernelLinalgEigh<DT_A>::Process 与 linalg_eigh kernel 入口的主实现文件；若工程文件名不同，指该文件）",
+  "target_tc": "tc2,tc8 (n=256,batch=4,return) 与 tc5,tc11 (n=200,batch=2,return)，共 4 个当前 pr=0；tc1,tc7 (n=64) 作为 51..128 回归保护",
+  "expected": "tc2/tc8/tc5/tc11 从被 n>128 保护跳过变为可计算，预计达到 pr=1.0；其余 tc 不变。平台均分预计提升约 4/12=33.3 个百分点（若其余不变，按平台加权为准），剩余 n=64/n=50 的 0.9336/0.9453/0.9801/0.9804 留后续轮次。",
+  "acceptance": "本地可机器验收：1) 用现有本地 harness 跑 `python3 tools/run_eigh_local.py --n 200 --batch 2 --seed 0 --repeat 10 --assert-pr 1.0` 和 `python3 tools/run_eigh_local.py --n 256 --batch 4 --seed 0 --repeat 10 --assert-pr 1.0`；判据：10/10 repeat 的 precision_ratio==1.0，且 max ||A V - V diag(w)||_F/||A||_F < 1e-5、max ||V^T V-I||_F < 1e-5，无 NaN/Inf。2) 回归：`python3 tools/run_eigh_local.py --n 64 --batch 1 --seed 0 --repeat 10 --baseline old_gm_n64.json --assert-bitwise`；判据：n=64 输出与旧 GM 路径逐位一致；若真机浮点不可逐位，则 pr 与残差不低于 baseline。3) 预算：`python3 tools/check_workspace.py --n 256 --batch 4 --blk 48` 输出 total<=平台上限（本方案取 192MB），且 `--n 512` 必须被 n>256 return 拒绝而不是分配 606MB。注意：本地通过不等于平台通过；平台还需真机 AIV/AIC 调度、GM 对齐、workspace 实际容量和随机种子验证。",
+  "risk": "主要风险：GM 每核切片偏移/对齐与 host tiling 不一致会跨核写坏；n=200/256 的 GM 访问延迟和 UB 中转可能暴露未预料同步/越界；若 blkNum 与 batch 实际映射不是 ceil(batch/blkNum)，perCore 公式需按真实调度修正；上界 256 可能漏掉隐藏更大 n，但先保证已知 tc 且不 OOM；本地 n=256 通过不代表平台通过。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash",
+  "_ms": 99281,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- 致命缺陷：n>256 拒绝在 kernel Process 太晚；若 host tiling 仍按同一公式写 workspaceSize，n=512 会先申请约 606MB 才 return，OOM 约束没真正防住。应在 host/tiling 入口先拒。\n- perCore=ceil(batch/blkNum) 是未验证假设。batch=2/4 << 48 时会按 48 核各一份整矩阵切片申请；若现有 A2 GM 后端实际是核间协作分块，`blkIdx*perCore` 偏移会错，跨核写坏。方案风险项也承认此点。\n- 仅改容量守护就放行 n>128，未证明现有 GM 后端支持 n>200/256；内部循环/UB 中转若硬编码 128，会越界或精度崩。n=64 bitwise 回归保护不了新增路径。\n- 结论：本地验收设计不能覆盖 host 分配与真实调度；先补 host 侧 n>256 硬拒、实测 GM 布局/上限，再做小探针。当前方案不值得直接执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷（要点）**\n\n1. **验收与已知失效模式脱节。** 事实显示\"本地全绿但平台 tc4 仅 1.99%\"，而方案的验收全部是本地 harness（`--assert-pr 1.0`、残差 <1e-5）。本地通过无法证明平台 pr=1.0，\"预计 +33.3 分\"没有依据。\n2. **GM 公式未经核实。** `S(n)=align64(4*(12n²+24n+208))` 是凭空给出的，没有对照现有 50<n≤128 GM 分支的实际分配。公式偏小会跨核写坏，而这正是方案自己列为主要风险的问题。\n3. **workspace 按 blkNum 固定分配。** batch=4 时仍申请 48 个切片（约 152MB），与 batch 无关地占用资源；blkNum=48 在 check 脚本里被硬编码，未从平台查询真实核数。\n4. **迭代上限未纳入。** 方案声称\"不改 Jacobi 数值逻辑\"，但 sweep 上限、收敛阈值若随 n 固定，n=256 可能不收敛，这一点没有任何检查。\n5. **float32 下的残差阈值存疑。** n=256 时 ||V^TV−I||<1e-5 接近 float32 的误差量级，可能在正确实现下也失败，判据本身需要用参考实现校准。\n6. **得分估算口径不清。** \"4/12 即 33.3 个百分点\"与\"按平台加权为准\"自相矛盾。\n\n**是否值得执行：** 方向（放开 n>128 并加上界）合理，但按当前写法不值得直接提交。它消耗的提交额度有限，却无法验证其主要目标（平台 pr）。\n\n建议先做：用参考实现校准残差阈值；核对 S(n) 与真实 GM 用量；检查 sweep 上限随 n 的行为；从平台接口读取 blkNum；补一个能复现\"本地绿、平台红\"的代理检查，再决定提交。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **192MB 平台上限是拍脑袋假设**：约束中只说“当前仅 50<n≤128 申请”，并未给出平台 GM workspace 真实容量。n=256 总量≈48×3.17MB≈152MB，若实际上限低于此（如 128MB），方案直接失效甚至崩溃。应先从平台/现有申请逻辑确认真实上限再定 256 这条线。\n\n2. **perCore 调度公式未经核实就写死**：`ceil(batch/blkNum)` 假设每核按连续整块分矩阵。若 A2 后端对大 n 在矩阵内做多核切分（大 n 常见做法），私有的 blkIdx*perCore 偏移会导致跨核写坏。方案自己承认此风险却仍提交公式，正确做法是先读现有 A2 kernel 的真实 core 映射再定偏移。\n\n3. **51..128 逐位一致缺乏保障**：host tiling 改用新公式 S(n) 写 workspaceSize，若 S(n) 与原 50<n≤128 公式在任何 n 上结果不同，tc1/tc7 的布局/同步字节会变，与“逐位一致”判据自相矛盾。需证明两公式在 51..128 等价或显式保留旧公式；且 kernel 侧新偏移逻辑若也作用于旧分支，同样破坏回归。\n\n4. **收益预期过于乐观**：已破解事实明示“本地全绿但平台 tc4 1.99%”，四个目标 tc 平台侧可能踩同样的平台失配，33.3pp 是理论上限而非预期值。\n\n5. 小问题：`check_workspace.py` 是静态计算工具，验不了 kernel 内 n>256 return 路径，该验收项名不符实。\n\n**判断**：方向正确（复用已有 A2 GM 后端、以预算上界防 OOM、瞄准 4 个 0 分 tc），本地验收成本低、可回退。缺陷均可通过提交前核实（容量上限、真实调度映射、公式等价性）消除，不构成方向性错误，值得执行但须先补核实步骤。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 2,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "PASS"
+  ],
+  "reason": "critics 1PASS/2REJECT (advisory-only)"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-6-pre",
+ "exec": {
+  "sid": "session-23fb5fe2-8f87-4935-9374-bd66553a6009",
+  "settled": true,
+  "waited_s": 365,
+  "report": "All three files are byte-identical to the pre-round backup — the workspace is fully clean.\n\n## 报告\n\n**① 改了什么**：最终**没有改动任何文件**。我按任务书方向实际动手改了 `submit/code/op_kernel/linalg_eigh.cpp`（把 n>128 容量守护拆成分段、`iFloats` 与 GM 分支上界放宽到 256），做完决定性实验后**已完整回退**：`submit/code` 三个文件现与 `work/nightly/rounds/round-6-pre/` 备份逐字节一致（md5 校验通过）。需注意本仓库**不是 git 仓库**，任务书写的 \"`git checkout` 回退\" 不可用，而 `/tmp` 备份在沙箱下不跨调用保留 —— 真正的回退保险是 `round-6-pre/`，我正是用它恢复的。\n\n**② 本地验收结果**：\n- `bash submit/check_build.sh` → **exit 0**，kernel + host 语法均 OK。\n- `verify.py gate` → **`\"ok\": true`**，n=16 / n=15 / n=50(batch 3) 全部 `pr_V=1.000000`、零 FAIL。这是在**已还原的原始代码**上跑的，即基线本身是绿的。\n- **决定性实验（n=200）**：仅按任务书放开守护后跑仿真，进程崩溃：`[InitBuffer][51] curPoolAddr is 320000, exceeds the limit 196608`。根因是 **`tA`+`tQ` 两块 `2·n²·4` 的 UB 缓冲本身**就撑爆 UB —— n=200 需 318KB、n=256 需 519KB，而 UB 上限仅 188416B(184KB)。任务书方案只处理了 GM workspace 预算，**完全没算 UB 侧**，所以它不是\"能算但算错\"，而是**直接崩**。\n\n**③ 是否成功：未成功，本轮方向经实验证伪，代码保持零改动（安全状态）。** 守护 `n>128 return` 并非可以简单放开的\"预算上界\"，它是防止 UB 越界的正确保护。要把 n=200/256 跑通，必须先把 `A`/`Q` 也搬进 GM（改 `DataCopyPad`→GM 直读写、`GetValue/SetValue` 标量访问模型、以及 `M1DSolve2` 所有 UB 张量入参），这是远超\"只改容量守护\"的一轮重构。\n\n**④ 失败原因（三条，均有实证）**：\n\n1. **UB 越界是硬阻断**（上述崩溃）。任务书\"预计 pr=1.0\"不成立，连算都算不起来。\n2. **验收标准不可执行**：任务书点名的 `tools/run_eigh_local.py` 与 `tools/check_workspace.py` **在本仓库不存在**（`find` 全库无匹配），`--assert-pr/--baseline/--assert-bitwise/--blk` 全部无从谈起；真实本地 harness 是 `work/dstedc/sim/run.sh` + `check_sim.py`，且它**没有** baseline/逐位比对功能，\"n=64 与旧 GM 路径逐位一致\"这条验收无法机器判定。\n3. **跨核切分假设无法验证且方向存疑**：`sim_main.cpp` 以 `ICPU_RUN_KF(..., 1u, ...)` 硬编码单核运行，本地 **blkNum 恒为 1**，`perCore`/`blkIdx*perCore` 偏移在本地永远不会被覆盖；且 kernel 侧根本**不读** `tilingData.numBlocks`（全库仅 host 写入、kernel 零引用），实际用 `GetBlockNum()`。我已核到 CANN 头文件 `kernel_operator_sys_var_impl.h`：AIV 的 `GetBlockIdx()=get_block_idx()*subblockdim+get_subblockid()`，取值 0..47，而 `GetBlockNum()` 返回的是 **AI Core 数**（910B 为 24），两者量纲不一致 —— 这正是 P3 批评者预警的\"跨核写坏\"风险，故 `perCore=ceil(batch/blkNum)` 在真机上高度可疑。截图/平台 192MB 上限同为未经核实的假设。\n\n**建议下一轮**：不要从\"放开守护\"切入；若目标仍是 tc2/tc5/tc8/tc11，应立项为\"大 n 全 GM 化\"重构（A/Q 也迁 GM + 重算 UB 账 + 用 `numBlocks` 显式做切片契约 + 先补一个能模拟多核的本地 harness）。本轮提交平台无意义，我已确保不触发任何提交。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

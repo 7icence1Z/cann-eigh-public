@@ -1,0 +1,49 @@
+diff -ru /home/wzh/go/cannjudge/lstsq/work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp /home/wzh/go/cannjudge/lstsq/work/W17-V78-reorth/code/op_kernel/linalg_lstsq.cpp
+--- /home/wzh/go/cannjudge/lstsq/work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp	2026-10-19 15:33:05.464395187 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W17-V78-reorth/code/op_kernel/linalg_lstsq.cpp	2026-10-19 16:21:35.611804889 +0800
+@@ -226,6 +226,22 @@
+                     AscendC::DataCopyPad(mWs[colC], ubC, cpCol);
+                     AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+                     AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++
++                    // W17-V78: 第二遍投影（重正交化）。同一个 v_hat，w2 必须用
++                    // 更新后的 ubC 重算（不能复用 w1）。
++                    float w2 = 0.0f, w2C = 0.0f;
++                    for (uint32_t i = j; i < mA; ++i) {
++                        tsum_add(w2, w2C, ubV.GetValue(i) * ubC.GetValue(i));
++                    }
++                    w2 = 2.0f * (w2 + w2C);
++                    for (uint32_t i = j; i < mA; ++i) {
++                        ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w2);
++                    }
++                    AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++                    AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++                    AscendC::DataCopyPad(mWs[colC], ubC, cpCol);
++                    AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++                    AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+                 }
+ 
+                 // 3b) B 的全部列
+@@ -244,6 +260,22 @@
+                     }
+                     AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+                     AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++                    AscendC::DataCopyPad(mWs[colC], ubC, cpCol);
++                    AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++                    AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++
++                    // W17-V78: 第二遍投影（重正交化）。同一个 v_hat，w2 必须用
++                    // 更新后的 ubC 重算（不能复用 w1）。
++                    float w2 = 0.0f, w2C = 0.0f;
++                    for (uint32_t i = j; i < mA; ++i) {
++                        tsum_add(w2, w2C, ubV.GetValue(i) * ubC.GetValue(i));
++                    }
++                    w2 = 2.0f * (w2 + w2C);
++                    for (uint32_t i = j; i < mA; ++i) {
++                        ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w2);
++                    }
++                    AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++                    AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+                     AscendC::DataCopyPad(mWs[colC], ubC, cpCol);
+                     AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+                     AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);

@@ -1,0 +1,119 @@
+{
+ "query": "VP-603 VP-603 X2 · 原置0位置改为 PipeBarrier+volatile 自赋值（保持不置0） V707 的 `SetValue(nk-1,0)` 之所以能救 c1..c10，是靠改变指令流/调度（非数值），删掉即暴露同步缺失 本地两 shape PASS；diff 中 nk-1 的写回值为自身（不改变数值），前后各一条 PipeBarrier<PIPE_ALL>()；\n平台上若 c1 恢复非 0 ⇒ 证实「时序/DCE」分支\n 基线 W32-V712（已删置0）；在 SolveOne 末尾原位置插入：\nPipeBarrier<PIPE_ALL>(); volatile float t = ubSol.GetValue(n*k-1); ubSol.SetValue(n*k-1, t); PipeBarrier<PIPE_ALL>();\n",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "lstsq:ubsol-clear-refuted-and-vecgate-signature",
+   "claim": "【否证】V712 对 ubSol 整块 Duplicate(0) 清零后，真机 c1/c3..c10 仍整 case pr=0 ⇒ 「ubSol 未初始化/UB 残留 NaN」假说不成立；W31 backsub-chain-poison（不置0 ⇒ UB 残留污染后续 63 个解）与代码不符（回代按列独立、ubSol 每元素都被写），降级为未证实。【新签名】崩组 c1/c3..c10 与 mA∈[64,256) 向量化门控区间完全重合；不崩组为 c0(m<64)、c2(m>=256)、c11(batch>1) ⇒ 下一波优先测「关闭该门控」与「原置0位置改 PipeBarrier+volatile 自赋值（保持不置0）」。",
+   "campaign": "lstsq",
+   "kind": "refutation",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md",
+     "line": null
+    }
+   ],
+   "score": 0.165,
+   "transfer": "portable"
+  },
+  {
+   "node_id": "lstsq:p0a-nk1-is-zeropad-only",
+   "claim": "V707（置 0）在本地 CPU sim 的失配只有人为置 0 的 solution[n*k-1]：m=64 n=16 k=1 唯一失配 i=15 want=-278.0015；m=64 n=64 k=8 唯一失配 i=511 want=-618.2617；同 shape 删置 0（V708）本地两 shape 全 PASS（margin 0.005 / 0.837）。与真机 V707 的 (total-1)/total 读数（63/64、511/512、44/45、299/300、2399/2400、3071/3072、2398/2400）逐 case 精确对齐 ⇒ 置 0 的代价恒为每 case 1 个元素，与精度无关。",
+   "campaign": "lstsq",
+   "kind": "experiment",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md",
+     "line": null
+    }
+   ],
+   "score": 0.1064,
+   "transfer": "portable"
+  },
+  {
+   "node_id": "wave:W27:VP-654",
+   "claim": "删 7 处 PRINTF + 6 处 PipeBarrier<PIPE_ALL>：真机仍 Runtime Error（sid 6ad72f10，c0 RE，其余 Skipped）⇒ 两次判别（纯删 RE、删+屏障 RE）证明 PRINTF 不是简单屏障，删 print 路线彻底关闭；提交版必须保留 PRINTF。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 63
+    }
+   ],
+   "score": 0.08,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W24:VP-603",
+   "claim": "V240 Axpy 向量化（+ubV[0,j) 清零）移植到 V228：编译 rc=0，solution+residuals dump 与 V228 逐位相同（1040B md5 1db025a3…，差异 0；另 2 组亦 0），diff 30 行。对齐：offset=0、512B 通过 CheckTensorAlignment，ubC[1] 负向对照 SIGABRT(addr 4708)。V228 同参数本地本就 FAIL（bad_sol=1 源自 lastslot 置 nk-1=0，去掉即 PASS），非移植回归；本地 wall_ms 反为基线 2 倍，time 与真机 pr 待真机。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 42
+    }
+   ],
+   "score": 0.0621,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-614",
+   "claim": "eigh n=200 分块变体 W25-V614-n200tile 打包为 gate 候选：底 vN200opt(936c99bc)+R=80 行块搬，diff 5 hunk、数值核心零改动；tridiag DMA 59,697→1,068，batch 总 60,147→1,482(40.6×)，UB 179,328B；编译 rc=0、compliance 0 违规；b=1 seed=5 pr_V=1.0(0/40000)、seed=1 0.995075 同基线⇒块搬不改数值。整批预期 405-420s 超 181-412s 墙，真机 12/12 Fail⇒关闭 tridiag DMA 线。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 53
+    }
+   ],
+   "score": 0.0544,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W27:lstsq:w27-l4-barrier",
+   "claim": "裁决=驳回（info_gain=high）：删 7 处 PRINTF + 6 处 PipeBarrier 仍 RE ⇒ PRINTF 不是简单屏障；下一步：删 print 路线彻底关闭",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W27.json",
+     "line": null
+    }
+   ],
+   "score": 0.0501,
+   "transfer": null
+  }
+ ],
+ "untested": [],
+ "conflicts": [],
+ "neighbours": [],
+ "kb": {
+  "cards": 309,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 11,
+  "refuted": 3,
+  "untested": 0,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

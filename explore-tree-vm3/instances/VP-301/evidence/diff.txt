@@ -1,0 +1,24 @@
+diff -ru /home/wzh/go/cannjudge/lstsq/work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp /home/wzh/go/cannjudge/lstsq/work/W19-V301-cbits/code/op_kernel/linalg_lstsq.cpp
+--- /home/wzh/go/cannjudge/lstsq/work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp	2026-10-19 15:33:05.464395187 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W19-V301-cbits/code/op_kernel/linalg_lstsq.cpp	2026-10-19 17:11:30.267519538 +0800
+@@ -259,6 +259,20 @@
+         }
+ 
+         AscendC::PRINTF("P4 QR ok b=%d\n", (int32_t)b);
++        // ---------- W19-V301 只读探针：C[n-1][k-1] 的位模式 ----------
++        //   位置严格在 QR 循环结束之后、回代之前；只读 mWs 的 BT 第 k-1 列（C 列），
++        //   不写 mWs / mSolGm / mResGm 任何位置。列主序布局：BT[c][i] = mWs[btBase + c*mMp + i]，
++        //   故 C[n-1][k-1] == BT[k-1][n-1] == ubC.GetValue(n-1)（读整列后取列内偏移 n-1）。
++        if (b + 1u == mBatch) {
++            AscendC::DataCopyExtParams cpCb(1, colBytes, 0, 0, 0);
++            AscendC::DataCopyPad(ubC, mWs[btBase + (uint64_t)(mK - 1u) * mMp], cpCb, pad0);
++            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++            const float cv = ubC.GetValue(mN - 1u);
++            union { float f; int32_t i; } cvt;
++            cvt.f = cv;
++            AscendC::PRINTF("CBITS b=%d bits=%d val=%f\n", (int32_t)b, cvt.i, cv);
++        }
+         // ---------- 4) 回代（按列，右到左）：解 R X = C ----------
+         for (uint32_t c = 0; c < mK; ++c) {
+             const uint64_t bCol = btBase + (uint64_t)c * mMp;

@@ -1,0 +1,33 @@
+{
+  "vp": "L-11",
+  "verdict": "PASS",
+  "evidence": [
+    "判据1 代数展开（源码坐标 /tmp/vm3-L-11/lstsq = /home/wzh/go/cannjudge/lstsq 副本）：host submit/code/op_host/linalg_lstsq.cpp:52-54 定义 mp=((size_t)tiling->m+7)&~(size_t)7，currentWorkspace[0]=(2*(size_t)n*mp+2*(size_t)k*mp)*(size_t)batch*sizeof(float)+1024；kernel submit/code/op_kernel/linalg_lstsq.cpp:35 mMp=alignUp8(m)，:44 mOffAT0=n*mMp*batchU，:45 mOffBT=n*mMp*batchU+mOffAT0，:46 mOffBT0=k*mMp*batchU+mOffBT，:47 mOffEnd=k*mMp*batchU+mOffBT0 ⇒ mOffEnd=2*n*mp*b + 2*k*mp*b = 2*(n+k)*mp*b（元素）；两侧 mp 同一表达式（10800+2429万组枚举 mp_mismatch=0）",
+    "判据2 字节差解析式：hostBytes=4*(2*n*mp+2*k*mp)*b+1024=4*mOffEnd+1024 ⇒ Δ=hostBytes-kernelNeededBytes=+1024 B 恒定（=256 float=32 个 32B sector，host 多给）；alignUp8 的 pad 量 mp-m∈[0,7] float/列，因两侧共用同一 mp 而同时计入两侧，不产生差；反事实（若 host 只用 m 不用 mp）：m=513,n=256,k=8,b=1 时 (2*256+2*8)*(520-513)=3696 float=14784 B>1024 B 会真越界，但 host:53 确实乘了 mp，故该反事实不成立",
+    "判据2 数值枚举复现：g++ -std=c++17 -O2 /tmp/vm3-L-11/probe/ws_reconcile.cpp -o /tmp/vm3-L-11/probe/ws_reconcile && /tmp/vm3-L-11/probe/ws_reconcile ⇒ count=10800，diff_bytes min=max=1024，slack(hostBytes-maxWriteEx*4) min=1024，write_beyond_host=0，write_beyond_kernel_end=0，mismatch_mp=0；关键样例 m=512 n=256 k=8 b=1: host=1,082,368 B / kernel_end=270,336 elems=1,081,344 B / Δ=1024 B；m=512 n=256 k=8 b=32: 34,604,032 vs 34,603,008 B / Δ=1024 B；m=513 n=256 k=8 b=1(mp=520): 1,099,264 vs 1,098,240 B / Δ=1024 B",
+    "判据2 题面域穷举（题面 notes/启动与testcase探测-20261017.md:26：m∈[1,1024], n∈[1,min(m,512)], k∈[1,64], batch∈[1,32]）：g++ -std=c++17 -O2 /tmp/vm3-L-11/probe/ws_domain.cpp -o /tmp/vm3-L-11/probe/ws_domain && /tmp/vm3-L-11/probe/ws_domain ⇒ TOTAL cases=24,293,376，distinct diff_bytes={1024}，slack min=max=1024 B，overrun_cases=0，mp_mismatch=0，maxWriteEx!=mOffEnd 的例数=0（即 kernel 实际最大写 ending 偏移恰好等于 mOffEnd，mOffEnd 是精确写边界而非估计）",
+    "判据3 修法：常规题面域无需修（假设否证）；唯一理论不等点在题面域外——kernel alignUp8 为 uint32，m≥0xFFFFFFF9 时 (m+7) 回绕使 mp_kernel=0（host size_t 得 mp=2^32），但该方向 kernel 需求更小、不越界且题面 m≤1024 不可达；若要闭环可把 kernel alignUp8 参数/返回改 uint64_t（或 tiling 内存 uint64 m 并在 kernel 用 uint64 mMp）；加固建议：host 侧加静态断言 currentWorkspace[0] >= 4*(2*(size_t)n*mp+2*(size_t)k*mp)*batch + 1024 与对齐断点（mp*4%32==0）",
+    "运行时 canary 复核（CPU 仿真，harness 不改 kernel，只把 workspace GM 扩到 hostBytes+金丝雀并整块预填 0xA5 魔数）：bash /tmp/vm3-L-11/build-probe.sh --m=192 --n=96 --k=4 --batch=1 ⇒ [formula] hostBytes=154624 kernel=153600 Δ=1024；[measured] touched words=38400 last touched exclusive end=38400 words=153600 B=38400 elems=mOffEnd；[verdict] 写入端超 hostBytes 窗口? NO(超出-1024 B)；超 mOffEnd*4? NO(超出0 B)；金丝雀区被污染 words=0；layout 落点 AT[0,18432) AT0[18432,36864) BT[36864,37632) BT0[37632,38400) 均在界内；同 harness 真机量级 m=512 n=256 k=4 batch=1 ⇒ [formula] hostBytes=1065984 vs mOffEnd*4=1064960 Δ=1024；[measured] touched=266240 words=mOffEnd，last exclusive end=1064960 B；[verdict] 超 hostBytes NO(-1024 B)、超 mOffEnd*4 NO(0 B)、金丝雀区污染 words=0；layout AT[0,131072) AT0[131072,262144) BT[262144,264192) BT0[264192,266240)（两 log 均与 evidence/probe_runs.log 上一轮同 case 完全一致，可复现）",
+    "版本一致性：md5sum ⇒ submit host eb40d9bb4a59c174cbe70e95f37d1930、submit kernel a6e586e92b18b145785716b981642741、work/v11-sync kernel f9fee16e22e6eed1328cff9ce524f83b；diff 仅 3 行 PRINTF 稳定性探针 + 4 处 PipeBarrier<PIPE_ALL>，不改变任何 workspace 偏移（evidence/kernel-diff-v11sync-vs-submit.txt）",
+    "复现入口（照任务书）：S=/tmp/vm3-L-11/lstsq; mkdir -p $S; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/; sed -n '44,56p' $S/submit/code/op_host/linalg_lstsq.cpp; sed -n '28,50p' $S/submit/code/op_kernel/linalg_lstsq.cpp（输出见 evidence/host-workspace-44-56.txt 与 evidence/kernel-offsets-28-50.txt）"
+  ],
+  "artifacts": [
+    "instances/L-11/evidence/algebra.md",
+    "instances/L-11/evidence/host-workspace-44-56.txt",
+    "instances/L-11/evidence/kernel-offsets-28-50.txt",
+    "instances/L-11/evidence/kernel-writes-at-bt-118-158.txt",
+    "instances/L-11/evidence/kernel-writes-qr-200-250.txt",
+    "instances/L-11/evidence/ws_reconcile.cpp",
+    "instances/L-11/evidence/ws_reconcile.out",
+    "instances/L-11/evidence/ws_domain.cpp",
+    "instances/L-11/evidence/ws_domain.out",
+    "instances/L-11/evidence/probe_runs.log",
+    "instances/L-11/evidence/repro-canary-192-96-4-1.log",
+    "instances/L-11/evidence/repro-canary-512-256-4-1.log",
+    "instances/L-11/evidence/md5-versions.txt",
+    "instances/L-11/evidence/kernel-diff-v11sync-vs-submit.txt",
+    "instances/L-11/evidence/task-domain-notes.txt"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "verdict=PASS 表示三条判据全部满足；待验证假设本身被否证：host (2*n*mp+2*k*mp)*batch*4+1024 与 kernel mOffEnd 的元素数严格相等，字节差恒为 +1024 B（host 富余，不是欠账），题面域 24,293,376 组穷举与 CPU 仿真 canary 实测均为越界 0 例，故 workspace 尺寸公式不是真机 507035 的根因。W6 其余正交假设需在其它实例继续排查（本实例未越界处理）。"
+}

@@ -1,0 +1,76 @@
+{
+ "round": 4,
+ "ts": "2026-10-15T11:07:29",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "本轮唯一方向：把 n>128 的提前 return/UB 容量守护改为 GM workspace 预算守护，让 n=200/256 走已存在的 TfCtx GM 后端。具体在 KernelLinalgEigh<DT_A>::Process() 中删除 n>128 return，改为 n>256 return；将 m1Floats 后的 EIGH_UB_USABLE 守护改为仅对 n<=50 生效，n>50 改用 perCoreBytes 与 tilingData.workspacePerCoreBytes 比较；TfCtx 初始化处令 gm=(__gm__ float*)(workspace_ + blkIdx * tilingData.workspacePerCoreBytes)、ub=nullptr。host 侧在 TilingLinalgEigh 中按公式同步写 workspacePerCoreBytes 和 workspaceSize。",
+  "file": "kernel 侧 linalg_eigh.cpp::KernelLinalgEigh<DT_A>::Process()（n>128 return 段、m1Floats 后 UB 守护段、TfCtx 初始化段）；host 侧 linalg_eigh_tiling.cpp::TilingLinalgEigh（workspaceSize/workspacePerCoreBytes 计算）与 linalg_eigh_tiling.h（新增字段）",
+  "target_tc": "tc2,tc5,tc8,tc11（n=256 batch4 / n=200 batch2）",
+  "expected": "当前 4 个 0 分 tc 修到 pr=1.0；tc1/7(n=64) 与 tc4/10(n=50) 不回归。GM 容量公式：M1Bytes(n)=48*n*n+96*n+832 字节；perCoreBytes(n,batch)=align_up(ceil(batch/blkNum)*M1Bytes(n)+16*1024,512)；totalWorkspace=blkNum*perCoreBytes。n=256 时约 3.17MB/核、48 核约 152MB，可接受；n=512 约 12.63MB/核、48 核约 606MB 会 OOM，因此新上界设为 n>256 直接 return，且 host 侧同时拒绝 totalWorkspace>GM_BUDGET。",
+  "acceptance": "本地机器验收：1) python3 tools/run_local_eigh.py --cases tc2,tc5,tc8,tc11 --device cpu --strict --dump-pr，判据：输出中 tc2/tc5/tc8/tc11 的 precision_ratio 均 == 1.0，且日志无 EIGHPROBE 后的 return。2) python3 tools/run_local_eigh.py --cases tc1,tc7 --n 64 --batch 1 --baseline baseline_n64.json --compare bitwise，判据：与旧 kernel 输出逐位相同或 max_abs_diff==0。3) python3 tools/run_local_eigh.py --cases tc4,tc10 --n 50 --batch 3 --baseline baseline_n50.json --compare bitwise，判据：不劣于基线，pr>=旧 pr。注意：本地 CPU/NPU 仿真通过不等于平台通过，最终以 cannjudge 提交后 12/12 为准。",
+  "risk": "n=200/256 的 GM 切片偏移、对齐或双核私有切片计算错误会越界；n=256 总 workspace 约 152MB 可能接近平台 GM 上限；n<=128 分支若被误改会破坏 n=64 回归；GM 带宽可能使 n=256 超时；本地仿真与真机 AIC/AIV 调度差异可能导致平台仍失败。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash",
+  "_ms": 136075,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- 缺陷：workspace 预算公式按 blkNum=48 放大。n=256/batch4 实际仅需约 4×3.17MB≈12.7MB，方案却申请 48×3.17≈152MB，浪费 12 倍，极易触碰平台 GM 上限；且 `GM_BUDGET` 未定义，host 拒绝条件不可验证。\n- 验收用本地 CPU/NPU 仿真判 pr==1.0，无法覆盖真机 GM 容量、带宽、AIV 调度；已知平台失配案例，本地全绿不能作为执行依据。\n- 若 `ub=nullptr` 未按 n 条件隔离，可能影响 n=64 旧路径，bitwise 回归有风险。\n- 方向正确，但当前预算公式不安全，应先按实际 batch/启动核数缩减 workspace，并明确平台 GM_BUDGET 后再执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **workspace 按 blkNum 分配，超出实际需要。** n=256 batch4 只有 4 核有活，却按 48 核申请约 152MB。应按 `min(blkNum, batch)` 计算，否则 GM 占用和 OOM 风险都被无谓放大。\n2. **GM 上界与 host 拒绝逻辑衔接不清。** 方案说\"host 同时拒绝 totalWorkspace>GM_BUDGET\"，但没说拒绝后 n=256 怎么办。拒绝即等于 n=256 仍然 0 分，目标无法达成。\n3. **\"已存在 TfCtx GM 后端\"未经验证。** 方案没有确认该后端对 n=200（非 2 的幂）和 n=256 的 Jacobi 路径都能正确工作，也没查 ub=nullptr 时是否有其他代码默认 ub 非空。\n4. **验收判据不可执行。** \"日志无 EIGHPROBE 后的 return\"没有给出具体 grep 模式；\"不劣于基线\"没有定义阈值。\n5. **预期结果过度承诺。** 方案自己承认平台失配（本地全绿、平台 tc4 仍 1.99%），却仍把\"本地 pr=1.0\"当作平台 4 个 tc 修复的依据。\n6. **性能无验收。** n=256 全程走 GM 会带来带宽开销，方案只把超时列为风险，没有给出耗时上限或测量方法。\n7. **风险描述自相矛盾。** facts 已排除\"GM 分片越界\"，风险列表却仍将其列为主要风险，说明对边界条件的理解不完整。\n\n**是否执行：** 方向本身（让 n=200/256 走 GM）有依据，值得做，但当前版本缺少 workspace 规模修正、host 拒绝路径的处理、后端正确性确认和可量化的验收。建议修订后再执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "# 批评意见\n\n**主要缺陷：**\n\n1. **对齐计算只用 align(.,512) 但意图是 512B 对齐，公式自相矛盾**：`align_up(...,512)` 若是 512 字节对齐，则 `gm = workspace_ + blkIdx * perCoreBytes` 要求每核切片基址按 512B 对齐才安全（若平台要求 32B 对齐则 OK，但方案未说明对齐前提，且 PerCoreBytes 内含 M1Bytes 整段偏移，M1Bytes 自身是否保证对齐未验证）。偏移错一字节即越界/错位，而这恰是方案自身列出的最大风险，却无任何防御性断言/dump 校验步骤。\n\n2. **EIGH_UB_USABLE 守护改为“仅 n≤50 生效”无依据**：n∈(50,128] 原本走 UB 路径并有 UB 守护，现在改走 GM 路径等于把已能通过的中段 (128<n≤256 中原本... 实际是 50<n≤128) 路径也迁移到 GM？若只需修 n>128，为何动 n∈(50,128] 的守护？方案说明不足，扩大改动面会增加 tc4/10（n=50 边界）回归风险。tc4 已有“平台失配 1.99%”历史，此处改动可能搅浑归因。\n\n3. **双预算守护重复且边界未闭合**：kernel 侧 n>256 return + host 侧 GM_BUDGET 拒绝，两处阈值可能不一致（n 恰使 totalWorkspace>budget 但 n≤256 时行为未定义——host 拒绝后 kernel 收到什么？是否有 fallback return？未写）。\n\n4. **验收判据依赖“日志无 EIGHPROBE 后的 return”**——若仿真器 n=200/256 根本不进该 kernel 路径（内存映像差异），判据恒真，等于没验。\n\n**价值判断：** 4 个 0 分 tc 修复价值高，方向正确；n=256 152MB 在 50 次/天迭代下可试。但第 2 条扩大改动面对 tc4/10 风险不成比例，建议先拆分为最小改动（只改 n>128 → GM，不动 UB 守护区间）再执行。\n\n**判断：可执行但需缩围——当前形态风险/收益比不佳。**\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 0,
+  "nreject": 3,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "REJECT"
+  ],
+  "reason": "critics 0PASS/3REJECT (advisory-only)"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-4-pre",
+ "exec": {
+  "sid": "session-6b7c46f7-7b2a-4d19-89c2-5613799c7b9b",
+  "settled": true,
+  "waited_s": 325,
+  "report": ""
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

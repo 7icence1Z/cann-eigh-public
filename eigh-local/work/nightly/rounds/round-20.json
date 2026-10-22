@@ -1,0 +1,79 @@
+{
+ "round": 20,
+ "ts": "2026-10-15T22:46:06",
+ "dry": true,
+ "ctx_ok": true,
+ "ctx_sizes": {
+  "kernel": 20000,
+  "brief": 20731,
+  "changelog": 10000,
+  "ledger": 1217,
+  "prior_report": 507
+ },
+ "fp": "0f1be9c0",
+ "family": "dlartg-exact-givens",
+ "plan": {
+  "family": "dlartg-exact-givens",
+  "direction": "严格锁定 n<=128 精度提升，禁止修改任何 n>128 规模守卫上界、workspace 切片布局及 A/Q 的 UB 驻留模型。在 submit/code/op_kernel/linalg_eigh.cpp 中定位分治合并阶段的旋转生成函数（Dlartg / M1DDlartg）及 M1DDlaed1 / M1DDlaed2deflate 内的内联 Givens 旋转计算点（输入变量 f, g，输出变量 c, s, r；在 dlaed2 消去过程中对应 z[j1], z[j] 及更新后的 tau/d/z）：1) 全面排查并替换“先除 max(|f|,|g|) 再算 hypot”的缩放写法，严格对齐 LAPACK 3.10+ LA_LARTG 标准实现：當 g==0 时 c=1.0, s=0.0, r=f；当 f==0 时 c=0.0, s=copysign(1.0,g), r=fabs(g)；一般分支（在 FP32/FP64 正常指数域内不缩放）计算 f_abs=fabs(f), g_abs=fabs(g)，用 volatile 中间量防 bisheng -ffast-math 代数重结合（volatile T f2 = f*f; volatile T g2 = g*g; volatile T d = sqrt(f2 + g2);），严格令 r = (f >= 0 ? d : -d)（或 copysign(d, f)，注意 f=-0.0 边界与 Fortran SIGN(d,f) 保持一致），c = f_abs / d，s = g / r（严禁写成 s = copysign(g_abs/d, g)*copysign(1,f) 以免引入额外舍入改变符号）。2) 同步检查 M1DDlaed1 / M1DDlaed2 中调用 Dlartg 前的转置/归一化步骤（如 rho < 0 时对 z 向量的符号翻转与 sqrt(2*rho) 缩放、deflation 判据 tol = 8*eps*max(|d_i|,|z_i|) 中 c*z[pi]-s*z[pj] 的更新顺序），确保传入 Dlartg(f, g, c, s, r) 的第一个参数 f 与第二个参数 g 顺序、正负号与 work/dstedc/dstedc_lapack.py 的 dlaed2 完全一致。3) 用 n=100 batch=1 uplo=0 seed=12345 在 dlaed2 退化消去与 dlaed3 特征向量构造点逐列对拍（重点追踪第 99 列特征向量符号翻转源头），在旋转生成源头消除反号，禁止在最终特征向量输出上做启发式符号翻转后处理。",
+  "file": "submit/code/op_kernel/linalg_eigh.cpp（仅改 Dlartg 辅助函数及 M1DDlaed1/M1DDlaed2 内联 Givens 旋转标量计算，不动 UB buffer 分配、Pipe 同步与 workspace 偏移）；work/dstedc/dstedc_lapack.py 仅作本地对拍参考，不提交。",
+  "target_tc": "平台 n=128 两条（当前 pr=0.9336/0.9453，对应 tc1/tc7 或 tc2/tc8）；本地主基准 A：n=100 batch=1 uplo=0 seed=12345；本地次基准 B：n=128 batch=1 uplo=0 seed=17；回归集：n=50 batch=3、n=25、n=16/15。",
+  "expected": "1) 本地基准 A (n=100, seed=12345) 达到 pr_V=1.000000、反号列=0/100、mism=0/10000；2) 本地基准 B (n=128, seed=17) 反号列清零或显著下降，pr_V 提升且 λ_relmax 不恶化；3) 平台 n=128 两条从 0.9336/0.9453 推向 1.0；4) 守住 n=25 pr=1.0、n=50 pr>=0.99973；5) n>128 逻辑与内存布局零改动。",
+  "acceptance": "1) 编译与门禁检查：bash submit/check_build.sh (判据: EXIT=0) && bash work/nightly/tools/check_domain.sh (判据: 输出 PASS 且 git diff 确认未触碰 n>128 守卫阈值与 workspace 布局) && SKIP_BUILD=0 python3 work/nightly/verify.py (判据: gate ok)。2) 基准 A 精确对拍：rm -rf /tmp/dstedc_sim_build && OUT=/tmp/dstedc_sim_build bash work/dstedc/sim/run.sh 100 1 0 12345 && PYTHONPATH=/home/wzh/go/pylibs python3 work/dstedc/sim/check_sim.py /tmp/dstedc_sim_build/sim_out.txt (判据: pr_V=1.000000 且 反号列=0/100 且 mism=0/10000)。3) 基准 B 对拍：rm -rf /tmp/dstedc_sim_build && OUT=/tmp/dstedc_sim_build bash work/dstedc/sim/run.sh 128 1 0 17 && PYTHONPATH=/home/wzh/go/pylibs python3 work/dstedc/sim/check_sim.py /tmp/dstedc_sim_build/sim_out.txt (判据: pr_V 较改前提升或达到 1.0，反号列=0/128，λ_relmax 不恶化)。4) 小规模回归：依次对 (50 3 0 12345)、(25 1 0 12345)、(16 1 0 12345) 执行 run.sh + check_sim.py (判据: n=25/16 的 pr_V=1.000000，n=50 的 pr_V>=0.99973，无新增反号列)。",
+  "risk": "1) 编译器优化陷阱：CANN 编译器默认开启激进浮点优化，可能将 s = g / r 改写为 s = g * (1.0 / r) 导致尾数 1 ULP 差异并改变 deflation 顺序或特征向量符号，必须对关键除法分子分母及平方和声明 volatile（如 volatile float r_v = r; s = g / r_v;）；2) 漏改风险：除独立 Dlartg 函数外，M1DDlaed1 / M1DDsteqr 中可能存在手写内联的 c/s/r 计算，需全文检索 hypot/sqrt/rsqrt 逐一排查但仅改 dlaed1/dlaed2 路径，切勿误改 dsteqr 内部已调优的 QR 旋转公式以免破坏 n=25/50 回归；3) Scalar 栈开销：volatile 变量仅在标量循环内部局部声明，不增加 UB Tensor 占用，无 UB 溢出风险。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "在 op_kernel/linalg_eigh.cpp 的 M1DDlaed1 生成点修复 Givens 旋转：定位 M1DDlaed1 内所有旋转参数 (c,s,r) 的计算，替换为 LAPACK 3.10+ 精确公式 d=sqrt(f^2+g^2); c=|f|/d; r=SIGN(d,f); s=g/r，禁止“先除 max 再算”的缩放写法；对中间量加 volatile 或 __builtin_fmaf 防 fast-math 代数化简。用 n=100 batch=1 uplo=0 seed=12345 与 work/dstedc/dstedc_lapack.py 的 dlaed2/dl",
+  "_ms": 60367,
+  "_attempt": 3
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "缺陷：1) f==0 分支写错：LAPACK DLARTG 为 c=0,s=1,r=g（g<0 时 r 负），方案用 s=copysign(1,g), r=|g|，会使旋转符号翻转，反而制造反号列。2) 明确“不缩放”违背 LA_LARTG 鲁棒性，大/小量级会 Inf/下溢。3) copysign(d,f) 与 Fortran SIGN(d,f) 在 f=-0.0 不一致。4) volatile 不能保证 sqrt/除法舍入，fast-math 下仍可能变。5) 只守 n<=128，已知 n256/n200 被跳过 0 分；平台失配又非本地算法缺陷，本地全绿不能证明平台收益。当前方案需先修公式并补平台根因证据，不宜直接执行。  \nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**具体缺陷**\n\n1. **因果假设与已排除事实冲突**：已排除\"真机浮点差异\"，但方案的核心假设恰恰是 Givens 公式的浮点舍入与 fast-math 重结合导致符号翻转。若浮点已排除，修复的因果链不成立。\n2. **覆盖面不足**：平台失分最大的是 tc2/8（n256）、tc5/11（n200），它们被 n>128 守卫直接跳过得 0 分。方案禁止改守卫和布局，对这四条没有任何作用，最多把 n=128 两条从 0.93 推向 1.0。\n3. **数值安全漏洞**：去掉 LAPACK 3.10 的缩放后，f*f、g*g 在 FP32 |x|>~1e19、FP64 |x|>~1e154 时溢出。方案只写\"正常指数域\"，没有守卫或回退路径。\n4. **内部不一致**：正文用三目/copysign 写 r，风险段又建议 `volatile float r_v` 再做除法；f=-0.0 边界未验证；volatile 也不能阻止编译器对 sqrt 的变换。\n5. **改动范围过宽**：同时改 Dlartg、dlaed1、dlaed2 三处，符号改动一旦全局生效，n=25/50 的回归结果难以预判。\n\n**是否值得执行**：收益集中在本地 n=128 基准，与平台主要失分（n>128 直接 0 分）不匹配，且因果假设与已排除事实冲突。建议先做单点最小实验（仅替换 Dlartg 公式并加溢出守卫，只用基准 A 验证），确认有效后再考虑扩展，不按当前三处大改执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**具体缺陷：**\n\n1. **与已破解事实矛盾——方向性错误**：事实表明 tc2/8（n256）与 tc5/11（n200）因 n>128 守卫直接 return 得全 0 分，且“平台失配非本地算法缺陷（本地全绿，平台 tc4 仅 1.99%）”、“已排除真机浮点差异、deflation 阈值”。本方案是纯精度修复，改动全在 n≤128 路径，既不触碰被跳过的规模，也不解决平台-本地失配，expected 3) “平台 n=128 从 0.9336 推向 1.0” 缺乏机制支撑——若失配非算法缺陷，本地对拍全绿也推不动平台分数。\n\n2. **验收判据循环依赖**：acceptance 用本地 sim/check_sim.py 证明 pr_V=1.0，但已破解事实称本地基准本来就是“全绿”，即基准 A 判据大概率改前已满足，无法验证改动有效性（无可证伪的对照组/改前基线快照未固化于流程中）。\n\n3. **收益/风险比不当**：volatile 防重结合、s=g/r 符号链等改动直接触碰已回归通过的 dlaed2 路径，风险命中 n=50 回归与 deflation 顺序，而平台收益被事实链否定。\n\n**结论**：方案工程细节尚可，但解决的是已被排除的低优先问题，浪费 50 次/天配额。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- **目标映射有误：**已知 tc2/8 是 n=256、受 n>128 守卫跳过，不是 n=128 目标；方案把平台分数归因到错误用例。\n- **公式不等价于稳健 LAPACK 实现：**直接算 `f*f+g*g` 即使 f、g 本身是正常数，也可能溢出或下溢；`volatile` 不能解决数值范围问题。\n- 本地已全绿且平台失配已知非本地算法缺陷，方案却预设 n=100 会精确修复，缺少证据，验收目标也过度承诺。\n\n不值得按此方案执行；应先核实平台用例映射与失配来源。  \nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "_review": {
+   "ok": false,
+   "verdict": "REJECT",
+   "text": "Gemini 审核 REJECT：方案在 `Dlartg` 中去掉缩放直接算平方和会导致 FP32 溢出/下溢、`f==0` 分支符号定义与 LAPACK 标准相反会直接制造反号列，且在本地已全绿、真机浮点差异已排除的前提下锁定 `n<=128` 改浮点重结合无法解决平台失配及 `n>128` 守卫直接 return 得 0 分的核心问题。",
+   "err": "review-reject"
+  }
+ },
+ "adjudication": {
+  "passed": false,
+  "npass": 0,
+  "nreject": 4,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "REJECT",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "1) Dlartg / M1DDlartg 的 `f == 0` 分支必须严格对齐 LAPACK DLARTG 标准 `c = 0.0, s = 1.0, r = g`，严禁按方案写成 `s = copysign(1.0, g), r = fabs(g)` 以免人为反转旋转符号；2) 严禁无条件移除 `max(|f|, |g|)` 缩放而裸算 `f*f + g*g`，必须保留安全指数域守卫（FP32 下当 `max(|f|, |g|) > 1e18f` 或 `< 1e-18f` 时回退缩放路径）防止上溢/下溢；3) 严禁触碰 `M1DDsteqr` 内部的 QR 旋转计算，以及 `linalg_eigh.cpp` 中 `EIGH_UB_USABLE` 守卫、`m1Floats`/`wsSlots`/`iFloats`（`n <= 128`）与 host 侧 `needGmWs` 的 workspace 切片逻辑。",
+  "reason": "gemini REJECT: 方案在 `Dlartg` 中去掉缩放直接算平方和会导致 FP32 溢出/下溢、`f==0` 分支符号定义与 LAPACK 标准相反会直接制造反号列，且在本地已全绿、真机浮点差异已排除的前提下锁定 `n<=128` 改浮点重结合无法解决平台失配及 `n>128` 守卫直接 return 得 0 分的核心问题。",
+  "block_reason": "方案在 `Dlartg` 中去掉缩放直接算平方和会导致 FP32 溢出/下溢、`f==0` 分支符号定义与 LAPACK 标准相反会直接制造反号列，且在本地已全绿、真机浮点差异已排除的前提下锁定 `n<=128` 改浮点重结合无法解决平台失配及 `n>128` 守卫直接 return 得 0 分的核心问题。"
+ },
+ "blocked_by": "review-reject",
+ "verdict": "rejected"
+}

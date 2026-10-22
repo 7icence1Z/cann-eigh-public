@@ -1,0 +1,36 @@
+{
+  "vp": "VP-105",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 diff -ru submit/code work/W13-V150-divguard/code ⇒ 仅 1 个文件 1 个 hunk（op_kernel/linalg_lstsq.cpp:270-273），新增 float rjj = ubCol.GetValue(jj); if (!(rjj > 1e-30f) && !(rjj < -1e-30f)) { rjj = 1e-30f; } 并把除数由 ubCol.GetValue(jj) 改为 rjj；无其它差异（evidence/J1_diff.txt，行号上下文 evidence/J1_hunk_context.txt）",
+    "J1 语义备注：条件同时命中 rjj 为 0/次正规(|rjj|<1e-30)/NaN 三类；极小负 rjj 会被替换成 +1e-30f（符号翻转），与『|rjj|→1e-30 保号』的字面描述不完全一致；该分支在正常条件数输入上不触发",
+    "J2 bash local/cpu_sim/_tmp_build_W13-V150-divguard.sh --build-only（KERNEL_SRC=work/W13-V150-divguard/code/op_kernel/linalg_lstsq.cpp，LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-105-build）⇒ rc=0，产物 app_cpu 2076784 bytes（evidence/J2_build.log + J2_rc.txt）",
+    "J3 bash local/cpu_sim/_tmp_build_W13-V150-divguard.sh --m=32 --n=16 --k=4 --batch=4 --cores=4 ⇒ rc=0，[cfg] m=32 n=16 k=4 batch=4 cores=4，[result] attempt=1 wall_ms=438.0 sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0 res_worst_rel=2.325e-07 margin=0.002 bad_res=0 => PASS，[summary] PASS（evidence/J3_run_32x16x4_b4c4.log）",
+    "J3 全写分支核对：sGM 在运行前 memset 0（cpu_sim_main.cpp:252），未写元素会以 |0-want|>lim 计入 bad_sol；kernel 对 b=0..3 全部打印 P5 sol ok（4/4），输出元素数 4*16*4=256 且 bad_sol=0 ⇒ 256/256 已写并匹配；该变体不存在『部分 batch 不写』分支，故判据另一分支不适用（未触发且不可触发）",
+    "J4 静态上界审计（evidence/J4_bounds_audit.py / .txt）：在 4 个形状 (32,16,4)/(37,13,7)/(33,32,12)/(64,8,8) 下 ubRow/ubT/ubCol/ubC/ubV/ubX/ubSol 的 max_index+1 <= capacity 全部 OK，AUDIT: PASS；改动 hunk 仅用 jj∈[0,n-1]，jj_max=15 < min(ubCol.cap=32, ubX.cap=32)，未引入新索引",
+    "J4 运行时边界旁证：变体在 --m=37 --n=13 --k=7 --batch=3 --cores=4（非对齐 mp=40 且 k>n+1）下 rc=0、bad_sol=0 bad_res=0 PASS，npuchk 无越界/异常行（evidence/J4_stress_37x13x7_b3c4.log）",
+    "J5 判别实验（奇异输入 --cond=1e40，float32 整列下溢）：变体 [result] sol_worst_rel=inf bad_sol=16 => FAIL 且 [sol dbg] got[0..3] = -nan -nan -nan -nan（4 次重试同）；基线 submit/code 同参数返回 sol_worst_rel=0.000e+00 bad_sol=0 => PASS 但同样输出 NaN（evidence/J5_probe_variant_cond1e40.log / J5_probe_baseline_cond1e40.log）",
+    "J5 判读：①若真机 pr 改善（FAIL→PASS 增多）⇒ 说明这些 case 回代时确实出现 rjj=0/次正规或 NaN，除零/NaN 扩散是部分 case 根因，但仅为回代路径的部分抑制——本地已证明分子为 NaN 或 finite/1e-30 溢出为 inf 时仍产生 NaN，故 pr 改善不能证明数值被修好，必须同时看 worst_rel/margin 与残差。②若 pr 不变 ⇒ 说明失败 case 的 rjj 未落入 <1e-30（float32 正常条件数下几乎不可能），NaN 传播不是其根因，或平台 checker 与本地一样对 NaN 盲判。③本地 CPU 仿真对 NaN 盲：cpu_sim_main.cpp:283 `if (err > lim)` 与 margin 比较对 NaN 均为 false，基线 NaN 解因此静默 PASS ⇒ 本地 PASS 不能作为『无 NaN』证据，只能作为『不崩 + 有限元素匹配』证据",
+    "J5 结论边界：本变体可用于回答『pr 改善 ⇒ NaN 传播是部分 case 根因』，但答案只在该方向上成立且需配合真机 worst_rel 复核；它不能回答『pr 不变 ⇒ NaN 不是根因』以外的更多结论，也不修复病态输入的数值精度"
+  ],
+  "artifacts": [
+    "instances/VP-105/result.json",
+    "instances/VP-105/notes.md",
+    "instances/VP-105/evidence/J1_diff.txt",
+    "instances/VP-105/evidence/J1_hunk_context.txt",
+    "instances/VP-105/evidence/J2_build.log",
+    "instances/VP-105/evidence/J2_rc.txt",
+    "instances/VP-105/evidence/J3_run_32x16x4_b4c4.log",
+    "instances/VP-105/evidence/J3_rc.txt",
+    "instances/VP-105/evidence/J4_bounds_audit.py",
+    "instances/VP-105/evidence/J4_bounds_audit.txt",
+    "instances/VP-105/evidence/J4_stress_37x13x7_b3c4.log",
+    "instances/VP-105/evidence/J4_stress_rc.txt",
+    "instances/VP-105/evidence/J5_probe_variant_cond1e40.log",
+    "instances/VP-105/evidence/J5_probe_variant_rc.txt",
+    "instances/VP-105/evidence/J5_probe_baseline_cond1e40.log",
+    "instances/VP-105/evidence/J5_probe_baseline_rc.txt"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "PASS：单 hunk 改动 + 编译 rc=0 + 本地 32x16x4/batch4 全写 PASS(bad_sol=0) + UB 上界审计 PASS（4 形状）+ npuchk 无越界。关键发现：本地 CPU 仿真对 NaN 盲判（err>lim 对 NaN 为 false），cond=1e40 下基线输出 NaN 却 PASS；变体因除零保护把 NaN 部分转成有限垃圾而 FAIL(bad_sol=16)，说明该守卫只在分子非 NaN 时有效，pr 改善不等于数值修复。未修改 work/ 与 submit/ 任何文件。"
+}

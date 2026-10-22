@@ -1,0 +1,26 @@
+{
+  "vp": "VP-101",
+  "verdict": "PASS",
+  "evidence": [
+    "J1: `cd /home/wzh/go/cannjudge/lstsq && diff -ru submit/code work/W13-V40-b01/code` rc=1，仅 1 个 hunk、仅 op_kernel/linalg_lstsq.cpp 一个文件（其余文件字节一致）；hunk 内容为 Process() 中 `if (blk >= mUsed) return; for (b=blk; b<mBatch; b+=mUsed) SolveOne(b)` + P1/P9 打印 → `if (blk != 0u) return; if (mBatch>0u) SolveOne(0); if (mBatch>1u) SolveOne(1)`，与『只算 b=0/b=1（单核），其余不写』的单变量设计一致。证据：evidence/J1-diff.patch",
+    "J2: `cd local/cpu_sim && VM3_VP=VP-101 LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-101-build bash _tmp_build_W13-V40-b01.sh --build-only` rc=0（该 wrapper 仅把 KERNEL_SRC/KERNEL_DIR 指向 work/W13-V40-b01/code/op_kernel，diff 确认与 build_and_run_lstsq.sh 只差这两行；g++ 编译 kernel.o/main.o 并链接成功）。证据：evidence/J2-build.log",
+    "J3a: `bash _tmp_build_W13-V40-b01.sh --m=32 --n=16 --k=4 --batch=4 --cores=4` 不崩（4 次 attempt 全部正常跑完，无 abort/segfault/507035），日志仅 b=0 与 b=1 出现 P2/P3/P4/P5，blk=1/2/3 仅打印 P0 后返回。证据：evidence/J3-run-batch4.log",
+    "J3b: batch=4 时 `bad_sol=128` == 未写元素数 (batch-2)*n*k = 2*16*4 = 128，`bad_res=8` == (batch-2)*k = 2*4 = 8，且 sol_worst_rel=1.000e+00（未写 batch 输出保持 memset 0）；4 次 attempt 数值完全一致（确定性）。证据：evidence/J3-run-batch4.log 第 42/79/116/153 行",
+    "J3c: 全写对照 `bash _tmp_build_W13-V40-b01.sh --m=32 --n=16 --k=4 --batch=2 --cores=4` rc=0, `[summary] PASS`，bad_sol=0 bad_res=0，sol_worst_rel=3.530e-06 res_worst_rel=1.718e-07；证明两次进入 SolveOne 本身（b=0、b=1 连续调用）数值正确，不会破坏状态。证据：evidence/J3-run-batch2-allwritten.log",
+    "J4: `python3 evidence/j4_index_bounds.py` rc=0，J4_RESULT: PASS；逐条核算 ubRow/ubT/ubCol/ubC/ubV/ubX/ubSol 的 SetValue/GetValue 索引上界（如 ubSol L273 max=(n-1)*k+(k-1)=63 <= cap 64；ubT L130 max=(n-1)*8+7=127 <= 128；tCol 系 L181/199/214/292/305 max=m-1=31 <= mp=32）与 mWs/mSolGm/mResGm/mAinGm/mBinGm 的 DataCopyPad 上界（AT 写 max=2048 <= ws 5120；sol 写末端=容量；res 末端=容量）全部 <= 容量。证据：evidence/J4-index-bounds.log",
+    "J4 补充：变体只改 Process() 的 block 分发，未改动任何 SetValue/DataCopyPad 语句本身（J1 diff 证实），故不新增 UB/GM 越界与 32B 对齐风险；SolveOne 内所有偏移均按 b<mBatch 计算，而变体调用 b∈{0,1} 时已有 `mBatch>1u` 守卫，b=1 仅在 batch>=2 时进入。",
+    "J5 判读：本变体在真机上的预期指纹是『已写 batch 全对、未写 batch 全 0』——若真机 pr(bad_sol) == (batch-2)*n*k 且 bad_res == (batch-2)*k（batch=4 时 128/8），说明连续两次进入 SolveOne 均正确产出，错误量完全由未写 batch 解释 ⇒ 真机 FAIL 与『多次进入 SolveOne』无关，应转向批量布局/多核/同步方向；若真机 pr 明显大于 (batch-2)*n*k（或出现 507035/崩溃/已写 batch 也错），则说明多次进入 SolveOne 破坏状态（UB/事件 ID/workspace 复用），锁定该假设。"
+  ],
+  "artifacts": [
+    "instances/VP-101/evidence/J1-diff.patch",
+    "instances/VP-101/evidence/J2-build.log",
+    "instances/VP-101/evidence/J3-run-batch4.log",
+    "instances/VP-101/evidence/J3-run-batch2-allwritten.log",
+    "instances/VP-101/evidence/J4-index-bounds.log",
+    "instances/VP-101/evidence/j4_index_bounds.py",
+    "instances/VP-101/notes.md",
+    "instances/VP-101/result.json"
+  ],
+  "cost_tokens_est": 9000,
+  "notes": "只读复核，未修改 work/ 与 submit/ 任何文件，未调用任何提交接口。构建/仿真产物隔离在 /tmp/vm3-VP-101-build*（LSTSQ_CPU_SIM_OUT）。J3 采用变体专用 wrapper _tmp_build_W13-V40-b01.sh（与主脚本仅 KERNEL_SRC/KERNEL_DIR 两行不同，已在证据中给出 diff 依据）；batch=2 时 harness 会把 usedCores 夹到 min(batch,cores)=2，仍是『全写 ⇒ PASS』的等价对照。"
+}

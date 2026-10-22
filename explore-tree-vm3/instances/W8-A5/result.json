@@ -1,0 +1,25 @@
+{
+  "vp": "W8-A5",
+  "variant": "W8-A5-blk-authority",
+  "verdict": "PASS",
+  "evidence": [
+    "判据0/1 规定改动：diff -u submit/code/op_kernel/linalg_lstsq.cpp work/W8-A5-blk-authority/code/op_kernel/linalg_lstsq.cpp => 1 个 hunk（@@ -87,10 +87,12 @@）、17 行、+4/-2；仅含 (a) if (blk >= mUsed) → if (blk >= mBatch) (b) const uint32_t bnRaw = GetBlockNum(); const uint32_t step = (bnRaw == 0u) ? 1u : bnRaw; 循环改 b += step。无额外 hunk。原始 diff: instances/W8-A5/evidence/diff-vs-submit.txt",
+    "判据2 合规：/home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py work/W8-A5-blk-authority/code => COMPLIANCE_RC=0，4 个文件规则1/2/3 违规均为 0（规则1+规则2 合计 0，输出『可提交』）",
+    "判据3 编译+运行：bash /tmp/vm3-lane/build_and_check.sh work/W8-A5-blk-authority w8a5 => w8a5-b4.log rc=0、w8a5-b3.log rc=0；两日志第 3 行均为『[3/3] 运行（cwd=/tmp/vm3-lane/w8a5/build-bN）』；grep -c 'error:' = 0（两文件）、grep -c 'undefined reference' = 0（两文件）",
+    "判据3 附（非判据）本地对拍：b4 => PASS (sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0, res_worst_rel=2.408e-07 margin=0.001 bad_res=0, wall_ms=221.2)；b3 => PASS (sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0, res_worst_rel=1.718e-07 margin=0.001 bad_res=0, wall_ms=416.5)",
+    "判据4 PRINTF：grep -c PRINTF work/W8-A5-blk-authority/code/op_kernel/linalg_lstsq.cpp => 7 (>=1)",
+    "机制探针：两配置每块 P0 行打印 blk/blkNum，去重后 b4 为 {blk=0,1,2,3 | blkNum=4}、b3 为 {blk=0,1,2 | blkNum=3}，即 GetBlockNum() 与批次数一致、步长覆盖全部 batch（b4 四批各处理一次、b3 三批各一次），见 evidence/blknum-probe.txt",
+    "范围核验：全程未调用任何平台提交脚本/接口；写盘仅 instances/W8-A5/ 与 /tmp/vm3-W8-A5-*；每步检查 /home/wzh/go/verimode3/STOP 均不存在",
+    "入口核对：任务书给的 $V=/home/wzh/go/cannjudge/lstsq/work/W8-a5 不存在（ls 报 no such dir），实际同 variant 工作副本为 work/W8-A5-blk-authority（与 schema variant 名一致，mtime 2026-10-18 14:54），全部判据在该目录上执行"
+  ],
+  "artifacts": [
+    "instances/W8-A5/result.json",
+    "instances/W8-A5/notes.md",
+    "instances/W8-A5/evidence/diff-vs-submit.txt",
+    "instances/W8-A5/evidence/w8a5-b4.log",
+    "instances/W8-A5/evidence/w8a5-b3.log",
+    "instances/W8-A5/evidence/blknum-probe.txt"
+  ],
+  "cost_tokens_est": 3400,
+  "notes": "5 条硬判据全满足，判 PASS。局限：CPU 仿真中 GetBlockNum() 与 tiling 的 usedCores 恒等（b4=4、b3=3），无法复现真机 MIX 下 AIC/AIV 块数不等，故『usedCores 读错导致失败』这一因果只在机制层被验证（改动可编译可跑且 batch 全覆盖），不是对真机 0 分的直接证伪；真机证据需平台提交后由 submit/worker.py 串行侧给出。另观察：基线注释仍写『usedCores 是唯一权威逻辑块数…用它做步长会重复处理』，与新实现相反，但改注释会产生额外 hunk 故未动。"
+}

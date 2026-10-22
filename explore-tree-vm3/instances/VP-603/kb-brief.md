@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`lstsq:ubsol-clear-refuted-and-vecgate-signature` 【否证】V712 对 ubSol 整块 Duplicate(0) 清零后，真机 c1/c3..c10 仍整 case pr=0 ⇒ 「ubSol 未初始化/UB〔/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md〕；`lstsq:p0a-nk1-is-zeropad-only` V707（置 0）在本地 CPU sim 的失配只有人为置 0 的 solution[n*k-1]：m=64 n=16 k=1 唯一失配 i=15 want=-〔/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md〕；`wave:W27:VP-654` 删 7 处 PRINTF + 6 处 PipeBarrier<PIPE_ALL>：真机仍 Runtime Error（sid 6ad72f10，c0 RE，其余〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **已排除（24h 内不要再试）**：`wave:W24:VP-603` V240 Axpy 向量化（+ubV[0,j) 清零）移植到 V228：编译 rc=0，solution+residuals dump 与 V228 逐位相同（〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W25:VP-614` eigh n=200 分块变体 W25-V614-n200tile 打包为 gate 候选：底 vN200opt(936c99bc)+R=80 行块搬，diff〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W27:lstsq:w27-l4-barrier` 裁决=驳回（info_gain=high）：删 7 处 PRINTF + 6 处 PipeBarrier 仍 RE ⇒ PRINTF 不是简单屏障；下一步：删 〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W27.json〕
+- **未测**：（无命中）
+- 库规模：309 卡 / 106 边

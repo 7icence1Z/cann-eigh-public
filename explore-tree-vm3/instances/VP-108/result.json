@@ -1,0 +1,25 @@
+{
+  "vp": "VP-108",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 `diff -rq submit/code work/W13-V180-nores/code` => 仅 op_kernel/linalg_lstsq.cpp differ；`diff -u` 新增 3 行（#if 0 / 注释 / #endif）0 删除，唯一 hunk 覆盖 residuals 段（L293 #if 0 .. L332 #endif），全文件无其它 #if/#endif => 单变量成立",
+    "J2 `LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-108-build bash local/cpu_sim/_tmp_build_W13-V180-nores.sh --build-only` => RC=0（脚本与 build_and_run_lstsq.sh 仅 KERNEL_SRC/KERNEL_DIR 两行不同，均指向 work/W13-V180-nores/code/op_kernel）",
+    "J3a `... --m=32 --n=16 --k=4 --batch=4 --cores=4` 不崩（无 SIGSEGV/core dump/507035），bad_sol=0（solution 全写且全对，sol_worst_rel=2.086e-05, margin=0.050），bad_res=16 == batch*k == 4*4 == 未写元素数（residuals 被 #if 0 整体跳过，rGM 保持 memset 0，got=0 vs want>0）",
+    "J3b 对照 `... --m=16 --n=16 --k=4 --batch=4 --cores=4`（m==n 无需 residuals）=> PASS，bad_sol=0 bad_res=0，证明变体除 residuals 段外无功能退化",
+    "J3c 对照 `... --m=32 --n=16 --k=4 --batch=1 --cores=1`（单核）=> bad_sol=0, bad_res=4 == batch*k，单核路径同样 solution 不受影响",
+    "J4 静态上界：本变体只新增 #if 0/#endif，未新增任何 SetValue/DataCopyPad；被屏蔽段的最大索引 ubC/ubCol.GetValue(i)<mA<=mMp、ubSol.GetValue(j*mK+c)<=mN*mK-1<alignUp8(mN*mK)、mResGm[b*mK+c]<=batch*k-1，均 <= 容量；屏蔽只减少写操作 => 无新增 UB 风险",
+    "J5 判读：基线（W13-R1 等）真机 12 case pass=1/12（c0 pr=1.0, c2 pr=0.7516276, 其余 0）。若本变体真机 pr 分布与基线完全相同 => residuals 写不是失败源，失败在 solution 侧，隔离假设成立；若某 case pr 下降（尤其 c2/大 m>n case）=> residual 输出被平台逐元素校验，该段为必需，禁止以 nores 作为解法；若 12/12 pr=1.0 => 平台不校验 residuals 且 solution 已正确，可作为临时验证但不是完整解"
+  ],
+  "artifacts": [
+    "instances/VP-108/evidence/J1-diff.txt",
+    "instances/VP-108/evidence/J1-ifdef.txt",
+    "instances/VP-108/evidence/J2-build.log",
+    "instances/VP-108/evidence/J3-run.log",
+    "instances/VP-108/evidence/J3-mn-equal.log",
+    "instances/VP-108/evidence/J3-single.log",
+    "instances/VP-108/evidence/J4-bounds.md",
+    "instances/VP-108/notes.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "只读复核，未改 work/ 与 submit/，未调用任何提交接口。J2 使用 local/cpu_sim/_tmp_build_W13-V180-nores.sh（与主脚本 diff 仅 KERNEL_SRC/KERNEL_DIR 两行）；仿真产物全部落 /tmp/vm3-VP-108-build。nores 变体按设计在 m>n 时必然本地 FAIL（bad_res=batch*k），这是隔离实验的预期，不是缺陷。"
+}

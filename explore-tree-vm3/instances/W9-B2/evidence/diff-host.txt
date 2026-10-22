@@ -1,0 +1,24 @@
+--- submit/code/op_host/linalg_lstsq.cpp	2026-10-17 16:45:36.677545599 +0800
++++ work/W9-B2-onewrite/code/op_host/linalg_lstsq.cpp	2026-10-18 16:23:29.995665014 +0800
+@@ -42,15 +42,18 @@
+             tiling->m = mm; tiling->n = nn; tiling->k = kk; tiling->batch = bb;
+         }
+         // 配置启动核数：按 batch 分核（batch=1 时单核；正确性优先）
+-        uint32_t used = (tiling->batch < (uint32_t)num_cores_aiv) ? tiling->batch : (uint32_t)num_cores_aiv;
+-        if (used == 0u) { used = 1u; }
++        // B2：单核，把所有 batch 结果汇总后从 offset 0 一次写出
++        (void)num_cores_aiv;
++        uint32_t used = 1u;
+         tiling->usedCores = used;
+         context->SetBlockDim(used);
+         // 配置workspace大小：A 副本 + B 副本（float），另加 512B 对齐垫
+         size_t *currentWorkspace = context->GetWorkspaceSizes(1);
+         // 布局：AT (n*mp) + BT (k*mp)，列主序，mp=alignUp(m,8)（见 kernel 顶部注释 v6）
+         const size_t mp = ((size_t)tiling->m + 7u) & ~(size_t)7u;
+-        currentWorkspace[0] = (2 * (size_t)tiling->n * mp + 2 * (size_t)tiling->k * mp) *
++        const size_t solSeg = (((size_t)tiling->n * tiling->k) + 7u) & ~(size_t)7u;
++        currentWorkspace[0] = (2 * (size_t)tiling->n * mp + 2 * (size_t)tiling->k * mp +
++                               solSeg) *
+                               (size_t)tiling->batch * sizeof(float) + 1024;
+         return ge::GRAPH_SUCCESS;
+     }

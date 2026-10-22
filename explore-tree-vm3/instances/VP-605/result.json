@@ -1,0 +1,50 @@
+{
+ "vp": "VP-605",
+ "verdict": "PASS",
+ "evidence": [
+  "判据1（本轮复跑，/tmp 曾被清空后重建 code=cp -a 基线 + 覆盖归档 kernel md5=e195167aecf348d56c5522ae63c6a509）：`cd /home/wzh/go/verimode3 && bash tools/build_variant.sh <code> VP-605base|VP-605t2f --m=64 --n=16 --k=1 --batch=1 --cores=1 --seed=7 --retries=1` → base sol_worst_rel=3.143e-06 margin=0.011 bad_sol=0 res=2.230e-08 bad_res=0 => PASS；variant 8.306e-07 / 0.007 / 0 / 2.230e-08 / 0 => PASS（evidence/recheck_base_A.log、recheck_var_A.log）",
+  "判据1 shape B：`bash tools/build_variant.sh <code> VP-605base|VP-605t2f --m=64 --n=64 --k=8 --batch=1 --cores=1 --seed=7 --retries=1` → base 1.212e-04 / margin=0.042 / bad_sol=0 / res=0 / bad_res=0 => PASS；variant 1.038e-04 / 0.137 / 0 / 0 / 0 => PASS（evidence/recheck_base_B.log、recheck_var_B.log）；与上一轮 base_A/B.log、var_A/B.log 数值逐位相同",
+  "判据2 机器复核：`python3 evidence/recheck_criteria.py <base>/op_kernel/linalg_lstsq.cpp evidence/variant-code/op_kernel/linalg_lstsq.cpp` → CRIT2=True：tsum_add(xnS,xnSE,ssC)+sqrt 牛顿残差 xnL、beta (bmH,bmL) TwoProduct 残差商 + dβ/dx 传播 xnL、tau=TwoSum(numH,numE)+TwoProduct 残差商得 (tauH,tauL)、denom=(dnH,dnE) 且 dnE-=betaL；tau.lo 参与 w 3 站点、denom.lo 参与 v 1 站点（evidence/recheck_criteria.log）",
+  "判据3 机器复核：同一脚本输出 hunk 数=3，base L287..L301 / L324..L336 / L354..L360，QR 列循环范围 L271..L377（'Householder QR' 注释 → 'P4 QR ok' 前一行），ALL_HUNKS_INSIDE_QR_LOOP=True、CRIT3=True，rc=0",
+  "补充覆盖（上一轮）：seed 1..4 两 shape 共 8 次全 PASS（bad_sol=0/bad_res=0）；mA=256 标量 w 分支 base margin=0.070 / var=0.090 均 PASS（evidence/sweep_*.log、b2_extra_m256.sh 输出）",
+  "精度对照（假设判据，非 §三 判据）：shape A(64×16×1) seed=7 sol_worst_rel 3.143e-06→8.306e-07（3.78x 好）、margin 0.011→0.007；shape B(64×64×8) 1.212e-04→1.038e-04（1.17x 好）但 margin 0.042→0.137（3.3x 差）。seed 1-4 均值：A margin 0.017→0.011（1.55x 好）/worst 4.50e-06→2.30e-06；B margin 0.097→0.104（0.93x 差）/worst 1.73e-03→1.47e-03；逐 seed 散布 0.46x~4.88x ⇒ 双字增益在 seed 噪声带内，未观察到系统性压缩",
+  "合规门禁：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py /tmp/vm3-VP-605-tau2f/code/op_kernel/linalg_lstsq.cpp` → r1=0 r2=0 r3=0，提交红线 0 违规（evidence/recheck_compliance.log）",
+  "变体源码归档：evidence/variant-code/op_kernel/linalg_lstsq.cpp（md5=e195167aecf348d56c5522ae63c6a509），基线 kernel md5=204015026ef6991345baff243865cf69；diff 与上一轮 evidence/b2_diff.patch 完全一致（3 hunk）"
+ ],
+ "artifacts": [
+  "instances/VP-605/result.json",
+  "instances/VP-605/notes.md",
+  "instances/VP-605/evidence/recheck_criteria.py",
+  "instances/VP-605/evidence/recheck_criteria.log",
+  "instances/VP-605/evidence/recheck_base_A.log",
+  "instances/VP-605/evidence/recheck_var_A.log",
+  "instances/VP-605/evidence/recheck_base_B.log",
+  "instances/VP-605/evidence/recheck_var_B.log",
+  "instances/VP-605/evidence/recheck_compliance.log",
+  "instances/VP-605/evidence/b2_patch_twofloat.py",
+  "instances/VP-605/evidence/b2_diff.patch",
+  "instances/VP-605/evidence/b2_diff_range_check.txt",
+  "instances/VP-605/evidence/b2_seed_sweep.sh",
+  "instances/VP-605/evidence/b2_extra_m256.sh",
+  "instances/VP-605/evidence/base_A.log",
+  "instances/VP-605/evidence/base_B.log",
+  "instances/VP-605/evidence/var_A.log",
+  "instances/VP-605/evidence/var_B.log",
+  "instances/VP-605/evidence/sweep_A_base.log",
+  "instances/VP-605/evidence/sweep_A_var.log",
+  "instances/VP-605/evidence/sweep_B_base.log",
+  "instances/VP-605/evidence/sweep_B_var.log",
+  "instances/VP-605/evidence/variant-code/op_kernel/linalg_lstsq.cpp"
+ ],
+ "cost_tokens_est": 72000,
+ "notes": "§三 三条判据全满足 ⇒ verdict=PASS（两 shape 本轮复跑 PASS、双字代码事实机器复核 CRIT2=True、diff 仅 QR 循环内 3 hunk）、假设「tau 的舍入差异决定 R 与 golden 偏差、双字可再压缩」在数值上未获支持：seed1-4 均值 margin shape A 1.55x 好 / shape B 0.93x 差 / m=256 0.78x 差，逐 seed 0.46x~4.88x，与 W19 VP-303 教训一致（补偿型变体只带来噪声级涨落）。变体只落 /tmp 与 evidence/variant-code，未写 lstsq/work/（§四.2 边界），故 submit_variant 留空；若主控要入队：cp -a /tmp/vm3-VP-605-tau2f/code /home/wzh/go/cannjudge/lstsq/work/W33-V605-b2-tau2f/code 后 submit_gate_lstsq.sh --variant W33-V605-b2-tau2f。",
+ "submit_variant": "",
+ "exploration": {
+  "node_id": "vp-605-b2-tau-beta-denom-twofloat",
+  "parent": "root",
+  "status": "done",
+  "summary": "PASS：shape 64×16×1/64×64×8 两 PASS 且复跑同值（sol_worst 3.143e-6→8.306e-7 与 1.212e-4→1.038e-4，bad=0）；xnorm/tau TwoSum+TwoProduct 双字，beta/tau/denom lo 进了 v 与 w；diff 仅 QR 循环内 3 hunk。「双字可再压缩」否证：seed1-4 均值 margin A 0.017→0.011(1.55x)、B 0.97x、m=256 0.78x，逐 seed 0.46~4.9 ⇒ tau/denom round-off 非 R 与 golden 偏差主项。",
+  "card": "explore/lstsq/vp-605-b2-tau-beta-denom-twofloat.md",
+  "parent_orig": "lstsq:w29-l1-precision-reach"
+ }
+}

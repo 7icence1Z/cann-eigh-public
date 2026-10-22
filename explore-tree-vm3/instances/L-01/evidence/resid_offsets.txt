@@ -1,0 +1,30 @@
+修法前：k=4, b=0/1, 逐元素 DataCopyPad(1 float)
+ b  c  elem_off  byte_off | base%32=0 -> addr%32 | base%32=16 -> addr%32
+ 0  0       0        0 |      0   ALIGNED |     16 MISALIGNED
+ 0  1       1        4 |      4 MISALIGNED |     20 MISALIGNED
+ 0  2       2        8 |      8 MISALIGNED |     24 MISALIGNED
+ 0  3       3       12 |     12 MISALIGNED |     28 MISALIGNED
+ 1  0       4       16 |     16 MISALIGNED |      0   ALIGNED
+ 1  1       5       20 |     20 MISALIGNED |      4 MISALIGNED
+ 1  2       6       24 |     24 MISALIGNED |      8 MISALIGNED
+ 1  3       7       28 |     28 MISALIGNED |     12 MISALIGNED
+
+修法后：每 batch 一次 DMA，起点字节偏移 4*b*k
+ k=1  batch=1: 写次数=1 偏移B=[0] base%32=0 非对齐=0
+ k=1  batch=2: 写次数=2 偏移B=[0, 4] base%32=0 非对齐=1
+ k=1  batch=4: 写次数=4 偏移B=[0, 4, 8, 12] base%32=0 非对齐=3
+ k=2  batch=1: 写次数=1 偏移B=[0] base%32=0 非对齐=0
+ k=2  batch=2: 写次数=2 偏移B=[0, 8] base%32=0 非对齐=1
+ k=2  batch=4: 写次数=4 偏移B=[0, 8, 16, 24] base%32=0 非对齐=3
+ k=4  batch=1: 写次数=1 偏移B=[0] base%32=0 非对齐=0
+ k=4  batch=2: 写次数=2 偏移B=[0, 16] base%32=0 非对齐=1
+ k=4  batch=4: 写次数=4 偏移B=[0, 16, 32, 48] base%32=0 非对齐=2
+ k=8  batch=1: 写次数=1 偏移B=[0] base%32=0 非对齐=0
+ k=8  batch=2: 写次数=2 偏移B=[0, 32] base%32=0 非对齐=0
+ k=8  batch=4: 写次数=4 偏移B=[0, 32, 64, 96] base%32=0 非对齐=0
+ k=16 batch=1: 写次数=1 偏移B=[0] base%32=0 非对齐=0
+ k=16 batch=2: 写次数=2 偏移B=[0, 64] base%32=0 非对齐=0
+ k=16 batch=4: 写次数=4 偏移B=[0, 64, 128, 192] base%32=0 非对齐=0
+ k=64 batch=1: 写次数=1 偏移B=[0] base%32=0 非对齐=0
+ k=64 batch=2: 写次数=2 偏移B=[0, 256] base%32=0 非对齐=0
+ k=64 batch=4: 写次数=4 偏移B=[0, 256, 512, 768] base%32=0 非对齐=0

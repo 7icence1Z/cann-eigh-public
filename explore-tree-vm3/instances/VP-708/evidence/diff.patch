@@ -1,0 +1,20 @@
+diff -ruN W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp W34-VP-708-bt-clear/code/op_kernel/linalg_lstsq.cpp
+--- W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ W34-VP-708-bt-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-22 08:38:09.977405138 +0800
+@@ -243,6 +243,16 @@
+             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+         }
+ 
++        // [W34-VP-708] BT(Q^T B) 结果区写前整段清零：每列尾部 padding 可能是上一 batch 的残留，
++        //   QR 段按整列 colBytes 读回会带进计算；整段清零后 BT[n-1] 取到确定值。
++        AscendC::Duplicate(ubCol, 0.0f, (int32_t)mMp);
++        AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++        AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++        for (uint32_t cc = 0; cc < mK; ++cc) {
++            AscendC::DataCopyPad(mWs[btBase + (uint64_t)cc * mMp], ubCol, cpColSc);
++        }
++        AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++        AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+         // ---------- 2) 转置 B -> BT ----------
+         for (uint32_t i0 = 0; i0 < mA; i0 += R) {
+             const uint32_t Re = ((mA - i0) < R) ? (mA - i0) : R;

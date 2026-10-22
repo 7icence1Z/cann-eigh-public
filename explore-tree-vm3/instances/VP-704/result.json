@@ -1,0 +1,38 @@
+{
+  "vp": "VP-704",
+  "verdict": "PASS",
+  "evidence": [
+    "【判据0/比对】evidence/pinv-diff.md：三段均给出 pinv 行号 + V712 行号 + 原文 + 判定；①β pinv L389-391,405-407（s2+=vv*vv 普通累加 → nx=FastSqrt(s2+1e-30); tb=v0*v0+Σx²; beta=2/(tb+1e-30)）vs V712 L285-291（tsum_mul 双字 + sqrt(ss+ssC) + beta=±dlapy2(a0,xnorm)）；②v 归一化 pinv L392-401（v0=x0−α，v_i 取原值不除）vs V712 L284,292-299（v̂[0]=1、v̂_i=x_i/(a0−β)）；③w pinv L411-420/L443-461（w=Σv_t·row_t，row_t−=β·v_t·w，对角写 α）vs V712 L327,333,339,357,362,371（w=τ·(v̂·c)，对角写 beta）。判定：三段均「实质不同（浮点实现，数学等价）」",
+    "【判据0/纠偏】pinv 的 tau 不是 Householder tau：L2360 `float tau = (atol > s1*rtol) ? atol : s1*rtol;`、L2361 tau2、L2383 `if (!(piv > tau2)) return false;` —— 是 Cholesky 主元截断阈值；pinv 反射子系数全是 β=2/(v·v)，见 L407/L443/L525/L661/L702",
+    "【判据0/等价性】β_c·v0² = τ 推导见 evidence/pinv-diff.md §4：‖v‖²=2β_d(β_d−a0) ⇒ β_c=1/(β_d(β_d−a0)) ⇒ β_c·v0²=(β_d−a0)/β_d=τ，故两式为同一反射子 I−βvvᵀ=I−τv̂v̂ᵀ，差异纯属舍入路径",
+    "【判据1】diff -ruN W32-V712-nonzero-clear/code W34-VP-704-pinv-diff/code → 变更文件数=1（仅 op_kernel/linalg_lstsq.cpp），hunk 数=4（@@279 反射子计算+v 组装、@@324 3a 标量系数、@@354 3b 系数、@@368 对角 beta→alpha），patch 79 行落 evidence/diff.patch",
+    "【判据2/shape1】bash tools/build_variant.sh .../W34-VP-704-pinv-diff/code VP-704 --m=64 --n=16 --k=1 --batch=1 --cores=1 → [result] attempt=1 sol_worst_rel=1.262e-06 bad_sol=0 res_worst_rel=2.263e-08 bad_res=0 => PASS；[summary] PASS（完整输出 evidence/local-shape1.log）",
+    "【判据2/shape2】bash tools/build_variant.sh .../W34-VP-704-pinv-diff/code VP-704 --m=64 --n=64 --k=8 --batch=1 --cores=1 → [result] attempt=1 sol_worst_rel=1.974e-04 bad_sol=0 res_worst_rel=0.000e+00 bad_res=0 => PASS；[summary] PASS（完整输出 evidence/local-shape2.log）",
+    "【判据2/基线对照·非门槛】同一 harness 跑 W32-V712 原样：shape1 sol_worst_rel=6.147e-07 PASS，shape2 sol_worst_rel=2.978e-04 PASS ⇒ 移植后同量级（shape1 略差 2×、shape2 略优 1.5×），未引入退化（evidence/baseline-V712-shape1.log / shape2.log）",
+    "【判据3】python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py .../W34-VP-704-pinv-diff/code → 规则1=0 规则2=0 规则3=0，「✓ 提交红线（规则1+规则2）0 违规，可提交」，RC=0（evidence/compliance.log）",
+    "【判据4】bash tools/build_variant.sh .../W34-VP-704-pinv-diff/code VP-704 --build-only → REAL_RC=0；产物 /tmp/vm3-VP-704-build/app_cpu 2148200 bytes @08:12:13 晚于源码 mtime 08:11:09 ⇒ 本次真实编译链接（evidence/build-only.log）",
+    "【踩坑留痕】首版移植把 pinv L390 的 s2 误当 tail-only 范数（漏 x0²）→ shape1 FAIL：bad_sol=15 sol_worst_rel=7.298e-02；改为 ss=a0*a0 起累加后 PASS —— 移植 pinv 该段必须注意 nx 是整列范数",
+    "【边界】本地 harness 只判 bad_sol/bad_res 计数与最差相对误差，判不出「nk-1 是否逐位对齐 golden」；假设中『能解释 nk-1 末位偏差』这一句只能由平台真机判据回答，本实例只证明移植后两 shape 全 PASS 且指标同量级"
+  ],
+  "artifacts": [
+    "instances/VP-704/evidence/pinv-diff.md",
+    "instances/VP-704/evidence/diff.patch",
+    "instances/VP-704/evidence/local-shape1.log",
+    "instances/VP-704/evidence/local-shape2.log",
+    "instances/VP-704/evidence/baseline-V712-shape1.log",
+    "instances/VP-704/evidence/baseline-V712-shape2.log",
+    "instances/VP-704/evidence/compliance.log",
+    "instances/VP-704/evidence/build-only.log",
+    "instances/VP-704/notes.md",
+    "evidence/submit-candidate.md"
+  ],
+  "cost_tokens_est": 48000,
+  "notes": "判据1-5 全满足 ⇒ PASS。变体 diff 单文件 4 hunk（@@279/@@324/@@354/@@368）。核心发现：pinv 的 tau 是 Cholesky 主元阈值（L2360/2383），其 Householder 全用 β=2/(v·v) 经典形式（L407/L443/L525/L661/L702），三段与 V712 的 dlarfg 形式实质不同但数学等价。移植后本地两 shape PASS 且指标与基线同量级（shape1 1.262e-06 vs 6.147e-07；shape2 1.974e-04 vs 2.978e-04），nk-1 末位是否对齐需真机判据。",
+  "submit_variant": "W34-VP-704-pinv-diff",
+  "exploration": {
+    "node_id": "vp-704-pinv-beta-vs-tau",
+    "parent": "root",
+    "status": "done",
+    "summary": "pinv 的 tau(L2360/2383) 是 Cholesky 主元阈值，非 Householder；反射子全用 β=2/(v·v)（L407/443/661/702），v 不归一。V712 用 dlarfg（β=±dlapy2、τ、v̂=[1,x/(a0−β)]、w=τ·v̂·c），三段实质不同但数学等价（β·v0²=τ）。变体 W34-VP-704-pinv-diff 单文件 4 hunk：m64n16k1 1.262e-06、m64n64k8 1.974e-04，bad=0 PASS，r1+r2=0、REAL_RC=0。坑：pinv 的 s2 含 x0²，漏则 bad_sol=15。"
+  }
+}

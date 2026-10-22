@@ -1,0 +1,40 @@
+{
+  "vp": "VP-501",
+  "verdict": "INCONCLUSIVE",
+  "evidence": [
+    "J1: cd instances/VP-501/work && /home/wzh/go/qwen-pool/venv/bin/python matrices.py matrices.npz -> 25 组（18 主集 seed=1/20261017/42 × 6 shape + 7 extra seed=7），全部 cond(A)<=1e3（实测 169~989），shape 由 total=n*k*batch 反推：64=32x16x4x1, 512=64x32x8x2, 3072=512x256x4x3(W21已验证), 45=30x15x3x1, 300=100x50x3x2, 2400=300x200x4x3；额外 3072b=768x384x4x2 做 shape 敏感性",
+    "J2: G1=scipy gelss(f64)->f32, G1d=np.linalg.lstsq(gelsd)->f32, G2=gelsy(f64 QR)->f32, G3=numpy f32 朴素 Householder QR(np.dot/saxpy 无补偿), G3L=LAPACK f32 顺序(sgeqrf/sormqr/strtrs), G1f/G2f=先把 A,B round 到 f32 再跑 f64 gelss/gelsy；实测 G1==G1d==G2 在 f32 输出上逐位相同（f64 层面差 1.66e-16），故 f32 输出层面无法区分 SVD 与 QR",
+    "J3: cd instances/VP-501/work && python selftest.py -> tsum_add cumsum 实现 vs 逐元素 TwoSum 参考 200/200 逐位一致；ours_lstsq 向量化 vs 逐元素 kernel 复刻 bitwise 相等（m=10,n=6,k=2 与 m=16,n=9,k=3）；良态问题 ours vs G1 max|d|=1.49e-7",
+    "J3: python match_table.py matrices.npz match_table.json -> 容差 |ours-cand|<=1e-4+1e-4*|cand|，25 组 28644 元素总失配：G1/G1d/G2=3555, G3=4260, G3L=5803；按 shape 匹配数见 match_table.json（3072 组 G1=2627~2720/3072, G3=2541~2651, G3L=2329~2463）",
+    "J4(a): python analyze.py -> nk-1 元素失配次数 G1=7、G3=9、G3L=11（占总失配 0.2~0.5%，与均匀期望 1/(n*k) 一致）；失配按解行号 i 近似均匀（i>=n-10 占 4.3%，均匀期望 3.9%；i<n/2 占 49.5%）=> 本地 cond<=1e3 随机数据下 nk-1 无特殊性，平台『恰好 nk-1』不能用 golden 族解释（更符合 W20 的末元素门禁机制）",
+    "J4(b): python precision_experiment.py -> 3072 组失配率随 cond：cond=1e1 全 0；cond=1e2 G1=11/3072(0.36%) G3=23 G3L=47；cond=1e3 G1=436/3072(14.2%) G3=562 G3L=743(24.2%)。平台 c2 无列均衡 766/3072(24.9%) 与 G3L 量级吻合、与 G1 差 1.7x（需额外放大假设），属低-中置信度间接证据",
+    "J4(c): python c2_signature.py -> 构造 cond≈945~985 的列尺度病态数据复现平台 c2 的『无均衡 2306/3072 -> 列均衡 3042/3072』签名失败：本地 noeq/eq 失配 G1=(1,0,1)/(0,0,1)、G3=(4,1,2)/(6,2,2)、G3L=(2,2,1)/(3,1,2)，列均衡在 CPU f32 复刻上不改善（平台 +736 元素）=> 真机 kernel 误差模式与 CPU 复刻不同，不能由 CPU 匹配数反推 golden 族",
+    "J5: 无法在 H-A(转 SVD/Jacobi) 与 H-B(转朴素 LAPACK 顺序) 间二选一 => INCONCLUSIVE；倾向 H-B（低-中置信度，依据 J4b 的 24.2% vs 24.9% 量级吻合 + G1==G2 使 f64 族无法解释差异量级 + W21 真机 V244 加精度 margin 变差 2/3 档）；可证伪预测 P1：去掉 ours 点积的 tsum_add 补偿（纯顺序 sdot）若使 c2 失配数下降则 H-B 成立，上升则 H-A；P2：换成 f64/Jacobi 若失配下降则 H-A；P3：拿到平台 c2/c8 原始 A/B 后用 match_table.py 零额度直接判定（当前唯一缺口）"
+  ],
+  "artifacts": [
+    "instances/VP-501/evidence/report.md",
+    "instances/VP-501/evidence/matrices.py",
+    "instances/VP-501/evidence/matrices_meta.json",
+    "instances/VP-501/evidence/lstsq_impl.py",
+    "instances/VP-501/evidence/match_table.py",
+    "instances/VP-501/evidence/match_table.json",
+    "instances/VP-501/evidence/analyze.py",
+    "instances/VP-501/evidence/analysis_position.json",
+    "instances/VP-501/evidence/precision_experiment.py",
+    "instances/VP-501/evidence/precision_table.json",
+    "instances/VP-501/evidence/c2_signature.py",
+    "instances/VP-501/evidence/c2_signature.json",
+    "instances/VP-501/evidence/selftest.py",
+    "instances/VP-501/evidence/kernel-excerpt.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "零额度本地 numpy/scipy 验证，无平台调用/无 submit。J1-J3 全部完成且可复现；J4 的签名复现有三处硬失败（nk-1 本地无特殊性、c2 列均衡签名 CPU 复刻不可复现、失配率只在额外放大假设下对齐），故按判据写 INCONCLUSIVE 而非猜结论。关键副产物：G1==G1d==G2 在 f32 输出逐位相同，说明『SVD vs f64-QR』在 1e-4/f32 框架下不可区分，H-A/H-B 实际是『f64 族 vs f32 无补偿族』之争。最大缺口 = 平台 c2/c8 的原始 A/B（或随机种子），拿到即可用同套脚本零额度定论。工作目录 instances/VP-501/work（含 23MB matrices.npz，可由 matrices.py 重生成）。",
+  "exploration": {
+    "node_id": "g01-golden-family",
+    "parent": "n-qr-err",
+    "status": "uncertain",
+    "summary": "用 f64 golden 作参照无法解释平台读数；本地 cond<=1e3 随机数据下 nk-1 无特殊性（失配按行均匀，i>=n-10 占 4.3% vs 期望 3.9%），c2 的「无均衡 2306→列均衡 3042」签名 CPU 复刻失败 ｜死因：参照系错误——平台 golden 经 W23 真机反证为纯 f32（V508z 让非 nk-1 元素全变差）；f64 对比法只能得出 H-A/H-B 之外的无结论",
+    "card": "explore/lstsq/g01-golden-family.md"
+  },
+  "node_id": "g01-golden-family"
+}

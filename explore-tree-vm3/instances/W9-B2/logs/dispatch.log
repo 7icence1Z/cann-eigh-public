@@ -1,0 +1,27 @@
+===== 2026-10-18T16:24:30+08:00 dispatch W9-B2 =====
+**结论：W9-B2 = PASS**（四条判据全部满足，产物已落盘）
+
+## 判据逐条结果
+
+| # | 判据 | 结果 | 证据 |
+|---|---|---|---|
+| 1 | diff 只含本 VP 规定改动 | PASS | kernel 6 hunks（`mSolSeg/mOffSol`、4096-float `tOut` 汇总缓冲、`blk<mUsed` guard、逐 batch 回读 + `DataCopyPad(mSolGm[0])` 一次写、`SolveOne` 写 `mWs`、成员声明）；host 1 hunk（`usedCores=1`、workspace `+solSeg*batch`）。无额外 hunk |
+| 2 | 合规退出码 0 | PASS | `compliance_check.py`：pyvenv rc=0、系统 `python3` rc=0，规则 1/2/3 均 0 违规 |
+| 3 | 编译 + 两份日志 | PASS | `w9b2-b4` rc=0、`w9b2-b3` rc=0；两份均含 `[3/3] 运行`；`error:`/`undefined reference` 0 命中；对拍 PASS（sol_worst_rel 2.119e-06 / 2.086e-05，bad_sol=0） |
+| 4 | PRINTF ≥ 1 | PASS | `grep -c 'AscendC::PRINTF'` = **7** |
+| 5 | 落盘 | PASS | `result.json`（JSON 校验 OK，含 `"variant": "W9-B2-onewrite"`、verdict、10 条 evidence）、`notes.md`（8 行）、`evidence/` 7 个文件 |
+
+## 关键发现（已写入 `evidence/analysis.txt` 与 `notes.md`）
+
+1. **本次构建未覆盖“单核”路径**：`build_and_check.sh` 只替换 kernel，`op_host` 不参与 CPU sim 编译；sim 自己在 `cpu_sim_main.cpp:204` 算 `usedCores=min(batch,cores)`，日志 `blkNum=3/4` 证明实际跑多核。正确结果来自“末核汇总全部 batch”，不是单核设计本身。
+2. **sim workspace 仍用旧布局**（未随变体 host 加 `solSeg`），只靠 `+1024B` 对齐垫兜住：b3 余量 256B、b4 余量 512B，batch 增大即越界。
+3. `solTotal > 4096` 时汇总写出被静默跳过（本两尺寸 512/1536 未触发）。
+
+## 产物路径
+
+- `/home/wzh/go/verimode3/instances/W9-B2/result.json`
+- `/home/wzh/go/verimode3/instances/W9-B2/notes.md`
+- `/home/wzh/go/verimode3/instances/W9-B2/evidence/{diff-kernel,diff-host,compliance,compliance-python3,analysis,w9b2-b3,w9b2-b4}.*`
+
+未调用任何平台提交接口，未修改其它实例目录；`STOP` 文件不存在。
+===== 2026-10-18T16:27:13+08:00 exit rc=0 =====

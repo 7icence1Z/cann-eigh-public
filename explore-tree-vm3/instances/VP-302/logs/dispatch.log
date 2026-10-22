@@ -1,0 +1,40 @@
+===== 2026-10-19T17:10:58+08:00 dispatch VP-302 =====
+## VP-302 完成 · 结论先行
+
+**verdict = PASS**（J1–J5 全满足，零真机额度）。产物已落 `instances/VP-302/`。
+
+### 核心发现（比原假设更强）
+
+1. **J1 复刻保真**：复用 VP-209 `cand_dump.cpp`（= VP-206 `replica.cpp` 算术序）到 `/tmp`，原件 sha256 未变。c0/c1/c6 复刻解与 harness `sol.f32` **逐位一致**（`sim_mismatch_elems=0`），c0 b3 `x_lastlast=0xc2996571` 与 VP-207 记录一致；c8 无 CPU-sim，gold 用 numpy f64 重算（在 c0 上与既有 `Xgold.f64` 差 1.49e-13 验证）。
+
+2. **J2 置 0 的真实作用面**：不是 1 个元素——回代 `X[i] -= R[i][n-1]*xj` 使 **k-1 整列上方元素都变**（c0 每 batch 3/1/6/6，c8 最多 142 个）。但掉出容差 `1e-4+1e-4|gold|` 的只有 **每 case 4 个**：
+   - c0 256→252（pr 1.0→0.984375）
+   - c1 1536→1532（1.0→0.997396）
+   - c6 256→252（1.0→0.984375）
+   - c8 6144→6140（1.0→0.999349）
+
+3. **J3/J4 12 case 表**：`evidence/pred_table.json.twelve_case_table`。平台 baseline 用台账 L101，V61 实测用 L92 对照。对 baseline=0 的 9 个 case，置 0 只能减少匹配 → **解析预测 pr_after=0.0**；c2/c11 无输入，只给上界（0.750977 / 0.999583），不猜；形状未实测的一律 `shape_status=UNKNOWN`。
+
+4. **J5 判读（关键警示）**：
+   - 任务书规则照录：**若真机 c6/c8 pr ≥0.98 ⇒ K3 确认**。
+   - 但元素级预测对 c6/c8 是 **0.0，不是 ≥0.98**。台账 L92 的 V61（`b==3` 时 `ubSol.SetValue(total-1,0)`，含 scalar touch）实测 c6 0→0.984375、c8 0→0.999674——与复刻纯数值的 c0/c6 结果逐位吻合，说明**跃升由 ubSol scalar touch/写回修复驱动，不是 C 的数值本身**。
+   - 否证组合已列 A–E（c6/c8 仍 0 且 c0=0.984375 ⇒ K3 预测被否证；c0 不变 ⇒ 置 0 未生效；12 pr 与 baseline 相同 ⇒ 无效；c0<0.98 ⇒ 局部性否证；c2 变而 c8 不变 ⇒ 数据相关写回）。
+   - 建议对照：**只 touch ubSol 不置 C**（V62 型），否则 K3 无法归因。
+
+### 产物
+- `instances/VP-302/result.json`（合法 JSON，含 `exploration`）
+- `instances/VP-302/evidence/{pred_table.json,c0.json,c1.json,c6.json,c8.json,c_zero.cpp,gen_gold.py,build_pred_table.py,explore-card.md}`
+- `instances/VP-302/notes.md`
+- 探索卡 `cannjudge/lstsq/explore/lstsq/n02-c-zero-predict.md`（副本 sha256 一致）
+
+### 复现
+```bash
+g++ -std=c++17 -O2 -ffp-contract=off -fno-fast-math -o /tmp/vm3-VP-302-work/c_zero /tmp/vm3-VP-302-work/c_zero.cpp
+/tmp/vm3-VP-302-work/c_zero --dir=/tmp/vm3-VP-209-cand/d_c0 --m=32 --n=16 --k=4 --batch=4 --tag=c0
+/home/wzh/go/hcc-venv/bin/python /tmp/vm3-VP-302-work/gen_gold.py /tmp/vm3-VP-209-cand/d_c8 768 384 4 4
+/tmp/vm3-VP-302-work/c_zero --dir=/tmp/vm3-VP-209-cand/d_c8 --m=768 --n=384 --k=4 --batch=4 --tag=c8 2>/dev/null
+python3 /tmp/vm3-VP-302-work/build_pred_table.py
+```
+
+坑：c8 缺 `sol.f32` 会向 stderr 打行，落 JSON 必须 `2>/dev/null`；`python3 -c` 被沙箱禁，numpy 只在 `hcc-venv`。未调用任何平台接口，未改 `submit/code` 或 `W16-V70-normV`。
+===== 2026-10-19T17:16:13+08:00 exit rc=0 =====

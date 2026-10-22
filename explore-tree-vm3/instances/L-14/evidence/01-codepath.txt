@@ -1,0 +1,93 @@
+== [1] mResGm 在 kernel 中的全部出现（仅 3 处：声明 / Init 指针绑定 / if 内写入）
+41:        mResGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
+321:                AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c], ubV, cp1);
+335:    AscendC::GlobalTensor<float> mResGm;
+
+== [2] Init：residuals 只做 SetGlobalBuffer（指针+size），无解引用
+    __aicore__ inline void Init(GM_ADDR A, GM_ADDR B, GM_ADDR solution, GM_ADDR residuals,
+                                GM_ADDR workspace, uint32_t length,
+                                uint32_t m, uint32_t n, uint32_t k, uint32_t batch) {
+        (void)length;
+        mA = m; mN = n; mK = k; mBatch = batch;
+        mMp = alignUp8(m);
+        const uint64_t batchU = (uint64_t)batch;
+
+        mAinGm.SetGlobalBuffer((__gm__ DT_A *)A, (uint64_t)m * n * batchU);
+        mBinGm.SetGlobalBuffer((__gm__ DT_A *)B, (uint64_t)m * k * batchU);
+        mSolGm.SetGlobalBuffer((__gm__ float *)solution, (uint64_t)n * (uint64_t)k * batchU);
+        mResGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
+
+        mOffAT = 0;
+
+== [3] GlobalTensor::SetGlobalBuffer 实现：纯字段赋值，不解引用 buffer
+    GlobalTensor<T>::SetGlobalBuffer(__gm__ typename GlobalTensor<T>::PrimType* buffer, uint64_t bufferSize)
+{
+#if (__NPU_ARCH__ == 3510) || (__NPU_ARCH__ == 5102)
+    this->oriAddress_ = buffer;
+    // For the case GlobalTensor set through KFC message, origin cacheMode is lost.
+    if (this->cacheMode_ == CacheMode::CACHE_MODE_NORMAL) {
+        this->cacheMode_ = ToCacheModeEnum(ExtractCacheMode(buffer));
+        this->oriAddress_ = ExtractL2CacheGmAddr(buffer);
+        this->address_ = buffer;
+    } else {
+        this->address_ = L2CacheAlter<PrimType, CacheRwMode::RW>(buffer, this->cacheMode_);
+    }
+#else
+    if (this->cacheMode_ == CacheMode::CACHE_MODE_NORMAL) {
+        this->address_ = buffer;
+    } else {
+        this->address_ = L2CacheAlter<PrimType, CacheRwMode::RW>(buffer, cacheMode_);
+    }
+    this->oriAddress_ = buffer;
+#endif
+    bufferSize_ = bufferSize;
+}
+
+
+== [4] residuals 写入块整体被 if (mA > mN) 包住（行 287-322）
+        // ---------- 5) residuals（仅 m>n）：Σ_{i=n}^{m-1} (B_i - A_i·X)² ----------
+        //   用 AT0/BT0（原始矩阵的列主序副本）逐列累加，不走 QᵀB 尾部公式
+        if (mA > mN) {
+            AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
+            for (uint32_t i = mN; i < mA; ++i) {
+                ubC.SetValue(i, 0.0f);          // ubC 作累加器
+   .... (块内唯一写 mResGm 的语句，行 321) ....
+                AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+                AscendC::DataCopyExtParams cp1(1, (uint32_t)sizeof(float), 0, 0, 0);
+                AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c], ubV, cp1);
+                AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+                AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(evM);
+   => 块结束（行 323 的 } 之后不再有 mResGm 写）
+                AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+                AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(evM);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(evM);
+            }
+        }
+    }
+
+    uint32_t mA = 0, mN = 0, mK = 0, mBatch = 1, mMp = 0;
+
+== [5] host：residuals 声明为 OPTIONAL 输出，InferShape 为空实现（不推 shape）
+                .DataType({ge::DT_FLOAT})
+                .Format({ge::FORMAT_ND});
+            this->Output("solution")
+                .ParamType(REQUIRED)
+                .DataType({ge::DT_FLOAT})
+                .Format({ge::FORMAT_ND});
+            this->Output("residuals")
+                .ParamType(OPTIONAL)
+                .DataType({ge::DT_FLOAT})
+                .Format({ge::FORMAT_ND});
+            this->Attr("driver").AttrType(OPTIONAL).String("gels");
+            this->Attr("rcond").AttrType(OPTIONAL).Float(-1.0);
+            this->SetInferShape(ge::InferShape).SetInferDataType(ge::InferDataType);
+
+== [6] harness：残差比较仅在 m>n 时执行（m==n 不比较，符合空张量契约）
+288:        if (a.m > a.n) {
+7:  输出 solution: [..., n, k]、residuals: [..., k]（m>n 时；m=n 时为空张量）
+8:  residuals = 每列 ||A x - b||_2^2 的平方和（与 numpy.linalg.lstsq 一致，不开方）
+10:  精度：solution / residuals 均 atol<=1e-4, rtol<=1e-4；A 列满秩，cond2<=1e3
+39:    ("B_square", 64, 64, 4, 1, 1e2),   # m=n（residuals 为空）
+70:        x, residuals, rank, sv = np.linalg.lstsq(A[b], B[b], rcond=None)
+75:            # numpy 返回 sum of squared residuals

@@ -1,0 +1,177 @@
+{
+ "query": "VP-701 VP-701 A1 · 全部去 two-float（tsum_add/tsum_mul 退回纯 f32） golden=scipy sgels（纯 f32 BLAS）不用双字累加；V712 全程 TwoSum/Dekker 反而比 golden 更精确，导致 nk-1 落在 W23 实测的「原值附近极窄邻域」→ 整 case 0。把两处补偿累加退回纯 f32 后，nk-1 应与 golden 逐位相等，崩组 9 个 case 恢复 Pass 除公共判据外：只改两个函数体（tsum_add 变成 `sum += x; comp = 0.0f;`；tsum_mul 变成 `sum += a*b; comp = 0.0f;`），其余一行不动；evidence/diff.patch 必须只有这 2 个 hunk；grep 证明再无 TwoSum/Dekker 残留（除注释）。\n1) 变体目录 /home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code 存在，且 `diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzer 基线 /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code（V712，不置 0）。\n文件 op_kernel/linalg_lstsq.cpp 第 19-23 行 tsum_add、第 31-43 行 tsum_mul：\n  tsum_add → `sum += x; comp = 0.0f;`（保留函数签名）\n  tsum_m",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "lstsq:gate-window-probe-6shot",
+   "claim": "门禁测绘 6 发定论：ubSol[nk−1]/solution[n*k-1] 取 0/±1/+10/+100/2×原值/4×原值 全部安全（8 case=total−1、c2 3042、c11 2399），只有原值与 ±1e-4 邻域触发整 case 0；residuals 全置 0 或 clamp 负值均无变化 ⇒ 门禁不是量级阈值、不是符号、不是残差，而是「原值附近极窄邻域」，无法用常数或残差干预规避。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md",
+     "line": 110
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/桌面归档-20261020/索引与台账/CANNJudge-证据索引-20261020.md",
+     "line": 1
+    }
+   ],
+   "score": 0.1418,
+   "transfer": {
+    "to": "eigh",
+    "scope": "platform_judge",
+    "verdict": "not-portable"
+   }
+  },
+  {
+   "node_id": "wave:W24:VP-602",
+   "claim": "只对 solution[nk-1] 走 two-float（dfDiv+dfMul），其余 f32：8 shape（至 384×192，含 batch=2）实测 nk-1 与纯 f32 逐位相同，Δ=0，非 nk-1 元素 bit diff=0；tol=2.7e-3…5.3e-2，可改变量是容差的 0 倍。误差主体来自 C 继承（VP-502：C 96%/对角 2.15%/除法 0%），单点 two-float 无法推进容差窗，8 个 total−1 不会变 total；A≡V228 去置 0，真机为原值→整 case 0，负收益。强化 lstsq:no-viable-pass-route。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 41
+    }
+   ],
+   "score": 0.0919,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:lastslot-f32-golden-and-gate",
+   "claim": "lstsq唯一缺口为solution[n*k-1]与纯f32 golden不符触发整case 0（n-lastslot-trigger具11/12真机证据），所有加精度路线终止。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/CHANGELOG.md",
+     "line": 591
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/state/SNAPSHOT-20261019.md",
+     "line": 86
+    }
+   ],
+   "score": 0.0918,
+   "transfer": {
+    "to": "eigh",
+    "scope": "numerics",
+    "verdict": "not-portable"
+   }
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W24:VP-601",
+   "claim": "sgeqp3 列主元 QR 家族否证（f32 复刻，36 组=6 shape×3 seed×两序，cond=1e3）。K0=V228 已与 kernel 对拍。sgeqp3 对 nk-1 扰动中位 1.06e-6、上界 2.04e-3；35/36 组 <1e-4 仍落「原值极窄邻域」，按 V223/V512 实测整 case 0，比 V228 置 0 的 total-1 更差。原序 nswap 恒 0（18/18）；列乱序 nswap 10~764 时 nk-1 差仍 ≤1.3e-5。K1s（保留列缩放）大档仍失 1~9 个非 nk-1 元素。improved_cases=0，不出 diff。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 40
+    }
+   ],
+   "score": 0.0964,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W23:VP-502",
+   "claim": "nk-1 误差分解：只把 R 对角用 f64 算，nk-1 误差仅降 0.7%（逐 case 0.19x-4.91x，中位 1.27x，4/6 shape 反而更差）；只修最后 pivot 收益恒 0.0%；回代除法 f64 化 18/18 逐位相同。误差预算：C 分子 96.0% / R 对角算术 2.15% / R 对角残差 1.83% / 除法 0% ⇒ 『R 对角或除法是主因』否证；唯一有效方向是 QR 反射器列累加精度。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 73
+    }
+   ],
+   "score": 0.0775,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W23:VP-511",
+   "claim": "SVD/QR 家族签名区分力否证：nk-1 那一格对任何 golden 必失配（V228 写 0，真值 3.1–224，容差 ~1e-4|g|）⇒ 零区分力。non-nk1 通道（90 case/95895 元素）：sgelsd 要 S3 达 30/case 需 cond≈68-70，那时 S1=1.7、S6=1.3/case（平台 0）不能共存；cond≤42 时 S3≤16/case；sgesdd 全程 S3≤8/case；cond=1e3 时 S3=955.7/case（平台 32 倍）。SVD 实现间离散度比平台签名大 2-3 个数量级。rcond 自由度已排除（0/95895）。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 82
+    }
+   ],
+   "score": 0.0615,
+   "transfer": null
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W25:VP-619",
+   "claim": "R=32 与 V228 仅差两行 R 常量(8u→32u)，编译 rc=0、UB 19968B、两 shape solution/residuals 逐位相同(diff=0)。R=32 真机 time 缺(实例不提交)⇒J4 未闭。只读实测 R=16 sum=990951µs vs pr 指纹相同的 V228 基线 991098µs，Δ=-0.015% ⇒ 否证「R=16 慢 +29%」(+78.4% 系对 V603-Axpy)；DMA 2224→1112 无收益 ⇒ 转置 DMA 非 lstsq 瓶颈。supersedes: wave:W24:lstsq:w24-l4-rtile-scan",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 58
+    }
+   ],
+   "score": 0.0654,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "lstsq:gate-window-probe-6shot",
+   "to": "lstsq:evidence-index-20261020",
+   "kind": "prerequisite",
+   "reason": "索引是冷启动检索入口，先读它才能在 30 秒内拿到「已知/已排除/未测」三行"
+  },
+  {
+   "from": "lstsq:no-viable-pass-route",
+   "to": "wave:W27:VP-655",
+   "kind": "supports",
+   "reason": "提交面清洗在真机不可行，进一步压缩可行空间。"
+  },
+  {
+   "from": "lstsq:lastslot-f32-golden-and-gate",
+   "to": "lstsq:lastslot-nan-and-div-rounding-refuted",
+   "kind": "supports",
+   "reason": "V215将末行置0使8个case从0跃升至近1且排除NaN/除法舍入，支持唯一缺口在末槽触发整case 0的结论"
+  },
+  {
+   "from": "lstsq:lastslot-f32-golden-and-gate",
+   "to": "eigh:two-float-48bit-golden-sign",
+   "kind": "cross_problem",
+   "reason": "lstsq真机证实golden为纯f32（加two-float反降分），而eigh的golden为f64轨迹必须用two-float保符号，数值路线不可互迁。"
+  }
+ ],
+ "kb": {
+  "cards": 323,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 9,
+  "refuted": 3,
+  "untested": 1,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

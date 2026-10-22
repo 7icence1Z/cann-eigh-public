@@ -1,0 +1,36 @@
+{
+  "vp": "L-08",
+  "verdict": "FAIL",
+  "evidence": [
+    "【口径】verdict=PASS 表示假设成立；本实例判 FAIL = 假设『ubC 未清零导致跨段污染』被证伪（不是缺证据，是反证）。",
+    "【入口】S=/tmp/vm3-L-08/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/ ⇒ rc=0；grep -nw \"ubC\" $S/submit/code/op_kernel/linalg_lstsq.cpp ⇒ ubC 语句 12 行（声明/形参另 3 行）：写 L197/L220(整列 DMA 载入)、L206/L229/L305(原地累加)、L292/L296(清零)；读访问 8 个：L202/L206/L225/L229/L305/L314(GetValue) + L210/L233(整列回写)。",
+    "【判据1】python3 instances/L-08/evidence/check_ubC_dataflow.py --src /tmp/vm3-L-08/lstsq/submit/code/op_kernel/linalg_lstsq.cpp --json-out dataflow_check.json ⇒ judge1_pass=true；段首访问：S3=L197 DataCopyPad(ubC,mWs[colC],cpCol)（整列 DMA 写，覆盖 [0,mMp)）、S5=L292 ubC.SetValue(i,0.0f)（清零下界 i=mN，与读集同界）、S1/S2/S4 不触碰 ubC ⇒ 每段首次写前均有初始化。",
+    "【判据1-补】L292-293 外层清零冗余（L295-297 每列 c 内层再清一次），但冗余≠缺失；dataflow_check.json 的 judge1_table 全部 init_before_first_read=true。",
+    "【判据2】ubC 全部读访问 8 个，逐条判定：L202/L206/L225/L229 = i∈[j,mA)（S3 内，前有 L197/L220 整列 DMA 写，读到的是本次从 GM 载入的列值）；L210/L233 为整列回写（不产生标量读）；L305/L314 = i∈[mN,mA)（residuals 段读下界=mN=n，与 QR 段遗留的 i<n 脏值区间不相交，且其前 L292/L296 已清零同区间）⇒ 无一条依赖上一段；judge2_pass=true，any_read_depends_on_prev_segment=false。",
+    "【判据2-补】12 个 shape 的 over-approx 检查（G1/G2a/G2b/G3a/G3b/B_square/B_n1/B_k1/B_k64/B_batch3/B_cond1e3/B_m1n1）：dirty_overlaps_seg5_read_range 全为 False（evidence/dataflow_raw.json per_case）。",
+    "【判据3·因果】bash /tmp/vm3-L-08/run_variant.sh --label base-G1 --kernel variants/linalg_lstsq.base.cpp --m=32 --n=16 --k=4 --batch=1 ⇒ PASS, sol_worst_rel=3.298e-06, res_worst_rel=1.718e-07, bad_res=0 —— 提交源码就是『带清零』状态。",
+    "【判据3·反证】同命令 kernel=linalg_lstsq.noclear.cpp（删除 L292-293 与 L295-297 两处清零，即假设声称的『未清零』状态）⇒ FAIL, sol_worst_rel=3.298e-06（不变）, res_worst_rel=1.038e+01, bad_res=4/4，4 次重试同值 ⇒ 清零是载荷性的；而源码中清零确实存在 ⇒ 假设『未清零』事实层面为假。",
+    "【判据3·加强】kernel=linalg_lstsq.dirty1e3.cpp（删清零 + 进入段 5 前把 ubC 全填 1e3）⇒ FAIL, res_worst_rel=1.071e+07, bad_res=4/4 ⇒ residuals 依赖 ubC 被正确清零，当前实现已满足该前提。",
+    "【旁证】三个变体 sol_worst_rel 完全相同（3.298e-06）⇒ ubC 复用即便污染也只影响 residuals 数值，不会产生 507035（ACL_ERROR_RT_VECTOR_CORE_EXCEPTION）这类运行时异常，故本假设不能作为 507035 根因。",
+    "【坑】dirty 变体（注入 1e30）在 harness 显示 PASS(res_worst_rel=0.0) 是 NaN 盲区：1e30² 溢出为 inf → tsum_add 产生 NaN，harness 的 err>lim / margin 比较对 NaN 恒 false，不计入 bad_res；已改用有限脏值 1e3 得到有限大误差 FAIL。1e30 版不作为证据。",
+    "【未做】未上真机、未调用任何平台提交接口；本实例只判定该假设能否解释 507035，复现 507035 本身不在本实例范围。"
+  ],
+  "artifacts": [
+    "instances/L-08/evidence/dataflow.md",
+    "instances/L-08/evidence/patch.diff",
+    "instances/L-08/evidence/dataflow_check.json",
+    "instances/L-08/evidence/dataflow_raw.json",
+    "instances/L-08/evidence/dataflow_table.txt",
+    "instances/L-08/evidence/check_ubC_dataflow.py",
+    "instances/L-08/evidence/print_dataflow.py",
+    "instances/L-08/evidence/source_snippets.txt",
+    "instances/L-08/evidence/base-G1.log",
+    "instances/L-08/evidence/noclear-G1.log",
+    "instances/L-08/evidence/dirty1e3-G1.log",
+    "instances/L-08/evidence/dirty-G1.log",
+    "instances/L-08/evidence/variants/linalg_lstsq.noclear.cpp",
+    "instances/L-08/evidence/variants/patch.diff"
+  ],
+  "cost_tokens_est": 12000,
+  "notes": "结论：假设证伪，不是 507035 根因。ubC 在 residuals 段进入累加前有 L292-293（外层）与 L295-297（每列）两处显式清零；QR 段 ubC 每次使用都是『整列 DataCopyPad 载入→标量读→整列写回』，读点与上一段无关；residuals 段读 ubC 的下界是 mN(=n)，与 QR 遗留的 i<n 脏值区间不相交。因果仿真：base PASS（res_worst_rel=1.718e-07）、删清零 FAIL（bad_res=4, rel=1.038e+01）、删清零+1e3 脏值 FAIL（rel=1.071e+07），三者的 sol_worst_rel 完全相同 ⇒ 污染即使存在也只影响 residuals 数值，不解释 507035 异常。patch.diff 为反证用『删清零』补丁，仅实验、不合入 submit。坑：harness 对 NaN 的比较恒 false，1e30 注入会假 PASS。"
+}

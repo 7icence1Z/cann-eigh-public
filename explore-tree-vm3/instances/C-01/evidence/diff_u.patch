@@ -1,0 +1,36 @@
+--- /home/wzh/go/cannjudge/lstsq/work/v13-mixguard/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:19:55.733136140 +0800
++++ /tmp/vm3-C-01-lane/variant/code/op_kernel/linalg_lstsq.cpp	2026-10-18 13:33:16.586368280 +0800
+@@ -22,6 +22,19 @@
+     sum = t;
+ }
+ 
++// batch 单步：只在该 batch 落在 [0, mBatch) 内时执行。
++// 前 4 个 batch 由各自独立的调用点进入（同一循环体被二次进入时的代码生成在真机上
++// 存在异常表现），其余 batch 交给 Process() 末尾的兜底循环。
++#define LSTSQ_STEP(B)                                                          \
++    do {                                                                       \
++        const uint32_t stepB = (B);                                            \
++        if (stepB < mBatch) {                                                  \
++            AscendC::PRINTF("P1 solve b=%d\n", (int32_t)stepB);                \
++            SolveOne(stepB, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);          \
++            AscendC::PRINTF("P9 done b=%d\n", (int32_t)stepB);                 \
++        }                                                                      \
++    } while (0)
++
+ template <class DT_A>
+ class KernelLinalgLstsq {
+ public:
+@@ -90,7 +103,12 @@
+         if (blk >= mUsed) {
+             return;
+         }
+-        for (uint32_t b = blk; b < mBatch; b += mUsed) {
++        LSTSQ_STEP(blk);
++        LSTSQ_STEP(blk + mUsed);
++        LSTSQ_STEP(blk + 2u*mUsed);
++        LSTSQ_STEP(blk + 3u*mUsed);
++        // 兜底：第 5 个及以后的 batch 仍按 usedCores 步长循环。
++        for (uint32_t b = blk + 4u*mUsed; b < mBatch; b += mUsed) {
+             AscendC::PRINTF("P1 solve b=%d\n", (int32_t)b);
+             SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
+             AscendC::PRINTF("P9 done b=%d\n", (int32_t)b);

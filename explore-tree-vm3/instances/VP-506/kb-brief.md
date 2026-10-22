@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`shared:flat-function-no-class` 采用扁平函数（去除 class 与成员访问）在 v115 中将周期从 3454 降至 2190（-36.6%），迁移至 lstsq 与 eigh 预计均可减少 〔Desktop/CANNJudge-外部账号-复用经验-20261019.md〕；`misc:cross-campaign-tree-schema` 探索树采用三层+五类边数据模型，含 campaign、valid_until/superseded_by 及跨题可移植性 transfer 字段。〔Desktop/CANN探索树-跨题打通-蓝图-20261020.md〕；`lstsq:no-viable-pass-route` lstsq 当前无可行 Pass 路线：精度（全链/单点 two-float、朴素 sgels、f32 SVD 全族）、结构（扁平函数+单次 InitBuffe〔Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md〕
+- **已排除（24h 内不要再试）**：`lstsq:flat-func-single-initbuf-refuted` 已排除：同步竞争/UB 越界风险（VP-512 确认 25 组 SetFlag/WaitFlag 全配对、UB 8704/196608 B NO_RACE）以及〔Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md〕；`eigh:gm-backend-precision-loss-hyp` 已排除：§3.1「GM 后端导致精度损失」的假设（已在纯本地对照实验中证伪）。〔Desktop/CANNJudge-总库/01-核心资产/eigh工程/docs/工程设计草案-v0.1-20261016.md〕；`platform:simple-score-model` 已排除：平台评分函数的简单拟合模型（MAE达13–16分）；已知约束为score_mode=1、use_baseline=false、difficulty=4。〔Desktop/CANNJudge-总库/03-性能设计/判题器挖掘-20261019.md〕
+- **未测**：（无命中）
+- 库规模：184 卡 / 92 边

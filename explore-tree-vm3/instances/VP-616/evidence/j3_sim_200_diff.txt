@@ -1,0 +1,24 @@
+# J3 补充：n=200（唯一真正执行 TransposeGm 的 shape）基底 vs 变体 dump 对比
+
+## 命令（不改 submit/code，用 instantiate.cpp 的 EIGH_KERNEL_PATH 切变体）
+  基底: SKIP_BUILD=1 OUT=/tmp/vm3-VP-616-base bash work/dstedc/sim/run.sh 200 2 U 5 base200.txt      (rc=0, 43.5s)
+  变体: EXTRA_DEF='-DEIGH_KERNEL_PATH="../../../work/m4-compute-apply-20261016/cannlab-kit/variants/W25-V616-transtile/op_kernel/linalg_eigh.cpp"' \
+        OUT=/tmp/vm3-VP-616-var200b bash work/dstedc/sim/run.sh 200 2 U 5 var200b.txt                (rc=0, 53.4s)
+
+## 结果（修复后）
+  cmp base200.txt var200b.txt → 无差异 (BYTE_IDENTICAL, 2722026 B)
+  md5: base200 = 4a811ba80308dac4d8c66b0a33fcf19d
+       var200b = 4a811ba80308dac4d8c66b0a33fcf19d   ← 相同
+
+## 开发过程中发现并修复的缺陷（留痕）
+  第一版 UB 内转置写成 `ub[a] = ub[b]`：LocalTensor::operator[] 返回 LocalTensor，该赋值只改了临时句柄，
+  实际未写元素 ⇒ dst 区保留旧内容，n=200 dump 的 V 段 40000/40000 全错（首元素 9.51801763e+36 ≈ 未初始化），
+  而 w 段 0/200 全对（dstedc 主链不受影响，精确定位到本函数）。
+  改为 `ub.SetValue(a, ub.GetValue(b))` 后 n=200 字节一致。
+  ⇒ 该 shape 的 diff=0 是本变体数值正确性的**真实鉴别证据**（n=64/128 因 ZBT=-1 不执行转置，无鉴别力）。
+
+## 复现命令（含修复后）
+  cd /home/wzh/go/cannjudge/eigh && bash work/W24-V609-rscan/build.sh work/m4-compute-apply-20261016/cannlab-kit/variants/W25-V616-transtile
+  EXTRA_DEF='-DEIGH_KERNEL_PATH="../../../work/m4-compute-apply-20261016/cannlab-kit/variants/W25-V616-transtile/op_kernel/linalg_eigh.cpp"' \
+    OUT=/tmp/vm3-VP-616-var200b bash work/dstedc/sim/run.sh 200 2 U 5 var200b.txt
+  cmp /tmp/vm3-VP-616-base/base200.txt /tmp/vm3-VP-616-var200b/var200b.txt

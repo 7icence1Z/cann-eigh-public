@@ -1,0 +1,16 @@
+--- /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ /tmp/vm3-VP-607-variant/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:57:44.531507674 +0800
+@@ -322,7 +322,12 @@
+                             AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);
+                             AscendC::WaitFlag<AscendC::HardEvent::S_V>(evS);
+                         }
+-                        AscendC::ReduceSum<float>(ubRed, ubMul, ubWork, (int32_t)len);
++                        // [W33-VP607] X2c：ReduceSum 树形归约换成 for 循环标量累加（单一变量：只改求和）
++                        //   假设：真机上树形归约对 len/对齐敏感 → 标量顺序累加可消除该敏感性。
++                        //   Mul(L316)/S_V 屏障/尾部清零/L326 全栅栏/L327 写 w 全部保持原样。
++                        float acc = 0.0f;
++                        for (uint32_t i = 0; i < len; ++i) { acc += ubMul.GetValue(i); }
++                        ubRed.SetValue(0, acc);
+                         AscendC::PipeBarrier<PIPE_ALL>();
+                         w = tau * ubRed.GetValue(0);
+                     } else {

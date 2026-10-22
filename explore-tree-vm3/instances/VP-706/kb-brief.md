@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`wave:W24:lstsq:w24-l1-sgeqp3` 裁决=采信（info_gain=high）：sgeqp3 36 组模拟 improved=0，35/36 组落 ±1e-4 门禁窗；3.3e-6 误差触发（VP〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W24.json〕；`lstsq:gate-window-probe-6shot` 门禁测绘 6 发定论：ubSol[nk−1]/solution[n*k-1] 取 0/±1/+10/+100/2×原值/4×原值 全部安全（8 case=tot〔Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md〕；`lstsq:no-viable-pass-route` lstsq 当前无可行 Pass 路线：精度（全链/单点 two-float、朴素 sgels、f32 SVD 全族）、结构（扁平函数+单次 InitBuffe〔Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md〕
+- **已排除（24h 内不要再试）**：`wave:W24:VP-601` sgeqp3 列主元 QR 家族否证（f32 复刻，36 组=6 shape×3 seed×两序，cond=1e3）。K0=V228 已与 kernel 对拍。〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W25:VP-611` ISCALE 非 n=50 2% 反号主因：LAPACK 原样常量(SSFMAX 2.2e153/SSFMIN 3e-123)在 f32-hi 域永不触发，输出〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W27:VP-657` 平台 c0 的 pr 在 15:56–16:00 之间由 1.0 变为 0.984375（同一份 V603 代码三次提交一致）⇒ golden 或输入被平台改动〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **未测**：（无命中）
+- 库规模：323 卡 / 106 边

@@ -1,0 +1,44 @@
+--- W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp	2026-10-19 19:31:05.117662985 +0800
++++ W23-V512-sync1/code/op_kernel/linalg_lstsq.cpp	2026-10-20 09:20:22.577459529 +0800
+@@ -333,18 +333,37 @@
+             }
+         }
+         // W20-V228: 列均衡 + 只置 nk-1（干净读数；修正 V61 的 b==3 条件）
++        // W23-V512-sync1: 写回改为「对齐主段 + 尾部独立边」，并把 nk-1 的 SetValue
++        //   与尾部写回绑在同一条显式 S_MTE3→MTE3_S 边上（不依赖编译器跨语句合并）。
++        const uint32_t nkTot = mN * mK;
++        const uint32_t nkAligned = nkTot & ~7u;     // 32B 对齐的 float 个数
++        const uint32_t nkTail = nkTot - nkAligned;  // 0..7，含 nk-1
+         if (b + 1u == mBatch) {
+-            ubSol.SetValue(mN * mK - 1u, 0.0f);
++            ubSol.SetValue(nkTot - 1u, 0.0f);
+         }
+-        // 一次性写 solution（行主序 [n][k]，连续 n*k floats）
+-        {
++        // 主段：nkAligned 个 float（32B 整数倍）
++        if (nkAligned > 0u) {
+             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+-            AscendC::DataCopyExtParams cpS(1, mN * mK * (uint32_t)sizeof(float), 0, 0, 0);
++            AscendC::DataCopyExtParams cpS(1, nkAligned * (uint32_t)sizeof(float), 0, 0, 0);
+             AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);
+             AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+         }
++        // 尾部：独立的 S_MTE3 → DataCopyPad → MTE3_S 完成边（nk-1 在此段）
++        if (nkTail > 0u) {
++            AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::DataCopyExtParams cpT(1, nkTail * (uint32_t)sizeof(float), 0, 0, 0);
++            AscendC::DataCopyPad(mSolGm[solBase + nkAligned], ubSol[nkAligned], cpT);
++            AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++        }
++        // residuals 之前的显式落盘完成边：保证 ubSol 的 S 读不早于 MTE3 写回完成
++        // （b) 点：ubSol.GetValue 纯 Scalar 读，不产生事件；此处把「写回已落 GM」
++        //  升级为对后续阶段的硬边界，即使 evD 被前面的分支复用也不会误放行。）
++        AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++        AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+ 
+         AscendC::PRINTF("P5 sol ok b=%d\n", (int32_t)b);
+         // ---------- 5) residuals（仅 m>n）：Σ_{i=n}^{m-1} (B_i - A_i·X)² ----------

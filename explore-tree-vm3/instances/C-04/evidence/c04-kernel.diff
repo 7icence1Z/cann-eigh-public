@@ -1,0 +1,21 @@
+--- orig.cpp	2026-10-18 13:36:56.861530975 +0800
++++ /tmp/vm3-C-04-lane/variant/code/op_kernel/linalg_lstsq.cpp	2026-10-18 13:36:59.250834148 +0800
+@@ -90,10 +90,14 @@
+         if (blk >= mUsed) {
+             return;
+         }
+-        for (uint32_t b = blk; b < mBatch; b += mUsed) {
+-            AscendC::PRINTF("P1 solve b=%d\n", (int32_t)b);
+-            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
+-            AscendC::PRINTF("P9 done b=%d\n", (int32_t)b);
++        // 显式计数器 while 形态：与 for 语义等价，但把「步长 mUsed 为运行时值」的
++        // 递增从 for-迭代表达式挪到循环体末尾的独立语句，改变编译器生成的代码形态。
++        uint32_t bCur = blk;
++        while (bCur < mBatch) {
++            AscendC::PRINTF("P1 solve b=%d\n", (int32_t)bCur);
++            SolveOne(bCur, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
++            AscendC::PRINTF("P9 done b=%d\n", (int32_t)bCur);
++            bCur += mUsed;
+         }
+     }
+ 

@@ -1,0 +1,15 @@
+diff -ru submit/code/op_kernel/linalg_lstsq.cpp work/W13-V150-divguard/code/op_kernel/linalg_lstsq.cpp
+--- submit/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:47:09.057539512 +0800
++++ work/W13-V150-divguard/code/op_kernel/linalg_lstsq.cpp	2026-10-18 21:45:09.233951571 +0800
+@@ -267,7 +267,10 @@
+                 AscendC::DataCopyPad(ubCol, mWs[colR], cpCol, pad0);
+                 AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                const float xj = ubX.GetValue((uint32_t)jj) / ubCol.GetValue((uint32_t)jj);
++                float rjj = ubCol.GetValue((uint32_t)jj);
++                // W13-V150：对角下溢保护（NaN 传播会把整个解打成垃圾）
++                if (!(rjj > 1e-30f) && !(rjj < -1e-30f)) { rjj = 1e-30f; }
++                const float xj = ubX.GetValue((uint32_t)jj) / rjj;
+                 ubX.SetValue((uint32_t)jj, xj);
+                 for (uint32_t i = 0; i < (uint32_t)jj; ++i) {
+                     ubX.SetValue(i, ubX.GetValue(i) - ubCol.GetValue(i) * xj);

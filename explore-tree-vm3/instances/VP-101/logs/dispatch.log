@@ -1,0 +1,21 @@
+===== 2026-10-18T21:58:46+08:00 dispatch VP-101 =====
+**结论：VP-101 = PASS**（J1–J5 全满足）
+
+产物路径：
+- `/home/wzh/go/verimode3/instances/VP-101/result.json`（`python3 -m json.tool` rc=0）
+- `instances/VP-101/evidence/`：`J1-diff.patch`、`J2-build.log`、`J3-run-batch4.log`、`J3-run-batch2-allwritten.log`、`J4-index-bounds.log`、`j4_index_bounds.py`
+- `instances/VP-101/notes.md`
+
+判据结果：
+
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| J1 diff 单变量 | PASS | `diff -ru submit/code work/W13-V40-b01/code` 仅 **1 个 hunk**、仅 `op_kernel/linalg_lstsq.cpp`；`Process()` 由 `if (blk>=mUsed) return; for(b=blk;b<mBatch;b+=mUsed) SolveOne(b)` 改为 `if (blk!=0) return; if(mBatch>0) SolveOne(0); if(mBatch>1) SolveOne(1)`，与「只算 b=0/b=1（单核）」一致 |
+| J2 编译门禁 | PASS | 变体 wrapper `_tmp_build_W13-V40-b01.sh --build-only`（仅 KERNEL_SRC/KERNEL_DIR 两行异于主脚本，已核 diff）rc=0 |
+| J3 行为自检 | PASS | `--m=32 --n=16 --k=4 --batch=4 --cores=4` 不崩，4 次 attempt 全跑完；`bad_sol=128 == (4-2)*16*4`、`bad_res=8 == (4-2)*4`，P2–P5 只在 b=0/1 出现；全写对照 `--batch=2` → `[summary] PASS`（bad_sol=0，sol_worst_rel=3.53e-06） |
+| J4 UB/越界 | PASS | 静态核算脚本 rc=0：ubSol `max=63<=64`、ubT `max=127<=128`、tCol 系 `max=31<=mp=32`、mWs AT `max=2048<=5120`、sol/res 写末端=容量；变体未改任何 SetValue/DataCopyPad 语句本身 |
+| J5 判读 | PASS | 已写入 result.json：真机 `pr == (batch-2)*n*k`（batch=4 → 128）且 `bad_res == (batch-2)*k` ⇒ 与「多次进入 SolveOne」无关；`pr` 显著更大或 507035/崩溃 ⇒ 锁定该假设 |
+
+纪律核对：未调用提交接口；未修改 `work/`、`submit/`（`find -newermt` 无新文件，diff 与存档 byte 一致）；构建/仿真产物全部隔离在 `/tmp/vm3-VP-101-build*`。成本约 9k tokens，无 STOP。
+===== 2026-10-18T22:00:22+08:00 exit rc=0 =====
+[dispatch] 清理陈旧仿真镜像 648 个

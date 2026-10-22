@@ -1,0 +1,26 @@
+# J2: 行块 DataCopyPad 32B 对齐逐点核对（CB=8）
+# 逐 tile: col0 in 0..n step 8; c in 0..7 (ZB 行 index = col0+c); j in 0..n (ZBT 行)
+
+--- n=200 ---
+1) GM 读起始  gZB[2*(col0+c)*n]  (B)            n=200  PASS; 示例 0 B, 14400 B, 全部 %32==0
+2) GM 读 blockLen = 8n B                      n=200  PASS; 示例 1600 B, 1600 B, 全部 %32==0
+3) UB 读缓冲起始 2*(c*n) floats  (B)              n=200  PASS; 示例 0 B, 1600 B, 全部 %32==0
+4) GM 写起始  gZBT[2*(j*n+col0)] (B)            n=200  PASS; 示例 0 B, 1664 B, 全部 %32==0
+5) GM 写 blockLen = 2*CB*4 = 64 B             n=200  PASS; 示例 64 B, 64 B, 全部 %32==0
+6) UB 写缓冲起始 (dstBase+2*j*CB)(B)              n=200  PASS; 示例 12800 B, 12864 B, 全部 %32==0
+7) UB 需求 4*CB*n = 6400 floats (25600 B) vs Bkt=6800 floats (27200 B): PASS
+8) 写 blockLen 32B 整数倍: True; 读 blockLen 32B 整数倍: True
+9) 兜底分支: n%CB = 0 (n%8==0 → 走 DMA 路径)
+
+--- n=256 ---
+1) GM 读起始  gZB[2*(col0+c)*n]  (B)            n=256  PASS; 示例 0 B, 18432 B, 全部 %32==0
+2) GM 读 blockLen = 8n B                      n=256  PASS; 示例 2048 B, 2048 B, 全部 %32==0
+3) UB 读缓冲起始 2*(c*n) floats  (B)              n=256  PASS; 示例 0 B, 2048 B, 全部 %32==0
+4) GM 写起始  gZBT[2*(j*n+col0)] (B)            n=256  PASS; 示例 0 B, 2112 B, 全部 %32==0
+5) GM 写 blockLen = 2*CB*4 = 64 B             n=256  PASS; 示例 64 B, 64 B, 全部 %32==0
+6) UB 写缓冲起始 (dstBase+2*j*CB)(B)              n=256  PASS; 示例 16384 B, 16448 B, 全部 %32==0
+7) UB 需求 4*CB*n = 8192 floats (32768 B) vs Bkt=8704 floats (34816 B): PASS
+8) 写 blockLen 32B 整数倍: True; 读 blockLen 32B 整数倍: True
+9) 兜底分支: n%CB = 0 (n%8==0 → 走 DMA 路径)
+
+结论: 全部对齐约束 PASS

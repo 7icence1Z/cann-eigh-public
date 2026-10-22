@@ -1,0 +1,33 @@
+===== 2026-10-18T16:56:45+08:00 dispatch W10-C3 =====
+## 结论
+
+**verdict = INCONCLUSIVE**（门禁判据全部满足，但对“scalar→MTE3 同步缺失是根因”这一假设，本地仿真没有区分度，按纪律不猜 PASS）。
+
+产物已落盘：
+- `instances/W10-C3/result.json`（JSON 校验通过）
+- `instances/W10-C3/notes.md`
+- `instances/W10-C3/evidence/`（diff、compliance、forbidden、变体/基线 4 份构建日志）
+
+## 判据逐条结果
+
+| # | 判据 | 结果 |
+|---|---|---|
+| 1 | 差异审查 | ✅ 仅 1 行新增 `AscendC::PipeBarrier<PIPE_ALL>();`，第 284 行，位于 `S_MTE3` Set/WaitFlag 之后、solution `DataCopyPad` 之前 |
+| 2 | 合规 | ✅ `compliance_check.py` rc=0，规则 1/2/3 全 0 违规 |
+| 3 | 编译+运行 | ✅ `$V` 实跑：b3/b4 日志均含 `[3/3] 运行`，`error:`/`undefined reference` 计数 0，两档 `[summary] PASS` |
+| 4 | 禁项 | ✅ `grep -c SyncAll` = 0（全文仅 1 处 PipeBarrier） |
+| 5 | 落盘 | ✅ result.json + notes.md + evidence/ |
+
+对拍数值：
+- 变体 b3 `sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0 res_worst_rel=1.718e-07` → PASS
+- 变体 b4 `sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0 res_worst_rel=2.408e-07` → PASS
+
+## 判 INCONCLUSIVE 而非 PASS 的理由
+
+补跑基线对照 `build_and_check.sh submit w10c3base`：基线两档同样 PASS，且 `sol_worst_rel`/`res_worst_rel` 与变体**逐位相同**。cpu_sim 是单核顺序执行，`SetFlag/WaitFlag` 的乱序竞态在仿真中不体现，因此“加 barrier 后 PASS”不能归因于根因修复——**该环境对这条假设无区分度**，需上板或竞态敏感测试才能判定。
+
+## 另外发现的两个坑
+
+1. 任务书执行入口的 `V=/home/wzh/go/cannjudge/lstsq/work/C3-barrier-solwrite` **不存在**，实际目录是 `work/W10-C3-barrier-solwrite`（缺 `W10-` 前缀），我按实际路径执行并已写进 evidence。
+2. 16:54 的旧 `W10C3-*.log` 是 `AscendC::PIPE_ALL` 写法的编译失败记录（`PIPE_ALL` 是 tikicpulib 全局枚举），变体 16:56 已修正为 `PIPE_ALL`。旧日志我以 `build-stale-1654-*.log` 名义保留，避免误当现行证据。
+===== 2026-10-18T17:00:33+08:00 exit rc=0 =====

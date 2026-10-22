@@ -1,0 +1,42 @@
+{
+  "vp": "VP-616",
+  "verdict": "FAIL",
+  "evidence": [
+    "J1: TransposeGm 定义 submit/code/op_kernel/linalg_eigh.cpp:2521-2528（md5 936c99bc07bfcf0d9e929e7e260d529c），唯一调用点 L2780 `if (ZBT >= 0 && t.gm != nullptr) TransposeGm(t.gm, ZB, ZBT, n);`；n^2 次迭代 × (2 GM 读 + 2 GM 写) = 4n^2 次 GM 标量访问：n=200 → 160000，n=256 → 262144（evidence/j1_transpose_locate.txt）",
+    "J1 关键约束: n>200 在 L2860 `if (n > 200) { return; }` 直接返回 ⇒ n=256 的 4n^2=262144 路径在 submit/code 上不执行（n=200 是唯一执行的平台 shape）",
+    "J1 基底冲突: variants/safe128（任务书指定基底）中 `grep -c TransposeGm` = 0，且 L2707 为 `n > 128 → return` ⇒ 指定基底上该函数与 4n^2 标量转置均不存在，变体只能以 submit/code（N200OPT，无 gm-ub-cache，grep ubLo/ubHi=0）为父",
+    "J2: 变体 work/m4-compute-apply-20261016/cannlab-kit/variants/W25-V616-transtile/（CB=8 列块：ZB 行整行 DMA→UB(8n B/行) + UB 内标量转置 + ZBT 行分段 DMA 写回(64 B/行)），diff 70 行（+47/-7）≤80，见 evidence/j2_diff.patch",
+    "J2 对齐逐点核验（evidence/j2_align_check.txt）：n=200/256 下 GM 读偏移 8n(col0+c) B=1600/2048 倍数、读 blockLen 8n=1600/2048 B、GM 写偏移 8(jn+col0) B、写 blockLen 64 B、UB 偏移 8nc B 与 12800+64j B 全部 %32==0 PASS；UB 需求 4·CB·n=6400 floats(25600 B) ≤ Bkt 6800 floats(27200 B) PASS；n%8!=0 走原标量兜底（逐位等价）",
+    "J3: 语法编译 rc=0 —— `bash work/W24-V609-rscan/build.sh work/.../W25-V616-transtile` → `OK kernel syntax` / `OK host syntax`（evidence/j2_build.log）",
+    "J3: 本地 CPU 域 dump 对比（run.sh，EXTRA_DEF 切变体，不改 submit）：n=64 `bash work/dstedc/sim/run.sh 64 1 U 5` 基底 vs 变体 sim_out.txt → cmp 无差异，md5 均 2fee7147c61ba663a6e6378988d1d6b4（BYTE_IDENTICAL）；n=128 base128.txt vs var128.txt → cmp 无差异（BYTE_IDENTICAL, 555915 B）",
+    "J3 鉴别力说明: n=64/128 时 ZBT=-1、TransposeGm 不被调用 ⇒ 该两 shape 的 diff=0 不能区分新旧实现；有鉴别力的 shape 是 n=200（ZBT>=0 才执行转置）",
+    "J4: 预期 time 表（n=200 单 case，锚点 CHANGELOG.md:912 safe200 整批 331s ⇒ 两 case 各约 75 s）：基底 75000 ms；变体 73500~74984 ms（-2.0%~-0.02%）；假设要求 ≤69000 ms（-8%）。反解上界：dstedc 主链 8.0e6 次 GM 标量全归因 75 s ⇒ 9.4 us/次，TransposeGm 160000 次 ⇒ ≤1.50 s = 2.0%；达 8% 需单次 37.5 us（>10^4 cycles），物理不可能（evidence/j4_time_model.txt）",
+    "J4 falsifies: 实测下降 <8%（按上界模型必然触发）⇒ 假设「4n^2 是 backtransform 主要搬运开销」被否证；对齐不足（n%8≠0）+ n>200 不执行亦判负",
+    "J3 鉴别力补充（n=200，唯一真正执行 TransposeGm 的 shape）：基底 base200.txt vs 变体 var200b.txt `cmp` → **BYTE_IDENTICAL**（2722026 B，md5 均 4a811ba80308dac4d8c66b0a33fcf19d）⇒ 行块 DMA 转置与标量转置逐位等价（evidence/j3_sim_200_diff.txt）",
+    "J3 开发留痕：首版把 UB 内转置写成 `ub[a]=ub[b]`（LocalTensor::operator[] 返回句柄，元素未写）→ n=200 dump 的 V 段 40000/40000 全错而 w 段 0/200 全对，精确定位到本函数；改 `ub.SetValue(a, ub.GetValue(b))` 后 diff=0。说明该 diff 检验有真实鉴别力（非假阳性）",
+    "J3 局限：n=64/128 上 ZBT=-1、TransposeGm 不被调用，故这两 shape 的 diff=0 无鉴别力；只有 n=200 的 diff=0 可作数值等价证据。n=256 在 submit/code 上 L2860 return，无法验证",
+    "J5: 不产 submit-candidate（J4 预判收益 ≤2.0% ≪ 8% 硬阈值，且 n=200 真机墙 75 s 无法用 160000 次标量访问解释）"
+  ],
+  "artifacts": [
+    "instances/VP-616/evidence/j1_transpose_locate.txt",
+    "instances/VP-616/evidence/j2_diff.patch",
+    "instances/VP-616/evidence/j2_align_check.txt",
+    "instances/VP-616/evidence/j2_build.log",
+    "instances/VP-616/evidence/j3_sim_128_base.log",
+    "instances/VP-616/evidence/j3_sim_128_var.log",
+    "instances/VP-616/evidence/j3_sim_64_var.log",
+    "instances/VP-616/evidence/j4_time_model.txt",
+    "work/m4-compute-apply-20261016/cannlab-kit/variants/W25-V616-transtile/op_kernel/linalg_eigh.cpp",
+    "instances/VP-616/evidence/j3_sim_200_diff.txt",
+    "instances/VP-616/evidence/j3_sim_200_var_fixed.log"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "基底冲突是本轮最大发现：任务书给的 variants/safe128 里根本没有 TransposeGm（0 处）且 n>128 直接 return，假设描述的 4n^2 标量转置只存在于 submit/code（N200OPT）。变体因此以 submit/code 为父（未改 submit，用 instantiate.cpp 的 EIGH_KERNEL_PATH 切换编译）。变体本身正确（编译 rc=0、n=200 字节一致、对齐全 PASS），但 n=200 单 case 75 s 下 160000 次 GM 标量按 9.4 us/次上界仅值 1.50 s = 2.0% ≪ 8% 阈值，故判 FAIL。",
+  "exploration": {
+    "node_id": "eigh:w25-e11-transpose-tile",
+    "parent": "eigh:w24-e4-r-scan",
+    "status": "dead_end",
+    "summary": "TransposeGm(submit/code L2521)=4n² 次 GM 标量(n=200:160000)，改行块 DataCopyPad(CB=8：ZB 行 8n B→UB、UB 内转置、ZBT 行 64 B 写回；diff 70 行；对齐/编译 OK；n=200 dump 字节一致)。收益否证：n=200 单 case 75 s 下按 9.4 us/次上界仅 1.50 s=2.0%≪8%，达 8% 需 37.5 us/次，不可能 ⇒ dead_end。基底 safe128 无 TransposeGm(>128 return)，n=256 L2860 return，n=200 才执行。",
+    "card": "explore/eigh/w25-e11-transpose-tile.md"
+  }
+}

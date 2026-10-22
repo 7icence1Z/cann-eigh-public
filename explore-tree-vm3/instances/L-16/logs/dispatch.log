@@ -1,0 +1,70 @@
+===== 2026-10-18T09:20:40+08:00 dispatch L-16 =====
+===== 2026-10-18T10:16:58+08:00 dispatch L-16 =====
+===== 2026-10-18T10:21:26+08:00 exit rc=1 =====
+[dispatch] 清理转储 7.3G  /tmp/vm3-L-16/build/npuchk
+===== 2026-10-18T10:21:38+08:00 dispatch L-16 =====
+===== 2026-10-18T10:26:07+08:00 exit rc=1 =====
+===== 2026-10-18T10:26:08+08:00 dispatch L-16 =====
+===== 2026-10-18T10:30:37+08:00 exit rc=1 =====
+===== 2026-10-18T11:45:23+08:00 dispatch L-16 =====
+## 结论
+
+**L-16 判定：FAIL**（`/home/wzh/go/verimode3/instances/L-16/result.json` 已保存并校验为合法 JSON）
+
+**核心事实：假设本身成立，但判据 3 字面不满足。**
+
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| 1) 零列 → NaN/Inf | ✅ | 原始 kernel `--m=16 --n=8 --k=1 --zerocol=3` → `sol_nan_inf=4/8 res_nan_inf=1/1`，`sol=-nan -nan -nan inf`；`--m=32 --n=16 --k=4 --zerocol=0` → `4/64 4/4`，`-inf inf -inf inf` |
+| 2) alpha==0 分支修法 | ✅ | `linalg_lstsq.cpp:187/244/267` 三处：`zeroCol` 显式跳过 Householder、R 对角显式置 0、回代 `djj==0 → x_j=0`；修后零列两例 `nf=0` 且 PASS（margin 0.003 / 0.016） |
+| 3) 修法后 12 档仍 PASS | ❌ | `batch12.sh` ⇒ **9 PASS / 3 FAIL**（G3a 768×384、G3b 512×256、B_n1 64×1） |
+
+**根因修正（重要）**：假设文字里的 "beta=inf" 不出现——`if (vtv > 0.0f)` 已挡住 `beta=2/vtv`。真正的 NaN 来自回代 `x_j = ubX[j] / R[j][j] = x/0`，随后 `inf*0` 污染上三角行。
+
+**判据 3 的归因（不影响 FAIL 判定，但必须说清）**：
+- 完全未改动的 pristine 树跑 G3b：`sol_worst_rel=1.000e+00 margin=9920.606 bad_sol=1024`，与 orig、fixed **三棵树逐位相同**；G3a 同样逐位相同。
+- orig 与 fixed 的 12 档 `[result]` 去掉 `wall_ms` 后 **12/12 逐字一致**（`evidence/regression-compare.json`）⇒ 修法零回归。
+- B_n1 是已知 `DataCopyPad` 128B > 64B 越界；n≥256 档 solution 写回静默失效是 **v6 基线既有缺陷**（notes 7.2 的 12/12 记录对应含迭代精化的 v2）。
+
+**产物**：`result.json`（10 条 evidence + 17 个 artifacts）、`evidence/`（原始日志、kernel/harness diff、12 档汇总 JSON、对比脚本）、`notes.md`（8 条）。未提交平台、未改源树或其它实例目录，STOP 文件全程不存在。
+
+复现入口：`bash /tmp/vm3-L-16/batch12.sh`、`bash /tmp/vm3-L-16/run_case.sh /tmp/vm3-L-16/build-fixed/app_cpu <cwd> --m=16 --n=8 --k=1 --zerocol=3 --retries=1`。
+===== 2026-10-18T11:55:00+08:00 exit rc=0 =====
+[dispatch] 清理转储 772K  /tmp/vm3-L-16/run-fixed-zc/npuchk
+[dispatch] 清理转储 80K  /tmp/vm3-L-16/run-orig-12/B_m1n1/npuchk
+[dispatch] 清理转储 1.1G  /tmp/vm3-L-16/run-orig-12/G3b/npuchk
+[dispatch] 清理转储 102M  /tmp/vm3-L-16/run-orig-12/B_cond1e3/npuchk
+[dispatch] 清理转储 1.1G  /tmp/vm3-L-16/run-orig-12/G3a/npuchk
+[dispatch] 清理转储 132K  /tmp/vm3-L-16/run-orig-12/B_n1/npuchk
+[dispatch] 清理转储 97M  /tmp/vm3-L-16/run-orig-12/B_square/npuchk
+[dispatch] 清理转储 43M  /tmp/vm3-L-16/run-orig-12/B_k1/npuchk
+[dispatch] 清理转储 102M  /tmp/vm3-L-16/run-orig-12/G2b/npuchk
+[dispatch] 清理转储 4.6M  /tmp/vm3-L-16/run-orig-12/G1/npuchk
+[dispatch] 清理转储 456M  /tmp/vm3-L-16/run-orig-12/B_k64/npuchk
+[dispatch] 清理转储 90M  /tmp/vm3-L-16/run-orig-12/B_batch3/npuchk
+[dispatch] 清理转储 293M  /tmp/vm3-L-16/run-orig-12/G2a/npuchk
+[dispatch] 清理转储 1.1G  /tmp/vm3-L-16/probe-n256/npuchk
+[dispatch] 清理转储 1.1G  /tmp/vm3-L-16/run-pristine-g3b/npuchk
+[dispatch] 清理转储 4.3M  /tmp/vm3-L-16/run-orig-zc3/npuchk
+[dispatch] 清理转储 1.1G  /tmp/vm3-L-16/run-orig-g3a/npuchk
+[dispatch] 清理转储 4.3M  /tmp/vm3-L-16/run-fixed-zc3/npuchk
+[dispatch] 清理转储 772K  /tmp/vm3-L-16/run-orig-zc2/npuchk
+[dispatch] 清理转储 1.1G  /tmp/vm3-L-16/run-orig-g3b/npuchk
+[dispatch] 清理转储 132K  /tmp/vm3-L-16/run-orig-bn1/npuchk
+[dispatch] 清理转储 772K  /tmp/vm3-L-16/run-fixed-zc2/npuchk
+[dispatch] 清理转储 832K  /tmp/vm3-L-16/run-orig-base/npuchk
+[dispatch] 清理转储 772K  /tmp/vm3-L-16/run-orig-zc/npuchk
+[dispatch] 清理转储 1.1G  /tmp/vm3-L-16/probe-g3b-k1/npuchk
+[dispatch] 清理转储 1.1G  /tmp/vm3-L-16/run-fixed-g3b/npuchk
+[dispatch] 清理转储 80K  /tmp/vm3-L-16/run-fixed-12/B_m1n1/npuchk
+[dispatch] 清理转储 1.1G  /tmp/vm3-L-16/run-fixed-12/G3b/npuchk
+[dispatch] 清理转储 103M  /tmp/vm3-L-16/run-fixed-12/B_cond1e3/npuchk
+[dispatch] 清理转储 1.1G  /tmp/vm3-L-16/run-fixed-12/G3a/npuchk
+[dispatch] 清理转储 132K  /tmp/vm3-L-16/run-fixed-12/B_n1/npuchk
+[dispatch] 清理转储 97M  /tmp/vm3-L-16/run-fixed-12/B_square/npuchk
+[dispatch] 清理转储 43M  /tmp/vm3-L-16/run-fixed-12/B_k1/npuchk
+[dispatch] 清理转储 103M  /tmp/vm3-L-16/run-fixed-12/G2b/npuchk
+[dispatch] 清理转储 4.6M  /tmp/vm3-L-16/run-fixed-12/G1/npuchk
+[dispatch] 清理转储 456M  /tmp/vm3-L-16/run-fixed-12/B_k64/npuchk
+[dispatch] 清理转储 90M  /tmp/vm3-L-16/run-fixed-12/B_batch3/npuchk
+[dispatch] 清理转储 294M  /tmp/vm3-L-16/run-fixed-12/G2a/npuchk

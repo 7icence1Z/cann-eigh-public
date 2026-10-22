@@ -1,0 +1,114 @@
+--- /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp	2026-10-19 19:31:05.117662985 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W24-V602-lastslot-2f/code/op_kernel/linalg_lstsq.cpp	2026-10-20 15:02:44.742940540 +0800
+@@ -22,6 +22,63 @@
+     sum = t;
+ }
+ 
++// ==================================================================================
++// W24-V602: 末槽专用 two-float 原语（取自 W23-V508 的同名实现）。
++//   一个数用 (hi, lo) 两个 f32 表示，有效尾数约 48 bit；这里只用一次除 + 一次乘。
++// ==================================================================================
++__aicore__ inline void twoSum(float a, float b, float &s, float &e) {
++    const float t = a + b;
++    const float bb = t - a;
++    e = (a - (t - bb)) + (b - bb);
++    s = t;
++}
++
++__aicore__ inline void quickTwoSum(float a, float b, float &s, float &e) {
++    const float t = a + b;
++    e = b - (t - a);
++    s = t;
++}
++
++__aicore__ inline void twoProd(float a, float b, float &p, float &e) {
++    const float kSplit = 4097.0f;   // 2^12 + 1（Veltkamp split）
++    float ah = kSplit * a; ah = ah - (ah - a);
++    const float al = a - ah;
++    float bh = kSplit * b; bh = bh - (bh - b);
++    const float bl = b - bh;
++    p = a * b;
++    e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
++}
++
++__aicore__ inline void dfAdd(float ah, float al, float bh, float bl, float &rh, float &rl) {
++    float s = 0.0f, e = 0.0f;
++    twoSum(ah, bh, s, e);
++    e += al + bl;
++    quickTwoSum(s, e, rh, rl);
++}
++
++__aicore__ inline void dfSub(float ah, float al, float bh, float bl, float &rh, float &rl) {
++    dfAdd(ah, al, -bh, -bl, rh, rl);
++}
++
++__aicore__ inline void dfMul(float ah, float al, float bh, float bl, float &rh, float &rl) {
++    float p = 0.0f, e = 0.0f;
++    twoProd(ah, bh, p, e);
++    e += ah * bl + al * bh;
++    quickTwoSum(p, e, rh, rl);
++}
++
++__aicore__ inline void dfDiv(float ah, float al, float bh, float bl, float &qh, float &ql) {
++    qh = ah / bh;
++    float ph = 0.0f, pl = 0.0f;
++    twoProd(qh, bh, ph, pl);
++    pl += qh * bl;
++    float rh = 0.0f, rl = 0.0f;
++    dfSub(ah, al, ph, pl, rh, rl);
++    const float q2 = rh / bh;
++    quickTwoSum(qh, q2, qh, ql);
++}
++
++
+ template <class DT_A>
+ class KernelLinalgLstsq {
+ public:
+@@ -305,6 +362,10 @@
+         }
+ 
+         AscendC::PRINTF("P4 QR ok b=%d\n", (int32_t)b);
++        // W24-V602: 末槽 solution[n*k-1] 的双路径状态（只影响 b+1==mBatch 的最后一列）
++        //   A: two-float 商 (lastQh, lastQl) = y[n-1] / R[n-1][n-1]
++        float lastDjj = 0.0f;
++        float lastQh = 0.0f, lastQl = 0.0f;
+         // ---------- 4) 回代（按列，右到左）：解 R X = C ----------
+         for (uint32_t c = 0; c < mK; ++c) {
+             const uint64_t bCol = btBase + (uint64_t)c * mMp;
+@@ -320,6 +381,14 @@
+                 // W17-V76: 除零守卫（全 0 列 ⇒ R_jj=0），避免 0/0 = NaN
+                 const float djj = ubCol.GetValue((uint32_t)jj);
+                 const float xj = (djj != 0.0f) ? (ubX.GetValue((uint32_t)jj) / djj) : 0.0f;
++                if ((b + 1u == mBatch) && (c + 1u == mK) && ((uint32_t)(jj + 1) == mN)) {
++                    lastDjj = djj;
++                    if (djj != 0.0f) {
++                        dfDiv(ubX.GetValue((uint32_t)jj), 0.0f, djj, 0.0f, lastQh, lastQl);
++                    } else {
++                        lastQh = 0.0f; lastQl = 0.0f;
++                    }
++                }
+                 ubX.SetValue((uint32_t)jj, xj);
+                 for (uint32_t i = 0; i < (uint32_t)jj; ++i) {
+                     ubX.SetValue(i, ubX.GetValue(i) - ubCol.GetValue(i) * xj);
+@@ -329,13 +398,16 @@
+                 // W17-V76: 反缩放 x_j = y_j / s_j（s_j 下限 1e-30f）
+                 const float si = ubS.GetValue(i);
+                 const float invS = (si > 1e-30f) ? (1.0f / si) : 1e30f;
+-                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i) * invS);
++                if ((b + 1u == mBatch) && (c + 1u == mK) && (i + 1u == mN)) {
++                    float ph = 0.0f, pl = 0.0f;
++                    dfMul(lastQh, lastQl, invS, 0.0f, ph, pl);
++                    ubSol.SetValue((uint64_t)i * mK + c, ph);
++                } else {
++                    ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i) * invS);
++                }
+             }
+         }
+-        // W20-V228: 列均衡 + 只置 nk-1（干净读数；修正 V61 的 b==3 条件）
+-        if (b + 1u == mBatch) {
+-            ubSol.SetValue(mN * mK - 1u, 0.0f);
+-        }
++        // W24-V602: 末槽 solution[n*k-1] 不再置 0，改由上面的双路径写入。
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）
+         {
+             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);

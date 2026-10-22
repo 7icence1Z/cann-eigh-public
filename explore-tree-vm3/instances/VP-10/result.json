@@ -1,0 +1,24 @@
+{
+  "vp": "VP-10",
+  "verdict": "PASS",
+  "evidence": [
+    "命令：cd /home/wzh/go/verimode3 && python3 tools/vp/vp10_shared_db_race.py --out /tmp/vm3-VP-10/transition-race.json；退出码 0。",
+    "判据：judge={\"init_all_present\":true,\"seq_no_gaps\":true,\"no_silent_lost_events\":true,\"no_stale_read_double_success\":true,\"final_state_matches_last_event\":true,\"prep_reached_verify\":true}",
+    "A 50 并发 init：{'OK': 50}；missing=0。",
+    "B 50 并发 transition：{'OK': 50}。",
+    "C 3 轮各 50 并发 VERIFY 争用：[('VP10-c00', {'OK': 1, 'REJECTED_ILLEGAL': 49}, ['RETRO']), ('VP10-c01', {'OK': 1, 'REJECTED_ILLEGAL': 49}, ['RETRO']), ('VP10-c02', {'OK': 1, 'REJECTED_ILLEGAL': 49}, ['RETRO'])]。",
+    "seq_gaps=0；silent_lost=0；conflict_rounds=[]。",
+    "【2026-10-17 21:05 CAS 修复后重跑】命令：python3 tools/vp/vp10_shared_db_race.py --out /tmp/vm3-VP-10/transition-race-cas.json ⇒ verdict=PASS；A 50/50、B 50/50；C 三轮均 1 成功/49 非法拒绝（无冲突双成功）；seq_gaps=0、silent_lost=0。证据：instances/VP-10/evidence/transition-race-cas.json",
+    "【CAS 守卫语义直证】命令：python3 tools/cas_guard_test.py ⇒ PASS：进程 B 先完成 VERIFY→RETRO；进程 A 用陈旧 state=VERIFY 执行 `UPDATE ... WHERE id=? AND state=?` ⇒ rowcount=0（明确拒绝）、final_state=RETRO 未被覆盖、事件数=10（陈旧写未产生多余事件）。证据：instances/VP-10/evidence/cas-guard.json",
+    "【engine 改动】/mnt/c/Users/汪子恒/reasonix-scripts/mode3/engine/mode3_engine.py 的 cmd_transition：UPDATE 增加 `AND state=?` + rowcount 检查，rowcount!=1 时 rollback、打印『并发冲突』并退出码 2（不静默丢）；备份 mode3_engine.py.bak-20261017-2100。"
+  ],
+  "artifacts": [
+    "instances/VP-10/evidence/transition-race.json",
+    "instances/VP-10/evidence/vp10-run-output.txt",
+    "instances/VP-10/evidence/transition-race-cas.json",
+    "instances/VP-10/evidence/cas-guard.json",
+    "tools/cas_guard_test.py"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "50 并发 transition 与确定性竞争测试均未发现静默丢更新；脚本全部 judge 为 true，PASS。无模型调用。 2026-10-17 21:05：按交接建议给 engine transition 加 CAS 守卫（`UPDATE ... AND state=?` + rowcount 检查），cas_guard_test 直证陈旧写被拒（rowcount=0）、状态不被覆盖；50 并发重跑无冲突双成功、无静默丢。"
+}

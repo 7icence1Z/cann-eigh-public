@@ -1,0 +1,119 @@
+{
+ "query": "VP-702 VP-702 A2 · 只去加法补偿（tsum_add→纯 f32，tsum_mul 保留 Dekker） 偏差主要来自 TwoSum 的补偿项（加法路径），而非 TwoProduct；只去 tsum_add 就足以让 nk-1 命中 golden 除公共判据外：只改 tsum_add 函数体（tsum_mul 原样保留）；evidence/diff.patch 只有 1 个 hunk；与 VP-701 的源码 diff 必须只在 tsum_mul 一处不同（cmp 证明）。\n1) 变体目录 /home/wzh/go/cannjudge/lstsq/work/W34-VP-702-de-2f-add-only/code 存在，且 `diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /home/wzh/go/cannjudge/lstsq/work 基线 /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code；只改第 19-23 行 tsum_add → `sum += x; comp = 0.0f;`。\n变体落 /home/wzh/go/cannjudge/lstsq/work/W34-VP-702-de-2f-add-only/code。\n与 VP-701 互为二分：若 ",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W23:g03-lapack-order",
+   "claim": "裁决=采信（info_gain=mid）：去 tsum_add 的朴素 LAPACK 顺序使 nk-1 误差 ×2.6~4.6、失配元素 ×2.9~7 ⇒ 当前 TwoSum 补偿是有效精度来源；下一步：关闭「按 LAPACK 顺序重写」线",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W23.json",
+     "line": null
+    }
+   ],
+   "score": 0.0968,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W23:VP-509",
+   "claim": "把 nk-1 置 0 改为『原值×kLastScale』：4 变体各改 1 行 + 1 constexpr，除 nk-1 外 solution 逐位一致，nk-1 与 f32(原值×f32(系数)) bit 精确相等（首版 double 系数 1 ULP 假差异已修正）；residual[k-1] 连带变化（定义决定，判读表列 total−2 分支）。建议 s110→s090 两发二分，全不命中再走 ±1e-3/±1e-2。平台最终结论：nk-1 侧全安全、无 pr 收益。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 80
+    }
+   ],
+   "score": 0.0656,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:VP-602",
+   "claim": "只对 solution[nk-1] 走 two-float（dfDiv+dfMul），其余 f32：8 shape（至 384×192，含 batch=2）实测 nk-1 与纯 f32 逐位相同，Δ=0，非 nk-1 元素 bit diff=0；tol=2.7e-3…5.3e-2，可改变量是容差的 0 倍。误差主体来自 C 继承（VP-502：C 96%/对角 2.15%/除法 0%），单点 two-float 无法推进容差窗，8 个 total−1 不会变 total；A≡V228 去置 0，真机为原值→整 case 0，负收益。强化 lstsq:no-viable-pass-route。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 41
+    }
+   ],
+   "score": 0.0645,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W23:VP-507",
+   "claim": "A 列更新单点 two-float 补偿否证：两 shape 上 nk-1 margin 一降一升（0.0043→0.0014、0.0036→0.0053），每个 case 100-150 个非 nk-1 元素变差，cond=1e4 的 192x96 上 PASS(0.359)→FAIL(7.158)。死因：补偿只在单次乘积内有效，每次 3a 结束仍 f32 写回 GM、下一列 f32 读回（跨列被重新量化）；反射器 v 仍为 f32。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 78
+    }
+   ],
+   "score": 0.0672,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W23:VP-503",
+   "claim": "去 tsum_add 补偿的 LAPACK 朴素顺序（K1）使 nk-1 误差上升：消融量化 rel ×2.6~4.6、失配元素 ×2.9~7；dlarfg 的 tau/不单位化 v 近中性 ⇒ 『朴素顺序更接近 golden』否证。K1 仅在与其同构的 G3 上误差为 0（循环论证）。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 74
+    }
+   ],
+   "score": 0.0656,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:VP-614",
+   "claim": "eigh n=200 分块变体 W25-V614-n200tile 打包为 gate 候选：底 vN200opt(936c99bc)+R=80 行块搬，diff 5 hunk、数值核心零改动；tridiag DMA 59,697→1,068，batch 总 60,147→1,482(40.6×)，UB 179,328B；编译 rc=0、compliance 0 违规；b=1 seed=5 pr_V=1.0(0/40000)、seed=1 0.995075 同基线⇒块搬不改数值。整批预期 405-420s 超 181-412s 墙，真机 12/12 Fail⇒关闭 tridiag DMA 线。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 53
+    }
+   ],
+   "score": 0.0609,
+   "transfer": null
+  }
+ ],
+ "untested": [],
+ "conflicts": [],
+ "neighbours": [],
+ "kb": {
+  "cards": 323,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 9,
+  "refuted": 3,
+  "untested": 0,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

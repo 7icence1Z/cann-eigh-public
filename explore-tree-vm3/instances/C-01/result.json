@@ -1,0 +1,28 @@
+{
+  "vp": "C-01",
+  "verdict": "PASS",
+  "evidence": [
+    "判据1 落点：cp -r /home/wzh/go/cannjudge/lstsq/work/v13-mixguard/code /tmp/vm3-C-01-lane/variant/code；改动仅 code/op_kernel/linalg_lstsq.cpp 两处（文件作用域宏 LSTSQ_STEP + Process() 调用点），diff -u 结果 +18/-1（19 行改动），见 evidence/diff_u.patch",
+    "判据1 宏定义：L28-37 `#define LSTSQ_STEP(B) do { const uint32_t stepB = (B); if (stepB < mBatch) { AscendC::PRINTF(\"P1 solve b=%d\\n\", (int32_t)stepB); SolveOne(stepB, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); AscendC::PRINTF(\"P9 done b=%d\\n\", (int32_t)stepB); } } while (0)`",
+    "判据1 调用点：linalg_lstsq.cpp L106-109 `LSTSQ_STEP(blk); LSTSQ_STEP(blk + mUsed); LSTSQ_STEP(blk + 2u*mUsed); LSTSQ_STEP(blk + 3u*mUsed);`，L111 兜底 `for (uint32_t b = blk + 4u*mUsed; b < mBatch; b += mUsed)` 循环体内仍为 P1 PRINTF + SolveOne + P9 PRINTF（L112-114）",
+    "判据1b：grep -c \"PRINTF\" /tmp/vm3-C-01-lane/variant/code/op_kernel/linalg_lstsq.cpp => 9（基线 7，要求 >=7）；diff 不含 tsum_add/alpha/beta/回代/residuals 任一行的删除或修改（唯一删除行是原 for 循环头，-1 行），数值算法零改动",
+    "判据2：cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py /tmp/vm3-C-01-lane/variant/code => rc=0，输出『✓ 提交红线（规则1+规则2）0 违规，可提交。』『规则1: 0 / 规则2: 0 / 规则3: 0』（evidence/compliance.log）",
+    "判据3 (b4)：bash /tmp/vm3-lane/build_and_check.sh /tmp/vm3-C-01-lane/variant c01 => `[c01/b4] rc=0 [result] attempt=1 wall_ms=194.9 sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0 res_worst_rel=2.408e-07 margin=0.001 bad_res=0 => PASS`（evidence/c01-b4.log）",
+    "判据3 (b3)：同上 => `[c01/b3] rc=0 [result] attempt=1 wall_ms=400.6 sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0 res_worst_rel=1.718e-07 margin=0.001 bad_res=0 => PASS`（evidence/c01-b3.log）",
+    "判据3 覆盖核对：grep \"P1 solve\" c01-b4.log => 4 行 b=1,2,3,0（各一次）；c01-b3.log => 3 行 b=1,2,0（各一次）；grep -c \"P9 done\" => b4=4、b3=3；无重复处理、无遗漏 batch",
+    "判据4：写 /tmp/vm3-C-01-lane/variant/CHANGELOG.md（2535 B），含改动摘要（+18/-1）、两档结果原文、真机预期信号（每 batch 一次 P1/P9，b 覆盖 [0,batch)）、falsifies（真机 pr 不变则可排除『仅拆成 4 个独立调用点』这一结构变换，但不能排除 batch>=4*mUsed 的兜底循环路径）",
+    "边界：未调用任何平台提交脚本/接口；写入范围仅 /home/wzh/go/verimode3/instances/C-01/ 与 /tmp/vm3-C-01-lane/、/tmp/vm3-lane/（共享 lane 日志）；STOP 文件不存在（ls /home/wzh/go/verimode3/STOP => rc=2）"
+  ],
+  "artifacts": [
+    "instances/C-01/result.json",
+    "instances/C-01/notes.md",
+    "instances/C-01/evidence/diff_u.patch",
+    "instances/C-01/evidence/compliance.log",
+    "instances/C-01/evidence/build_and_check.out",
+    "instances/C-01/evidence/c01-b4.log",
+    "instances/C-01/evidence/c01-b3.log",
+    "instances/C-01/evidence/CHANGELOG.md"
+  ],
+  "cost_tokens_est": 14000,
+  "notes": "判据 1/1b/2/3/4 全部满足 => PASS。重要限制：本地两档都是『每核恰好 1 个 batch』（b4: mUsed=4=batch，b3: mUsed=3=batch），第 2~4 个显式调用点与 blk+4u*mUsed 起的兜底循环在仿真中未被执行，因此本地 PASS 只证明单 batch/核结果与基线一致，多 batch/核 分支须由真机 pr 与 P1/P9 逐 batch 打点确认。变体源码留在 /tmp/vm3-C-01-lane/variant/code（未提交）。"
+}

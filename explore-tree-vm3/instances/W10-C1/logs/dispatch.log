@@ -1,0 +1,26 @@
+===== 2026-10-18T16:56:41+08:00 dispatch W10-C1 =====
+## 结论：W10-C1 = PASS（5 条判据全满足）
+
+变体 `work/W10-C1-barrier-transpose` 相对 `submit` 只新增 2 行 `AscendC::PipeBarrier<PIPE_ALL>()`（`op_kernel/linalg_lstsq.cpp:148` 与 `:174`），合规、可编译、双配置对拍通过、无 `SyncAll`。
+
+### 证据（均已落盘）
+
+| 判据 | 命令 | 结果 |
+|---|---|---|
+| 1 差异审查 | `diff -u submit/code/op_kernel/linalg_lstsq.cpp <V>/code/op_kernel/linalg_lstsq.cpp` | 仅 2 处新增，无其他改动 → `evidence/diff.patch` |
+| 2 合规 | `pyvenv/bin/python tools/compliance_check.py <V>/code` | `exit 0`，规则1/2/3 违规均 0 → `evidence/compliance.log` |
+| 3 编译+运行 | `bash /tmp/vm3-lane/build_and_check.sh <V> w10c1` | `rc=0`；b3/b4 各 1 次 `[3/3] 运行`；`grep -inE 'error:\|undefined reference'` 无匹配 |
+| 3 对拍（仅记录） | b3(m=32 n=16 k=4 batch=3) | `sol_worst_rel=2.086e-05 bad_sol=0 res_worst_rel=1.718e-07 => PASS` |
+| | b4(m=16 n=8 k=4 batch=4) | `sol_worst_rel=2.119e-06 bad_sol=0 res_worst_rel=2.408e-07 => PASS` |
+| 4 禁项 | `grep -c "SyncAll" <V>/code/op_kernel/linalg_lstsq.cpp` | `0`（RC=1 无匹配）；未新增 TPipe / 条件 InitBuffer |
+| 5 落盘 | — | `result.json`（合法 JSON，含 `variant`）+ `notes.md` + `evidence/` 8 个文件 |
+
+### 关键坑与诚实标注
+
+1. **编译坑**：初版写 `AscendC::PipeBarrier<AscendC::PIPE_ALL>()` 直接编译失败 —— `PIPE_ALL` 在 CANN 9.0.0 `tikicpulib/include/stub_fun.h:500` 是**全局** `pipe_t` 枚举，不属于 `AscendC` 命名空间，必须写 `AscendC::PipeBarrier<PIPE_ALL>()`（模板实参留全局名）。已修正后编译通过。
+2. **区分度限制**：额外对 `submit` 原版跑了同一脚本（tag `w10c1-base`），b3/b4 的对拍数值与变体**逐位相同**（2.086e-05 / 2.119e-06）。说明本地 CPU 仿真不建模该 GM 可见性时序 —— 本 VP 的 PASS 只证明"变体合规、可编译、不回归"，**不能证明"转置→QR GM 可见性缺失是根因"**；因果判定需平台提交后评测区分。此点已写进 `result.json.notes` 与 `notes.md`。
+
+产物路径：`/home/wzh/go/verimode3/instances/W10-C1/result.json`（`verdict: PASS`，8 条 evidence）、`notes.md`、`evidence/`。
+
+未调用任何平台提交接口；未修改其它实例目录；模型通道成本 0 tokens。
+===== 2026-10-18T16:58:26+08:00 exit rc=0 =====

@@ -1,0 +1,30 @@
+===== 2026-10-19T17:11:06+08:00 dispatch VP-306 =====
+## 结论
+
+**VP-306 = PASS**（J1–J5 均有机器可判证据）。核心结论：**列均衡与 K3 探针可组合，且不改变数值；列均衡确实有效，但收益在解端而不是 C 端；毒值与列尺度只是弱相关（C 只变 2~16 ulp）。**
+
+## 关键数据
+
+| 判据 | 结果 |
+|---|---|
+| J1 单变量 | `diff -rq` 只命中 `op_kernel/linalg_lstsq.cpp`，+11 行只读 CBITS 块（QR 后/回代前） |
+| J2 构建/仿真 | build rc=0；`32x16x4x4/cores4` → `bad_sol=0 bad_res=0`，`sol_worst_rel=5.218e-05` |
+| J3 逐位等价 | V76 与 V306 的 solution 原始字节 sha256 均为 `05cedd8a…`，`cmp` 无差异 |
+| J4 四形状 C bits | c0 `0x3f4458e2→0x3f4458e0`(−2 ulp)、c6 `0x3f5a17e1→0x3f5a17e5`(+4)、c1 `0xbf0917b1→0xbf0917b5`(+4)、c8 `0xbe912bf6→0xbe912c06`(+16) |
+| J5 判读 | C 对 f64 误差改善 c0 2.15x / c1 1.86x / c8 1.58x / c6 0.73x（几何均值 ~1.44x）；解端 n64 已有 3.12x |
+
+**边界（诚实标注）**：
+- c8(768,384) 的 CPU-sim 是 O(m·n²)，按 c1 实测外推 40+ 分钟，20 分钟预算内跑不完（已 kill，`sim_c8.log` 只留编译头）；c8 的 C bits 用同算术序 f32 复刻，该复刻在 c0/c1/c6 上与 V70/V76 两版探针 **6/6 bit-identical**。
+- V70 对照值读自并行实例 `instances/VP-301/evidence/sim_*.log`（只读；其 `result.json` 当时尚未生成）。
+- c11 真机提升本实例禁止提交，无法直接观测；已给三分支真机判读（`evidence/reading.md §3`）。
+
+## 产物
+
+- `instances/VP-306/result.json`（合法 JSON，含 `exploration` 字段：`n06-colscale-probe / n-k3-c-last / done`）
+- `instances/VP-306/evidence/`（17 个文件：diff、build/sim 日志、sol dump 对照、复刻源码与四形状输出、判读表）
+- `instances/VP-306/notes.md`
+- `cannjudge/lstsq/explore/lstsq/n06-colscale-probe.md`（探索卡，含候选子女 n06a 真机一发 / n06b 四 batch 探针）
+- 变体代码：`cannjudge/lstsq/work/W19-V306-colscale-cbits/code`（how 指定）
+
+未提交平台、未改其它实例目录；后台 c8 仿真进程已清理。
+===== 2026-10-19T17:15:57+08:00 exit rc=0 =====

@@ -1,0 +1,46 @@
+{
+  "vp": "VP-306",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 PASS: cp -r work/W17-V76-colscale/code work/W19-V306-colscale-cbits/code 后仅插入 11 行 CBITS 块（QR 后/回代前，b==batch-1，btBase+(mK-1)*mMp 列 index mN-1，只读 ubC）；diff -rq 只报 op_kernel/linalg_lstsq.cpp 不同（evidence/diff_rq.txt），diff -u 共 20 行（evidence/diff.txt）；底 md5 18f5487c17f7801f7ffb08ac479de523",
+    "J2 PASS: bash tools/build_variant.sh .../W19-V306-colscale-cbits/code VP-306 --build-only → RC=0（evidence/build.log）；bash tools/build_variant.sh ... VP-306 --m=32 --n=16 --k=4 --batch=4 --cores=4 → RC=0, [result] sol_worst_rel=5.218e-05 bad_sol=0 res_worst_rel=2.652e-07 bad_res=0 => PASS（evidence/sim_b4.log）",
+    "J3 PASS: /tmp/vm3-VP-306-dumpharness 副本加 VM3_SOL_DUMP（patch evidence/harness_dump.patch），同形状分别跑 V76 与 V306 → 两版 solution 原始字节 sha256 均 05cedd8a893be5712e500142d0b2a2a8ebfa43ae63134246a06c53c24dbd8657，cmp 无差异（evidence/dump_v76_b4.log, dump_v306_b4.log）",
+    "J4 PASS(c0): (32,16,4,4) seed=20261017 V70 bits=1061443810(0x3f4458e2) val=0.766981（VP-301 evidence/sim_b4.log）→ V76 bits=1061443808(0x3f4458e0) val=0.766981（本实例 evidence/sim_b4.log），Δ=-2 ulp",
+    "J4 PASS(c6): (32,16,4,4) seed=20261018 V70 bits=1062868961(0x3f5a17e1) 0.851927（VP-301 evidence/sim_c6.log）→ V76 bits=1062868965(0x3f5a17e5) 0.851927（evidence/sim_c6.log），Δ=+4 ulp",
+    "J4 PASS(c1): (192,96,4,4) seed=20261017 V70 bits=3205044145/0xbf0917b1 (-0.535518)（VP-301 evidence/sim_c1.log）→ V76 bits=3205044149/0xbf0917b5 (-0.535518)（evidence/sim_c1.log），Δ=+4 ulp",
+    "J4 PASS(c8, replica): (768,384,4,4) seed=20261017 CPU-sim 超 20min 预算（O(m·n²)，c1 10.9s 外推 40+min，sim_c8.log 仅编译头）；改同算术序 f32 复刻 evidence/c8rep.cpp：V70 bits=3197185014(0xbe912bf6) → V76 bits=3197185030(0xbe912c06)，Δ=+16 ulp；复刻在 c0/c1/c6 上与两版探针 bit-identical（6/6 数一致）",
+    "J4/J5 PASS(量级判读): C 对 f64 参考 relerr V70→V76：c0 2.933e-07→1.365e-07 (2.15x)、c6 1.118e-07→1.531e-07 (0.73x)、c1 2.811e-07→1.511e-07 (1.86x)、c8 9.944e-07→6.290e-07 (1.58x)，几何均值 ~1.44x，全部 ≤4 ulp 量级；C bits 变化但量级不变 ⇒ 毒值与列尺度弱相关（evidence/reading.md）",
+    "J5 PASS(判读): 列均衡有效（解端 n64 sol_worst_rel 3.12x，VP-203 实测；C 端 ~1.44x）；c11 真机提升本实例禁止提交无法直接观测，已给三分支真机判读：c11↑且 CBITS 差≤16 ulp ⇒ 有效且毒值不随列尺度量级变化，转向 RHS 投影/写回；c11↑且 CBITS 量级变 ⇒ 追加列尺度扫描；c11 不变 ⇒ 真机列均衡未生效（evidence/reading.md §3）"
+  ],
+  "artifacts": [
+    "instances/VP-306/result.json",
+    "instances/VP-306/notes.md",
+    "instances/VP-306/evidence/diff.txt",
+    "instances/VP-306/evidence/diff_rq.txt",
+    "instances/VP-306/evidence/build.log",
+    "instances/VP-306/evidence/sim_b4.log",
+    "instances/VP-306/evidence/sim_c6.log",
+    "instances/VP-306/evidence/sim_c1.log",
+    "instances/VP-306/evidence/sim_c8.log",
+    "instances/VP-306/evidence/dump_v76_b4.log",
+    "instances/VP-306/evidence/dump_v306_b4.log",
+    "instances/VP-306/evidence/harness_dump.patch",
+    "instances/VP-306/evidence/dumpbuild.sh",
+    "instances/VP-306/evidence/c8rep.cpp",
+    "instances/VP-306/evidence/rep_c0.txt",
+    "instances/VP-306/evidence/rep_c1.txt",
+    "instances/VP-306/evidence/rep_c6.txt",
+    "instances/VP-306/evidence/rep_c8.txt",
+    "instances/VP-306/evidence/reading.md",
+    "cannjudge/lstsq/explore/lstsq/n06-colscale-probe.md"
+  ],
+  "exploration": {
+    "node_id": "n06-colscale-probe",
+    "parent": "n-k3-c-last",
+    "status": "done",
+    "card": "explore/lstsq/n06-colscale-probe.md",
+    "summary": "列均衡+C 探针可组合且数值等价；C 仅变 2~16 ulp、C 端误差改善 ~1.44x，列均衡有效但收益在解端，毒值与列尺度弱相关。"
+  },
+  "cost_tokens_est": 42000,
+  "notes": "J1-J5 全部有机器证据。变体代码 work/W19-V306-colscale-cbits/code（how 指定）；只写 instances/VP-306 与 /tmp/vm3-VP-306-*，未提交平台。c8 的 C bits 为 f32 复刻（CPU-sim 超时被 kill），复刻在 c0/c1/c6 上与 V70/V76 探针 6/6 bit-identical；V70 对照值读自并行实例 VP-301 的 evidence 日志（只读，其 result.json 当时尚未生成）。c11 真机提升需 submit/worker.py 一发，本实例只给条件判读。"
+}

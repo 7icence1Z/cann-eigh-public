@@ -1,0 +1,26 @@
+{
+  "vp": "C-03",
+  "verdict": "PASS",
+  "evidence": [
+    "改动：diff -u work/v13-mixguard/code/op_kernel/linalg_lstsq.cpp /tmp/vm3-C-03-lane/variant/code/op_kernel/linalg_lstsq.cpp => 79 行 unified diff（+33/-30），全部落在 Process() 内：TPipe/7×TBuf/7×InitBuffer/7×LocalTensor 下移进 for(b) 循环体的 {} 作用域，SolveOne() 数值路径 0 改动",
+    "判据1b：grep -c PRINTF /tmp/vm3-C-03-lane/variant/code/op_kernel/linalg_lstsq.cpp => 7（>=7，未删 PRINTF）；tsum_add/alpha/beta/回代/residuals 公式未动（diff 未触及 SolveOne）",
+    "判据2：cd /home/wzh/go/cannjudge/lstsq && pyvenv/bin/python tools/compliance_check.py /tmp/vm3-C-03-lane/variant/code => rc=0，输出含 '✓ 提交红线（规则1+规则2）0 违规，可提交。'（规则1 0 / 规则2 0 / 规则3 0）",
+    "判据3：bash /tmp/vm3-lane/build_and_check.sh /tmp/vm3-C-03-lane/variant c03 => '[c03/b4] rc=0 ... sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0 res_worst_rel=2.408e-07 margin=0.001 bad_res=0 => PASS' 与 '[c03/b3] rc=0 ... sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0 res_worst_rel=1.718e-07 margin=0.001 bad_res=0 => PASS' 同时成立",
+    "附加（真正跨 batch 路径）：NPUCHK_MAX_MB=32 LSTSQ_CPU_SIM_OUT=/tmp/vm3-C-03-lane/sim-c2 bash local/cpu_sim/build_and_run_lstsq.sh --m=16 --n=8 --k=4 --batch=4 --cores=2 => rc=0，每核 P1/P9 成对出现 2 次（blk=0 处理 b=0,2；blk=1 处理 b=1,3），[result] PASS sol_worst_rel=2.119e-06 res_worst_rel=2.408e-07",
+    "对照（falsifies）：同参数下 v13 基线（每核构造一次、跨 batch 复用 TBuf）同样 PASS 且数值逐位相同（sol_worst_rel=2.119e-06 / res_worst_rel=2.408e-07）=> 本地 CPU 仿真对 TPipe 生命周期不敏感，两档 PASS 只证明作用域化改动不破坏语义/编译，真机 507035 假设需真机 batch>usedCores 用例判定",
+    "判据4：/tmp/vm3-C-03-lane/variant/CHANGELOG.md 已写（改动摘要含 diff 行数、两档结果、真机预期信号、falsifies），副本见 instances/C-03/evidence/CHANGELOG.md"
+  ],
+  "artifacts": [
+    "instances/C-03/evidence/compliance.log",
+    "instances/C-03/evidence/build_and_check.log",
+    "instances/C-03/evidence/c03-b4.log",
+    "instances/C-03/evidence/c03-b3.log",
+    "instances/C-03/evidence/extra-b4-c2.log",
+    "instances/C-03/evidence/base-b4-c2.log",
+    "instances/C-03/evidence/diff.patch",
+    "instances/C-03/evidence/CHANGELOG.md",
+    "instances/C-03/notes.md"
+  ],
+  "cost_tokens_est": 12000,
+  "notes": "首选方案（每 batch 独立作用域构造+析构）编译与 UB 总量均无报错，未走 pipe.Reset()/Destroy() 兜底。本地两档 batch==cores，每核只跑 1 轮，跨 batch 复用路径实际未被触发；额外 cores=2 用例补上该路径且与基线数值一致，说明本地仿真无法区分两种生命周期（真机才体现 507035/UB 状态）。未做任何平台提交。"
+}

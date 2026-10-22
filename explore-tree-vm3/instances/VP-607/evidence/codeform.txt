@@ -1,0 +1,37 @@
+## grep -n 'ReduceSum<' variant
+rc=1  (1=无调用)
+## grep -n 'ReduceSum<float>' variant
+count=0
+## grep -n 'ReduceSum' baseline
+109:        // [W27-V630] QR 点积向量化（L269-271 占 c2 时间 91.63%）：Mul + ReduceSum
+325:                        AscendC::ReduceSum<float>(ubRed, ubMul, ubWork, (int32_t)len);
+## Mul 保留
+316:                        AscendC::Mul(ubMul, ubV, ubC, (int32_t)len);
+## 分支头 + 替换处
+   308	                    if (mA >= 64u && mA < 256u) {
+   309	                        // [W27-V634] 分 case 门控：64<=mA<256 向量化（c1/c5/c11），
+   310	                        //   mA>=256（c2/c8，n=256）保留 two-float 标量 —— V630 实测只有 c2 退化（0.9902→0.7513）。
+   311	                        //   预期：time -55%，pr 与 V603 逐位一致。
+   312	                        //   尾部 [mA, len) 显式清零，避免 padding 污染求和
+   313	                        const uint32_t len = (mA + 7u) & ~7u;
+   314	                        AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);
+   315	                        AscendC::WaitFlag<AscendC::HardEvent::S_V>(evS);
+   316	                        AscendC::Mul(ubMul, ubV, ubC, (int32_t)len);
+   317	                        AscendC::PipeBarrier<PIPE_V>();
+   318	                        if (len > mA) {
+   319	                            AscendC::SetFlag<AscendC::HardEvent::V_S>(evS);
+   320	                            AscendC::WaitFlag<AscendC::HardEvent::V_S>(evS);
+   321	                            for (uint32_t i = mA; i < len; ++i) { ubMul.SetValue(i, 0.0f); }
+   322	                            AscendC::SetFlag<AscendC::HardEvent::S_V>(evS);
+   323	                            AscendC::WaitFlag<AscendC::HardEvent::S_V>(evS);
+   324	                        }
+   325	                        // [W33-VP607] X2c：ReduceSum 树形归约换成 for 循环标量累加（单一变量：只改求和）
+   326	                        //   假设：真机上树形归约对 len/对齐敏感 → 标量顺序累加可消除该敏感性。
+   327	                        //   Mul(L316)/S_V 屏障/尾部清零/L326 全栅栏/L327 写 w 全部保持原样。
+   328	                        float acc = 0.0f;
+   329	                        for (uint32_t i = 0; i < len; ++i) { acc += ubMul.GetValue(i); }
+   330	                        ubRed.SetValue(0, acc);
+   331	                        AscendC::PipeBarrier<PIPE_ALL>();
+   332	                        w = tau * ubRed.GetValue(0);
+   333	                    } else {
+   334	                        float wC = 0.0f;

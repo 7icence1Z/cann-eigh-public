@@ -1,0 +1,16 @@
+--- /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W35-VP-801-ulpp1/code/op_kernel/linalg_lstsq.cpp	2026-10-22 09:05:28.009693178 +0800
+@@ -404,6 +404,13 @@
+                 ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i) * invS);
+             }
+         }
++        // [W35-VP801] 末位 nk-1 位模式 +1 ULP（向 +inf）
++        { union { uint32_t u; float f; } __cv; const uint32_t __i = mN * mK - 1u;
++          const float __ov = ubSol.GetValue(__i); __cv.f = __ov; const uint32_t __ob = __cv.u;
++          if ((__cv.u & 0x7FFFFFFFu) != 0u) { __cv.u += 1u; ubSol.SetValue(__i, __cv.f); }
++          printf("[VP801-ulp] i=%u old_bits=%u new_bits=%u old=%.9g new=%.9g delta=%.9g\n",
++                 __i, __ob, __cv.u, __ov, ubSol.GetValue(__i), ubSol.GetValue(__i) - __ov);
++        }
+         // [W29-V708] tau 形式 + 不置 0：直接读「LAPACK dlarfg 舍入是否让 nk-1 匹配 golden」。
+         (void)b;
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）

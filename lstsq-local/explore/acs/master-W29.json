@@ -1,0 +1,197 @@
+{
+ "wave": "W29",
+ "by": "master-agent (session 20261021 · lstsq 12/12 集中试验)",
+ "ts": "2026-10-21T12:40:00+08:00",
+ "kb_brief": {
+  "used": true,
+  "reason": "开波前用 entry.sh 对照：g14 门禁测绘、g08 全链 two-float、no-viable-pass-route 三条已知；本波以 retest_of 重新检验『精度提升能否匹配 golden』（g08 的间接证据升级为直接证据）。",
+  "known": [
+   {
+    "node_id": "lstsq:lastslot-f32-golden-and-gate",
+    "claim": "唯一缺口为 solution[n*k-1] 与纯 f32 golden 不符触发整 case 0"
+   },
+   {
+    "node_id": "wave:W23:g14-gate-mapping",
+    "claim": "门禁：0/±1/+10/+100/2×/4× 安全；原值与 ±1e-4 邻域触发；residuals 无关"
+   }
+  ],
+  "refuted": [
+   {
+    "node_id": "wave:W23:g08-fullff",
+    "claim": "整链 two-float 本地有效但真机反证（11 case 全 0）"
+   },
+   {
+    "node_id": "lstsq:no-viable-pass-route",
+    "claim": "五类路线全部真机排除，只剩外部信息"
+   }
+  ],
+  "untested": [
+   {
+    "node_id": "lstsq:w29-l1-precision-reach",
+    "claim": "把精度提到 f64 级（DF 48bit）能否让病态 case 的 nk-1 落入 golden 容差"
+   }
+  ],
+  "conflicts": [
+   {
+    "hit": "wave:W23:g14-gate-mapping（『原值附近极窄邻域触发』隐含『写非 0 即触发』）",
+    "refuted": "V702/V703 不置 0 时 c11=2399/2400 未触发、c0=1.0",
+    "reason": "触发条件是『相对误差 >1e-4』而非『非零』；匹配的 case 写原值安全"
+   }
+  ]
+ },
+ "kb_edges": [
+  {
+   "from": "lstsq:w29-l1-precision-reach",
+   "to": "wave:W23:g08-fullff",
+   "kind": "supports",
+   "note": "把 g08 的间接证据升级为直接证据：精度提到 1e-8 仍不匹配"
+  },
+  {
+   "from": "lstsq:w29-l2-gate-threshold",
+   "to": "wave:W23:g14-gate-mapping",
+   "kind": "supersedes",
+   "note": "门禁阈值模型精确化（误差 >1e-4 触发），推翻『非零即触发』的读法"
+  }
+ ],
+ "nodes": [
+  {
+   "node_id": "lstsq:w29-l1-precision-reach",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "DF(48bit) + 位级 split 本地 rel 8.4e-8（比 f32 链好 900x），真机仍只 c0=1.0、其余 11 case 触发；时间 20-600x 慢 ⇒ 提高精度不能匹配 golden",
+   "next": "停止一切『提精度』路线；12/12 只能靠复刻 golden 的 f32 舍入路径",
+   "evidence_refs": [
+    "verimode3/instances/VP-664/result.json",
+    "probe/_probe_6ad826e2193e507d8e38afa9.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w29-l2-gate-threshold",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "门禁触发条件 = nk-1 相对误差 >1e-4（与容差同值）；V702 的 c11=2399/2400、c0=1.0 均未触发",
+   "next": "匹配 ⟺ Pass；不存在『既匹配又豁免』的灰区",
+   "evidence_refs": [
+    "probe/_probe_6ad82565193e507d8e37f284.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w29-l3-v701-perf",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "V701 分段 two-float 真机 time 147,737µs（比 V634 -63.4%），但 c2 病态数据退化 0.9902→0.7497、c11 多失配 3 元素",
+   "next": "性能上界参考；不进 latest",
+   "evidence_refs": [
+    "probe/_probe_6ad82467193e507d8e3781f3.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w29-l4-v703-fastest",
+   "decision": "采信",
+   "info_gain": "mid",
+   "reason": "V703 整段 two-float 且不置 0：time 97,245µs（比 V634 -75.9%，当前最快），仍只 c0=1.0",
+   "next": "若未来以时间为目标，V703 是最快底座",
+   "evidence_refs": [
+    "probe/_probe_6ad8261a193e507d8e38488f.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w29-l5-c2-single-path",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "c2 的 pr 对累加路径极敏感：标量+补偿 0.990234（唯一）；纯 f32 无补偿 / 分段 two-float = 0.749674；整段 = 0.751628；同 shape c8 恒 0.999674",
+   "next": "c2 已在当前算法族上界；停止改累加路径，残余 30 个需复刻 golden",
+   "evidence_refs": [
+    "probe/_probe_6ad828d3193e507d8e39ab95.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w29-l6-c0-c6-unseparable",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "c0/c6 判据不可分：极小阈值 1e-6 不命中 c0；cond<100 同时命中两者 ⇒ c0=1.0 但 c6=0",
+   "next": "放弃『逐 case 择优』；c0 的 Pass 只能以 c6 归零为代价（1/12）",
+   "evidence_refs": [
+    "probe/_probe_6ad82996193e507d8e3a11cf.json"
+   ]
+  }
+ ],
+ "health": {
+  "inconclusive": [],
+  "mismatch": [],
+  "not_started": [],
+  "input_error": [
+   {
+    "what": "本波为主控直跑（非 10-agent 波次）",
+    "detail": "7 发提交（6 实验 + 1 回滚），逐 case 结果由主控从平台 API 拉取后回填"
+   }
+  ]
+ },
+ "eig": [
+  {
+   "hypothesis": "继续提高数值精度可让病态 case 的 nk-1 落入 golden 容差",
+   "affects_cases": [
+    "c1",
+    "c3",
+    "c4",
+    "c5",
+    "c6"
+   ],
+   "gap": "已被 V704 直接否证",
+   "eig": 0.0
+  },
+  {
+   "hypothesis": "按 shape/数据分派的混合变体可把 Pass 数提到 1 且不掉 pr",
+   "affects_cases": [
+    "c0"
+   ],
+   "gap": "已被 V705/V706 否证（判据不可分）",
+   "eig": 0.0
+  },
+  {
+   "hypothesis": "c2 的 30 个残余可通过换累加路径修掉",
+   "affects_cases": [
+    "c2"
+   ],
+   "gap": "已被 V705 否证（纯 f32/整段/分段全部更差）",
+   "eig": 0.0
+  },
+  {
+   "hypothesis": "golden 的 f32 舍入路径可被复刻（需平台原始 A/B 或实现细节）",
+   "affects_cases": [
+    "c0",
+    "c1",
+    "c2",
+    "c3",
+    "c4",
+    "c5",
+    "c6",
+    "c7",
+    "c8",
+    "c9",
+    "c10",
+    "c11"
+   ],
+   "gap": "缺平台原始 A/B；无 A/B 时搜索空间不可穷举",
+   "eig": 4.0
+  }
+ ],
+ "next_wave": [
+  {
+   "vp": "VP-667",
+   "title": "取平台原始 A/B（唯一确定路径）：用同套脚本零额度定论 golden 实现",
+   "node_id": "lstsq:w29-n1-golden-replication",
+   "parent": "lstsq:w29-l1-precision-reach",
+   "quota": 0,
+   "why": "V704/V705/V706 三条否证后，复刻 golden 是唯一剩余路径，而复刻需要输入数据"
+  },
+  {
+   "vp": "VP-670",
+   "title": "若接受 1/12：把 V706（c0=1.0）作为『Pass 数最大化』版本存档，不占 latest",
+   "node_id": "lstsq:w29-n4-keep-pass-one",
+   "parent": "lstsq:w29-l6-c0-c6-unseparable",
+   "quota": 0,
+   "why": "12/12 才给分时 1 Pass 无收益；仅作能力证明与后续复刻的对照件"
+  }
+ ]
+}

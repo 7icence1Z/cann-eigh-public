@@ -1,0 +1,27 @@
+任务完成。最终交付状态汇总：
+
+## 交付物（均在 `/home/wzh/go/cannjudge/eigh/ref/`）
+
+| 文件 | 状态 |
+|---|---|
+| `jacobi_ref.py` | 纯 numpy two-sided Jacobi（round-robin 配对、稳定旋转式、单三角补全、非降序/按列、f32 主路径 + f64 对照开关、**NS 一步重正交**默认开启） |
+| `gen_cases.py` | 16 例生成器（n=1/奇/偶/512、非对齐 33/100、batch=1/64、L/U、1e30 垃圾三角、近简并谱），**seed 已改 crc32 确定性可复现**（原 `hash()` 跨进程随机，已修复） |
+| `run_check.py` | 一键自检：`--full/--f64/--no-reorth/--tol-sweep`，f64 对照表跳过 heavy（已打补丁） |
+| `cases/` + `manifest.json` | 16 例 + 元数据（n/batch/uplo/对齐/构造方式/heavy） |
+| `README.md` | 用法 + **真实输出已原样填充**（无占位符）+ sweep 统计 + f32 精度余量结论 + `## 交接说明`（Ascend C 映射） |
+
+## 实测结果（真实运行，非编造）
+
+- **默认模式**：12/12 PASS（`run_output_default.txt`，最差 orth=3.39e-7、recon=1.26e-6）
+- **`--full` 全量 16/16 PASS**（`run_output_full.txt`，末行 `EXIT=0`）：包括此前从未跑通的 2 个 n512·b64 heavy 例（随机 946s、degenerate 88s），最差 eig_scaled=3.67e-2（阈值 1）、orth=8.06e-7、recon=4.58e-6
+- **`--no-reorth` 复现漂移**：n≤100 仍过，n=512 纯 f32 累积 orth=1.475e-4 **FAIL**（`precision_experiment_output.txt` [E2] 逐 sweep 数据）
+- **tol 敏感性**：tol≤1e-4 全 PASS，1e-3 FAIL recon → **内部 tol=1e-6 是正确选择**
+
+## 关键发现（给主 Agent 的硬情报）
+
+float32 下每次旋转的 c²+s²=1±O(eps) 有**系统性列收缩**（mean −1.9e-10），`‖QᵀQ−I‖_F ≈ eps32·n·√sweeps`，n=512 必然超 1e-4 判据、且降 tol 无效。对策（已实装并全量验证）：**每 sweep 末对 Q 做一步 f64 Newton–Schulz 重正交**（两次 GEMM，残差二次收敛），orth 从 1.48e-4 → 8e-7，裕量 ≥100×。910B 上等价为 CUBE 上的 `Q·Qᵀ` + `E·Q` GEMM。
+
+## 过程中的两个坑（如实记录）
+
+1. **多执行体并发写 ref/**：本会话期间 `jacobi_ref.py` 被并发合并过 3 次（我的 CholQR2 版被合并为更优的 NS 版），还有前一会话的僵尸全量进程在重复跑 heavy 并可能覆写结果文件——已终止，并以当前磁盘代码重新全量验证为准。
+2. f64golden 对照最初把 n512_b64 也包含（单例 ~40min 无增量信息），已改为跳过 heavy 并在输出中显式标注。

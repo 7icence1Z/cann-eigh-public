@@ -1,0 +1,42 @@
+{
+  "vp": "VP-705",
+  "verdict": "PASS",
+  "evidence": [
+    "判据0（元素级定位）：cd /tmp/vm3-VP-705/cpu_sim && LSTSQ_KERNEL_SRC=.../W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-705/out6 LSTSQ_ELEM_DUMP=instances/VP-705/evidence/c2-mismatch.json LSTSQ_HIST_DUMP=instances/VP-705/evidence/c2-hist.txt bash build_and_run_lstsq.sh --m=320 --n=256 --k=12 --batch=1 --cores=1 --seed=7 --retries=1 --cond=1e6 -> bad_sol=4/3072（sol_idx=2210 row=184 col=2 over=16.36；2280/190/0 over=2.26；2733/227/9 over=1.29；2835/236/3 over=9.31），col_hist={0:1,2:1,3:1,9:1}，distinct_cols=4 => MULTI_COLUMN（不同列）",
+    "判据0 对照（cond 扫描）：cond=1e2（harness 默认）bad_sol=0 margin=0.337；cond=1e3 bad_sol=0 margin=0.826；cond=1e4 bad_sol=2（col2=1 row184 over=3.70、col3=1 row236 over=2.17，distinct_cols=2 => MULTI_COLUMN）=> 本地两档可复现样本均非「同列」，且 cond=1e2/1e3 根本复现不出平台 c2 的 12 个失配（log-probe-cond1e2/1e3/1e4/1e6.log）",
+    "判据1（单变量 diff）：diff -ruN .../W32-V712-nonzero-clear/code .../W34-VP-705-c2-localize/code > evidence/diff.patch -> 仅 op_kernel/linalg_lstsq.cpp 一个文件、1 个 hunk：3b（QᵀB 列）内积 tsum_add(w,wC,V*C) 改为 tsum_mul(w,wC,V,C)（与 3a 一致）",
+    "判据2（本地两 shape，完整输出见 evidence/local-m64-n16-k1.log、local-m64-n64-k8.log）：bash tools/build_variant.sh .../W34-VP-705-c2-localize/code VP-705 --m=64 --n=16 --k=1 --batch=1 --cores=1 -> [result] bad_sol=0 bad_res=0 margin=0.004 => PASS；--m=64 --n=64 --k=8 --batch=1 --cores=1 -> [result] bad_sol=0 bad_res=0 margin=0.111 => PASS",
+    "判据3（合规）：python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py .../W34-VP-705-c2-localize/code -> 规则1=0 规则2=0 规则3=0，「提交红线（规则1+规则2）0 违规，可提交」，RC=0（evidence/compliance-check.log）",
+    "判据4（真机编译门禁）：bash tools/build_variant.sh .../W34-VP-705-c2-localize/code VP-705 --build-only -> REAL_RC=0（evidence/real-build.log）",
+    "判据5：submit_variant=W34-VP-705-c2-localize；diff.patch 落 evidence/；上面两条本地命令的完整输出贴 evidence/local-m64-n16-k1.log 与 evidence/local-m64-n64-k8.log（含 [cfg]/[run]/[result]/[summary] 全文与 RC=0）",
+    "待验证假设裁决：『c2 剩余 12 个失配元素全部落在同一列（QᵀB 施加顺序所致）』→ 本地否证。可复现的失配样本上元素跨 2 列（cond=1e4）/4 列（cond=1e6），same_column=false；同一元素 (row=184,col=2) 在 cond=1e4 与 1e6 都失配（over 3.70→16.36），呈单点敏感而非整列偏移，与已知卡 wave:W23:VP-504『按列不聚集』一致",
+    "复现探针（逐元素打印只改 /tmp 副本）：diff -u .../local/cpu_sim/cpu_sim_main.cpp /tmp/vm3-VP-705/cpu_sim/cpu_sim_main.cpp > evidence/cpu_sim_main-element-dump.patch（121 行，新增 BadEl 明细 + 列直方 + json/hist dump，阈值仍 ATOL=RTOL=1e-4）"
+  ],
+  "artifacts": [
+    "instances/VP-705/evidence/c2-mismatch.json",
+    "instances/VP-705/evidence/c2-hist.txt",
+    "instances/VP-705/evidence/c2-mismatch-cond1e4.json",
+    "instances/VP-705/evidence/c2-hist-cond1e4.txt",
+    "instances/VP-705/evidence/diff.patch",
+    "instances/VP-705/evidence/cpu_sim_main-element-dump.patch",
+    "instances/VP-705/evidence/local-m64-n16-k1.log",
+    "instances/VP-705/evidence/local-m64-n64-k8.log",
+    "instances/VP-705/evidence/compliance-check.log",
+    "instances/VP-705/evidence/real-build.log",
+    "instances/VP-705/evidence/log-probe-cond1e2.log",
+    "instances/VP-705/evidence/log-probe-cond1e3.log",
+    "instances/VP-705/evidence/log-probe-cond1e4.log",
+    "instances/VP-705/evidence/log-probe-cond1e6.log",
+    "instances/VP-705/notes.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "verdict=PASS 指 §三 判据 0-5 全部满足；待验证假设本身被否证（见 exploration）。关键事实：(1) 平台 c2 的 12 个失配在本地 AscendC CPU 仿真上无法用 harness 默认数据（cond=1e2）复现——m=320 n=256 k=12 batch=1 seed=7 的 bad_sol=0（sol margin 0.337，worst_rel 2.6e-3），cond=1e3 仍 0（margin 0.826）；(2) 把 cond 抬到 1e4/1e6 才出现 2/4 个超容差元素，且分散在 2/4 个不同列，无「某列整体偏移」结构，故『同列 12 元素』在本地样本上不成立；(3) 变体 W34-VP-705-c2-localize 是单文件单 hunk 的诊断性改动（3b 内积改 tsum_mul，与 3a 对齐），两 shape PASS、规则1+2=0、REAL_RC=0，可作为精度对齐候选但本地无证据表明它能改变 c2 结果（cond=1e2 本来 0 失配）；(4) 注意 build_variant.sh 的 --build-only 是 tikicpulib 的 g++ 编译门禁，未过 bisheng 真机编译；(5) 每档 cond 的 n=256 sim 单次 launch 约 123s、峰值内存 1-2GB，npuchk 约 513MB 已按默认清理。",
+  "submit_variant": "W34-VP-705-c2-localize",
+  "exploration": {
+    "node_id": "lstsq:vp-705-c2-col-localize",
+    "parent": "root",
+    "status": "dead_end",
+    "summary": "V712 在 CPU 仿真 m=320 n=256 k=12 seed=7 上 cond=1e2/1e3 均 bad_sol=0（margin 0.34/0.83），复现不出平台 c2 的 12 失配；cond=1e4/1e6 才出 2/4 个超容差元素，列分布 {2,3}/{0,2,3,9}（distinct_cols=2/4，same_column=false），故『12 元素全同列、源自 QᵀB 施加顺序』本地否证，与 VP-504『列不聚集』一致。变体把 3b 内积普通乘改 Dekker tsum_mul（1 文件 1 hunk），两 shape PASS、RC=0。",
+    "card": "explore/lstsq/vp-705-c2-col-localize.md"
+  }
+}

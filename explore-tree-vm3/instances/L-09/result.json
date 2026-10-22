@@ -1,0 +1,33 @@
+{
+  "vp": "L-09",
+  "verdict": "FAIL",
+  "evidence": [
+    "判据1-取证路径：grep -c '\"files\"' /home/wzh/go/cannjudge/lstsq/probe/_probe_6ad33a6a193e507d8ea10577.json => 0；顶层键=[log,problem_id,source,submission_id,ts,variant]；该 probe json 无 files/host_cpp 字段（入口命令 d.get('status') 亦为 None），故按 probe.source 取证：source=/home/wzh/go/cannjudge/lstsq/work/v11-sync/code",
+    "判据1-身份绑定：md5sum work/v11-sync/code/op_host/linalg_lstsq.cpp submit/code/op_host/linalg_lstsq.cpp => 均为 eb40d9bb4a59c174cbe70e95f37d1930（probe 提交源码 == 当前 submit/code）",
+    "判据1-DT_FLOAT 确认：grep -n 'DT_' submit/code/op_host/linalg_lstsq.cpp => L74/L78/L82/L86 共 4 处 .DataType({ge::DT_FLOAT})（Input A、Input B、Output solution、Output residuals），无 DT_BF16；脚本 check_dtype_guard.py 输出 n_datatype_decls=4, has_DT_FLOAT=true, has_DT_BF16=false",
+    "判据2-声明收窄：submit/code/op_kernel/tiling_key_linalg_lstsq.h => ASCENDC_TPL_DATATYPE_DECL(DT_A, C_DT_FLOAT) + ASCENDC_TPL_DATATYPE_SEL(DT_A, C_DT_FLOAT)，各仅 1 项；对比 official-skeleton/op_kernel/tiling_key_linalg_lstsq.h => {C_DT_BF16, C_DT_FLOAT} 2 项（官方模板原本双实例，是本仓主动收窄）",
+    "判据2-枚举值：/home/wzh/go/ascend/cann-9.0.0/x86_64-linux/include/graph/c_types.h:17 C_DT_FLOAT=0、:44 C_DT_BF16=27",
+    "判据2-编码机制：asc/include/utils/tiling/template_argument.h:291-320 FastEncodeTilingKeyDirect 仅对 paramType==ASCENDC_TPL_UINT 做值域查找（找不到返回 INVALID_TILING_KEY=0xFFFFFFFFFFFFFFFF），对 ASCENDC_TPL_DTYPE 直接 'tilingKey |= encodeVal << totalBits' 不做校验；故运行期 bf16 会编码出 key=27，而编译期只生成 key=0(FLOAT) 的实例",
+    "判据2-结论：tiling key 只声明 C_DT_FLOAT 时平台不可能选到其它已编译分支（编译产物只有 DT_A=FLOAT 一个），bf16 的后果是 key=27 在编译产物中无匹配（加载/匹配期报错），而不是被 float 分支按 float 解释；假设的因果链不可达",
+    "判据2-前置拦截：op_host 4 处 DataType 只允许 DT_FLOAT，aclnn/GE 参数校验在进入 TilingFunc 之前即拒绝 bf16，json 里 sel_param_line=28 的 ASCENDC_TPL_SEL_PARAM 拿不到 bf16 的 dtype_A",
+    "507035 语义：include/acl/error_codes/rt_error_codes.h:119 ACL_ERROR_RT_VECTOR_CORE_EXCEPTION=507035（vector core exception）；/tmp/cann-data-* 历史平台日志中 grep 到 14 处 'aclrtSynchronizeStreamWithTimeout(stream, 3000) failed , ret=507035'，均为 stream 同步点失败 => kernel 已下发执行，dtype 校验已通过，与 dtype 错配不是同一阶段",
+    "同内核 507035 已知来源：submit/code/op_kernel/linalg_lstsq.cpp:5 注释「GlobalTensor 标量 GetValue/SetValue 对非 32B 对齐 offset 触发 507035」、:53-54 注释「batch>1 时 SolveOne 内反复 InitBuffer 触发 507035」，两条均为真机实测路径且与 dtype 无关（本实例不重复验证，见 L-01/L-03）",
+    "判据3-防御断言提案：evidence/08_defensive_guard_proposal.md 给出 host 侧 dtype!=DT_FLOAT 返回 ge::GRAPH_FAILED + GetSize/GetShapeSize/GetSizeByDataType 三者自洽断言、kernel 侧 static_assert(sizeof(DT_A)==sizeof(float))；因 kernel 入口只接 GM_ADDR+tiling（无 ge::DataType），运行期 dtype 校验只能在 host TilingFunc 做，已在提案中说明",
+    "判据3-现状（机器扫描）：python3 instances/L-09/evidence/scripts/check_dtype_guard.py => exit=1，guard_present={host_dtype_check:false, host_non_success_return:false, kernel_compile_time_sizeof_assert:false, verdict:MISSING} => 当前提交代码三处防御全部缺失"
+  ],
+  "artifacts": [
+    "instances/L-09/evidence/01_probe_json.txt",
+    "instances/L-09/evidence/02_op_host_dtype_decl.txt",
+    "instances/L-09/evidence/03_tiling_key_vs_official.txt",
+    "instances/L-09/evidence/04_key_encode_mechanism.txt",
+    "instances/L-09/evidence/05_507035_semantics.txt",
+    "instances/L-09/evidence/06_kernel_dtype_usage.txt",
+    "instances/L-09/evidence/07_guard_scan.json",
+    "instances/L-09/evidence/08_defensive_guard_proposal.md",
+    "instances/L-09/evidence/scripts/check_dtype_guard.py",
+    "instances/L-09/evidence/scripts/collect.sh",
+    "instances/L-09/notes.md"
+  ],
+  "cost_tokens_est": 13000,
+  "notes": "verdict=FAIL 表示待验证假设（平台下发 bf16 而 kernel 按 float 解释导致 507035）不成立，而非判据缺失：三条判据均有机器可判定证据。关键反证有两点：(1) tiling key 只编译 DT_A=FLOAT 一个实例，bf16 无法落到该分支，只会 key 无匹配；(2) 507035=ACL_ERROR_RT_VECTOR_CORE_EXCEPTION 且发生在 aclrtSynchronizeStream 同步点，kernel 已执行，dtype 非法会在更早的 aclnn 参数校验被拒。入口任务书假定 probe json 含 files/host_cpp，实测该字段不存在（只有 source），已用 source 指向的 v11-sync 源码 + md5 交叉验证替代取证。当前 host/kernel 均缺 dtype 防御断言（扫描 MISSING），提案见 evidence/08，未改 submit/code（本实例只写 instances/L-09/）。"
+}

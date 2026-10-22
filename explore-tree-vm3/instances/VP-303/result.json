@@ -1,0 +1,44 @@
+{
+  "vp": "VP-303",
+  "verdict": "FAIL",
+  "evidence": [
+    "J1 PASS: `diff -ru work/W16-V70-normV/code work/W19-V303-ccomp/code` 只命中 op_kernel/linalg_lstsq.cpp（8 个 hunk，evidence/diff.txt L1-2 头行）；hunk 分布：L4(TBuf 声明)、L13(tComp InitBuffer/CompFloats 守卫)、L30(ubComp)、L38(CompFloats/CompOffB 助手)、L66(SolveOne 形参)、L76(QR 前清零 comp)、L92(3a 列更新)、L120(3b 列更新)。QR 段结构零改动：j 循环体 L226-262 的 ss/vtv/alpha/v_hat 计算、3c 对角写 alpha、回代段 L263-283、残差段 L295-333 完全未改 ⇒ QR 结构不变、回代未被触碰",
+    "J1 说明: w 的 two-float 累加在底 V70 已存在（V70 L216-220/L237-241 用 tsum_add 求 w）；本变体新增的是【列更新的跨轮持久 two-float】——列更新 c_i -= v_i*w 每轮对每个元素只做一次减法，若残差当轮就折回 fl(sum+comp) 会 round 回同一浮点（TwoSum 的 sum 已是 a+b 的最近浮点，收益恒 0），故必须按列持久化 comp、在该元素最后一次被更新（第 j==i 轮）时折回。UB 布局 [A 的 n 列 | B 的 k 列] × mMp，>160KB 时降级（先丢 A 段、再整体退化到 V70 原路径）",
+    "J2 PASS: `bash tools/build_variant.sh .../W19-V303-ccomp/code VP-303 --build-only` rc=0（evidence/build.log 尾部 '[3/3] --build-only，跳过运行'）；`... --m=32 --n=16 --k=4 --batch=4 --cores=4` rc=0 → `[result] attempt=1 sol_worst_rel=2.747e-05 margin=0.100 bad_sol=0 res_worst_rel=2.012e-07 margin=0.001 bad_res=0 => PASS`（evidence/VP303-b4.log）",
+    "J3 FAIL: n=64（m=128 n=64 k=4 b=1 c=1）变体 sol_worst_rel=3.215160303e-04 vs V70 同形状 3.199490856e-04 ⇒ 1.0049x（变差）；n=128（m=256 n=128 k=4 b=1 c=1）变体 2.580581235e-04 vs V70 2.020778303e-04 ⇒ 1.2770x（变差）。两档均不满足 `<= V70`（evidence/bits_var_n64.log、bits_base_n64.log、bits_var_n128.log、bits_base_n128.log；%.9e 精度，原 harness 的 %.3e 无法判 1.005x 量级）",
+    "J3 生效性自检: 变体输出与基线逐位不同 ⇒ 补偿路径确实执行（n64 bits md5 ce409a66fe753da4b5e14c6ce87ffbb6 vs 基线 7811a167a5c89413e09c28e793b208f8；n128 2198364e8a2115aa55cce4f1df8716e5 vs b5759705004e9ef68b15f6cdb272d9a9）；n64 两次独立进程 bits md5 相同 ⇒ 无未初始化补偿项",
+    "J3 副产物: 残差反而改善 —— n64 res_worst_rel 3.728969e-08 vs 基线 1.043648e-07（好 2.80x）；n128 8.243551e-08 vs 1.114556e-07（好 1.35x）⇒ 补偿让解更贴合 f32 数据，但更偏离 f64 真解（病态放大），不是精度收益",
+    "J4 PASS（区分于 VP-204）: 本变体改的是 QR 内 3a/3b 的列更新（A 右侧列与 B/RHS 列），即 QᵀB 投影累加；V70 L263-283 的回代段（xj = ubX(j)/ubCol(j) 与内层 ubX -= R*xj）逐字未改（diff 无对应 hunk）。VP-204(V77-backsub) 改的正是该回代段（其 diff 单 hunk @@ -266,19 +266,37 @@）。两者改动区段不相交",
+    "J5 判读（c11 平台侧本实例禁止提交，故用本地直测替身）: /tmp harness 副本把 kernel 写出的 BT(=C=QᵀB) 前 n 行与 f64 参考 C 对拍 —— n64 C worst_rel 3.925345e-04 vs 基线 3.531957e-04（差 11%）、C rms_rel 3.508644e-05 vs 3.273742e-05（差 7%）；n128 C worst_rel 2.903064e-04 vs 3.025453e-04（好 4%）、C rms_rel 1.852478e-05 vs 1.816512e-05（差 2%）⇒ C 端误差无实质下降（两形状方向相反，±10% 级随机涨落）",
+    "J5 结论分支: 落在『无变化 ⇒ C 的误差不是累加舍入可修（转 n07）』一支 —— 投影累加的两浮点补偿既不降 C 误差、也不降解误差（解端反而 1.005x/1.277x 变差）；C 的最坏元素与解的最坏元素位置一一对应（n64 row=52 col=1、n128 row=12 col=2），说明限制项在 R 的数值/条件数侧而非 RHS 累加。真机 c11 的 1.0 判定需一发提交（submit/worker.py 唯一写者），本实例按纪律不取",
+    "UB/真机可行性备注: 补偿缓冲按列持久化，字节数 = (n+k)·alignUp8(m)·4。n=64/m=128 → 33KB；n=128/m=256 → 132KB（≤160KB 阈值，真机 UB=192KB，含其它 buffer ≈150KB）；更大的形状（如 n=192/m=384 → 300KB）会自动降级为 V70 原路径 ⇒ 变体在大形状上与 V70 逐位相同，真机试错时需注意这个上限"
+  ],
+  "artifacts": [
+    "instances/VP-303/evidence/diff.txt",
+    "instances/VP-303/evidence/build.log",
+    "instances/VP-303/evidence/VP303-b4.log",
+    "instances/VP-303/evidence/VP303-b1-n64.log",
+    "instances/VP-303/evidence/VP303-b1-n128.log",
+    "instances/VP-303/evidence/V70base-b1-n64.log",
+    "instances/VP-303/evidence/V70base-b1-n128.log",
+    "instances/VP-303/evidence/bits_var_n64.log",
+    "instances/VP-303/evidence/bits_base_n64.log",
+    "instances/VP-303/evidence/bits_var_n128.log",
+    "instances/VP-303/evidence/bits_base_n128.log",
+    "instances/VP-303/evidence/bits_var_n64_rep2.log",
+    "instances/VP-303/evidence/summary.md",
+    "instances/VP-303/evidence/bits_harness/make_bits.py",
+    "instances/VP-303/evidence/bits_harness/build_bits.sh",
+    "instances/VP-303/evidence/bits_harness/run_bits.sh",
+    "instances/VP-303/notes.md"
+  ],
+  "cost_tokens_est": 61000,
+  "notes": "变体实现正确、单变量、可复现（QR 结构不变、回代未触碰），但 J3 硬门槛不满足：解端最坏相对误差 n64 1.0049x、n128 1.2770x 均变差。直测 C=QᵀB 的误差表明两浮点补偿对投影累加没有可测收益（±10% 随机涨落，方向不定），而残差反而好 2.8x/1.35x ⇒ 补偿改变的是 f32 解在病态方向上的落点，不是精度。判读落到『C 的误差不是累加舍入可修』分支（转 n07）。真机 c11 需一发提交，本实例按纪律未取。",
+  "exploration": {
+    "node_id": "n03-c-compensate",
+    "parent": "n-k3-c-last",
+    "status": "dead_end",
+    "card": "explore/lstsq/n03-c-compensate.md",
+    "summary": "QR 投影累加的两浮点补偿既不降 C=QᵀB 的误差（±10% 随机涨落）也不降解误差（n64 1.005x / n128 1.277x 变差），C 端不是累加舍入可修 → 死路，转 n07（R/条件数侧）。"
+  }
+}

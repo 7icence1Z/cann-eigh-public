@@ -1,0 +1,59 @@
+--- submit/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:47:09.057539512 +0800
++++ work/W23-V510-sgels/code/op_kernel/linalg_lstsq.cpp	2026-10-20 08:52:07.975549280 +0800
+@@ -180,21 +180,19 @@
+             AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+ 
+             const float a0 = ubCol.GetValue(j);
+-            float ss = 0.0f, ssC = 0.0f;
++            float ss = 0.0f;
+             for (uint32_t i = j; i < mA; ++i) {
+                 const float v = ubCol.GetValue(i);
+-                tsum_add(ss, ssC, v * v);
++                ss += v * v;
+             }
+-            const float nrm = sqrt(ss + ssC);
++            const float nrm = sqrt(ss);
+             const float alpha = (a0 >= 0.0f) ? (-nrm) : nrm;
+             const float v0 = a0 - alpha;
+-            float vtv = 0.0f, vtvC = 0.0f;
+-            tsum_add(vtv, vtvC, v0 * v0);
++            float vtv = v0 * v0;
+             for (uint32_t i = j + 1; i < mA; ++i) {
+                 const float v = ubCol.GetValue(i);
+-                tsum_add(vtv, vtvC, v * v);
++                vtv += v * v;
+             }
+-            vtv += vtvC;
+ 
+             if (vtv > 0.0f) {
+                 const float beta = 2.0f / vtv;
+@@ -209,11 +207,11 @@
+                     AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
+                     AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                     AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                    float w = 0.0f, wC = 0.0f;
++                    float w = 0.0f;
+                     for (uint32_t i = j; i < mA; ++i) {
+-                        tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
++                        w += ubV.GetValue(i) * ubC.GetValue(i);
+                     }
+-                    w = (w + wC) * beta;
++                    w = w * beta;
+                     for (uint32_t i = j; i < mA; ++i) {
+                         ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w);
+                     }
+@@ -230,11 +228,11 @@
+                     AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
+                     AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                     AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                    float w = 0.0f, wC = 0.0f;
++                    float w = 0.0f;
+                     for (uint32_t i = j; i < mA; ++i) {
+-                        tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
++                        w += ubV.GetValue(i) * ubC.GetValue(i);
+                     }
+-                    w = (w + wC) * beta;
++                    w = w * beta;
+                     for (uint32_t i = j; i < mA; ++i) {
+                         ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w);
+                     }

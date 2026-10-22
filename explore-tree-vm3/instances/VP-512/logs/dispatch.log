@@ -1,0 +1,240 @@
+===== 2026-10-20T09:12:07+08:00 dispatch VP-512 =====
+[deepseek · planning]
+[2m  ▎ thinking[0m
+  · 6015 tok · in 5649 (4480 cached / 1169 new) · out 366 (162 reasoning) · ¥0.0058
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-512", "recursive": true}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-507/evidence", "recursive": true}
+[2m  ▎ thinking[0m
+  · 18925 tok · in 14791 (5888 cached / 8903 new) · out 4134 (3907 reasoning) · ¥0.0517
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-512/task-brief.md"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-512/logs/dispatch.log"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-507/evidence/patch_cpu_sim_dump.py"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-507/evidence/diff_final.patch"}
+[2m  ▎ thinking[0m
+  · 29617 tok · in 22535 (18816 cached / 3719 new) · out 7082 (6968 reasoning) · ¥0.0541
+  -> read_file {"path": "/home/wzh/go/verimode3/tools/build_variant.sh"}
+  -> ls {"path": "/home/wzh/go/verimode3", "recursive": false}
+[2m  ▎ thinking[0m
+  · 30508 tok · in 30312 (29568 cached / 744 new) · out 196 (60 reasoning) · ¥0.0041
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh"}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code", "recursive": true}
+[2m  ▎ thinking[0m
+  · 33002 tok · in 32540 (30464 cached / 2076 new) · out 462 (215 reasoning) · ¥0.0098
+  -> grep {"pattern": "--m=|--n=|--k=|--batch=|--cores=|--seed=|bad_sol|bad_res|Xgold|ATOL|RTOL", "path": "/home/wzh/go/cannjudge/...
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq_tiling.h"}
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/op_kernel/tiling_key_linalg_lstsq.h"}
+[2m  ▎ thinking[0m
+  · 34732 tok · in 34561 (32896 cached / 1665 new) · out 171 (73 reasoning) · ¥0.0068
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/local/cpu_sim/cpu_sim_main.cpp", "offset": 150, "limit": 220}
+  · Tool round limit reached; asking the assistant to summarize progress.
+[2m  ▎ thinking[0m
+## VP-512 执行计划（g12-sync-audit）
+
+### 已完成的研究（planner 侧，executor 落盘前先复核行号）
+已通读 `linalg_lstsq.cpp`（实际 410 行，任务书行号是估算值，以下用**实际行号**）。全部 DMA 均采用「三段式」同步：`MTE2_S(读入) → S_MTE3(写准备) → MTE3_S(写完成)`，事件槽固定 3 个且顺序复用：
+
+| 事件 | ID | 语义 | 复用位置 |
+|---|---|---|---|
+| evR | EVENT_ID0 | MTE2_S（GM→UB 读完成） | 全部读入点 |
+| evW | EVENT_ID1 | S_MTE3（Scalar 写 UB 完成→MTE3 可读） | 全部写回前 |
+| evD | EVENT_ID2 | MTE3_S（UB→GM 写完成） | 全部写回后 |
+
+逐阶段 SetFlag/WaitFlag 配对（供 `evidence/sync_matrix.md`）：
+- 段0 列范数 L137-139；段1 转置A L153-155/162-163/169-170；段1b 列缩放 L182-184/188-189/191-192；段2 转置B L199-201/208-209/215-216；段3 QR L224-226 + 3a L259-261/270-271/273-274 + 3b L280-282/291-292/294-295 + 3c L300-301/303-304；段4 回代 L312-314/317-319；solution 写回 L341-342/345-346；residuals L363-365/372-374/381-382/385-386。
+
+### J2 初步判定（executor 采信并用实验修正后落盘）
+- **a) solution 写回 vs residuals 读 mWs → 需实验（有风险）**：写 mSolGm 与读 mWs 是不同 GM 区、不同 MTE 通道，且写回后有 MTE3_S evD 等待，数据层面无重叠。但 `ubSol.SetValue(nk-1, 0)`（L337）→ `S_MTE3 evW`（L341）→ `DataCopyPad`（L344）这条边**依赖编译器对 Scalar 写的自动覆盖**，正是 safetybelt 指出的不可靠点。
+- **b) residuals 里 ubSol.GetValue vs mResGm 写 → 无竞态**：L366 是纯 Scalar 读，不产生 MTE 事件；mResGm 写的源是 ubV（L380 独立 SetValue），事件链独立。
+- **c) ubC/ubV 跨阶段复用 → 无竞态**：QR 3a/3b 每次 DataCopyPad 均有 MTE2_S 等待且写回有 MTE3_S 等待；residuals 中 ubC 是纯 Scalar 累加器（L355/359 先 SetValue 初始化）、ubV 在 L380 重写，中间隔着回代+solution 写回（均有完整等待）。
+- **d) cpS 长度 n*k*4 非 32B 对齐 → 需实验（首要候选死因）**：`cpS`（L343）blockLen = n*k*4 字节；当 n*k 不是 8 的倍数时非 32B 对齐，尾部（含 nk-1）可能被 DataCopyPad 对齐退化吞掉；且 batch>1 时 `solBase=b*n*k` 的 GM 起始地址也可能非 32B 对齐（违反约束2）。仿真默认 n=64,k=4 → n*k=256 是 8 的倍数，**不触发**——这解释了为何 V228 置 nk-1=0 在真机仍失败：置 0 只改了 UB 侧，若写回尾部被对齐退化跳过，GM 的 nk-1 保留原值。
+
+### 有序步骤
+
+1. **建基线 dump**：用 V228 原 code 编译并跑 `--m=128 --n=64 --k=4 --batch=1 --cores=1`，记录 nk-1 与 bad_sol。
+2. **非对齐复现实验**（验证 d）：跑 `--m=128 --n=63 --k=4 --batch=1`（n*k=252，非 8 倍数）与 `--n=63 --k=3`，观察 solution[251]/尾部元素是否异常。**注意**：tikicpulib 功能仿真可能对 DataCopyPad 非对齐做了宽容处理，若仿真不重现属预期，结论退化为「静态证据 + 需真机确认」。
+3. **产出主变体** `work/W23-V512-sync1/code/op_kernel/linalg_lstsq.cpp`（复制自 V228 后改 solution 写回块 L340-347）：
+   - 拆 `aligned = (n*k)/8*8` 与 `tail = n*k - aligned`；主段 DataCopyPad 只写 aligned 个 32B 对齐 float；
+   - 尾部（含 nk-1）**单独**走一次完整 `S_MTE3 evW → WaitFlag → DataCopyPad(尾部, ubSol[aligned], cpT) → MTE3_S evD → WaitFlag`，且 nk-1 置 0 移到这条尾部写回之前、紧邻其 S_MTE3（把 SetValue 与写回绑死在同一条显式边上，同时消除 a 与 d 两个风险）。
+   - 诊断对照变体（可选，时间允许）：只强化 a（SetValue 后加显式边、不动对齐拆分），用于区分 a/d。
+4. **dump 逐位对照**：参照 VP-507 做法把 `cpu_sim_main.cpp` 复制到 `/tmp/vm3-VP-512-dump/` 打 `--dump=` 补丁（先读 `instances/VP-507/evidence/build.log` 与 `/tmp/vm3-VP-507-*` 摸清 /tmp 副本布局），对 baseline 与变体分别 dump，逐元素 diff 证明「除 nk-1 外与 V228 逐位一致」。
+5. **写产物**：`instances/VP-512/result.json`（每判据一条，含 J1-J5）、`evidence/sync_matrix.md`、`evidence/diff_<variant>.patch`、`evidence/dump_*.txt`、`notes.md`。J5 的 6 条边清单按 safetybelt「显式 V→MTE3 完成边」口径标注：转置A/B读入、QR列读入、solution写回准备（**缺失显式尾部边**）、residuals读入/写回；无 V 单元参与、无跨核共享 → 相关边不适用。
+
+### 命令级验证
+```bash
+# 基线（V228 原 code，不改）
+bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code VP-512 --build-only
+bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code VP-512 --m=128 --n=64 --k=4 --batch=1 --cores=1
+# 非对齐复现
+bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code VP-512 --m=128 --n=63 --k=4 --batch=1 --cores=1
+# 变体（新目录）
+bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W23-V512-sync1/code VP-512 --m=128 --n=63 --k=4 --batch=1 --cores=1
+```
+注意 `build_variant.sh` 首参必须是含 `op_kernel/linalg_lstsq.cpp` 的变体目录。
+
+### 风险 / 阻塞
+- **仿真可能不重现真机对齐退化**（tikicpulib 宽容处理）→ 结论需标注「静态证据指向 DataCopyPad 尾部对齐退化 + S_MTE3 自动覆盖不可靠，仿真未复现，需真机确认」，并把「DataCopyPad 对齐 / UB 越界 / tiling 参数」列为剩余可解释项（J4）。
+- **dump 对照的 harness 补丁路径**依赖 VP-507 的 /tmp 副本布局，executor 需先探查（`ls /tmp/vm3-VP-507*`、读 `VP-507/evidence/build.log`）。
+- 纪律红线：只写 `instances/VP-512/`、`/tmp/vm3-VP-512-*`、`work/W23-V512-sync*/`；不改 submit/code 及其它 work/，不提交平台。
+- 预算 35 分钟：优先完成基线+非对齐复现+主变体+dump 对照；诊断变体与完整 notes 视剩余时间收尾，result.json 必须覆盖 J1-J5。
+
+### 验收标准
+1. `result.json` 含 J1 同步矩阵、J2 四点判定（每点带代码行+语义依据）、J3 变体或 J4 死因、J5 六条边清单。
+2. 变体 dump 证明「除 nk-1 外与 V228 逐位一致」（或明确记录仿真未复现 + 静态证据）。
+3. 无越界写入、无可疑 git 改动（仅新目录与 /tmp）。
+  · 47525 tok · in 39203 (34688 cached / 4515 new) · out 8322 (6055 reasoning) · ¥0.0643
+
+[deepseek · executing]
+I'll start by validating the environment and the actual kernel source before committing to the plan's line numbers.
+  · 45715 tok · in 45492 (128 cached / 45364 new) · out 223 · ¥0.0458
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-512 && ls -la && echo \"---KERNEL---\" && ls -la /home/wzh/go/cannju...
+  -> bash {"command": "ls /home/wzh/go/verimode3/tools/ && echo \"---\" && cat /home/wzh/go/verimode3/tools/build_variant.sh"}
+[2m  ▎ thinking[0m
+  · 46860 tok · in 46772 (45696 cached / 1076 new) · out 88 (16 reasoning) · ¥0.0022
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp"}
+[2m  ▎ thinking[0m
+kernel 实际 410 行，与 planner 记的行号大部分吻合（如 solution 写回 L340-347）。先摸清 harness 和 VP-507 的 dump 手法。
+  · 56771 tok · in 55260 (46848 cached / 8412 new) · out 1511 (1271 reasoning) · ¥0.0124
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/local/cpu_sim && ls -la && echo \"=== build_and_run_lstsq.sh ===\" && cat b...
+  -> bash {"command": "ls /home/wzh/go/verimode3/instances/VP-507/ /home/wzh/go/verimode3/instances/VP-507/evidence/ 2>&1 | head -...
+[2m  ▎ thinking[0m
+  · 60051 tok · in 59729 (56704 cached / 3025 new) · out 322 (124 reasoning) · ¥0.0048
+  -> bash {"command": "cd /home/wzh/go/verimode3 && bash tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscal...
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/local/cpu_sim && grep -n \"bad_sol\\|ATOL\\|RTOL\\|Xgold\\|sPer\\|rPer\\|Xf...
+  · background bash started: bash-1 (cd /home/wzh/go/verimode3 && bash tools/build_va…)
+[2m  ▎ thinking[0m
+  · 61075 tok · in 60885 (60032 cached / 853 new) · out 190 (121 reasoning) · ¥0.0024
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/local/cpu_sim && sed -n '1,120p' cpu_sim_main.cpp"}
+  · background bash finished: bash-1
+[2m  ▎ thinking[0m
+  · 63647 tok · in 62744 (61056 cached / 1688 new) · out 903 (746 reasoning) · ¥0.0047
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-512 && cat task-brief.md; echo \"=== logs ===\"; ls -la logs/"}
+  -> bash {"command": "grep -rn \"3042\\|3072\\|2399\\|2400\" /home/wzh/go/cannjudge/lstsq/ /home/wzh/go/verimode3/instances/ 2>/d...
+[2m  ▎ thinking[0m
+  · 71416 tok · in 66392 (63616 cached / 2776 new) · out 5024 (4923 reasoning) · ¥0.0141
+  -> bash_output {"job_id": "bash-1"}
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq && sed -n '1,60p' notes/W23-HANDOFF-20261020.md"}
+[2m  ▎ thinking[0m
+基线编译成功。现在直接用 app 跑多个参数，避免重复编译。先确认仿真器对 workspace 与对齐的行为。
+  · 74424 tok · in 72956 (71296 cached / 1660 new) · out 1468 (1199 reasoning) · ¥0.0060
+  -> bash {"command": "cd /tmp/vm3-VP-512-build && ls && source /home/wzh/go/ascend/cann/set_env.sh 2>/dev/null; export LD_LIBRARY...
+[2m  ▎ thinking[0m
+本地已精确复现：`bad_sol=1`、`sol_worst_rel=1.0`（置 0 的元素 vs 非 0 golden）。现在做决定性实验：去掉置 0，看 nk-1 原值是否本地也超容差。
+  · 75721 tok · in 74863 (74368 cached / 495 new) · out 858 (403 reasoning) · ¥0.0037
+  -> bash {"command": "cd /tmp/vm3-VP-512-build && source /home/wzh/go/ascend/cann/set_env.sh 2>/dev/null; export LD_LIBRARY_PATH=...
+[2m  ▎ thinking[0m
+关键结果：`n*k=252`/`189` 非 8 倍数、多 batch 下**仍只错 1 个元素**（即置 0 的那个）→ J2-d 无对齐退化。现在造变体验证 nk-1 原值。
+  · 77036 tok · in 76120 (75648 cached / 472 new) · out 916 (465 reasoning) · ¥0.0038
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work && mkdir -p W23-V512-sync1/code/op_kernel W23-V512-nouzero/code/op_ker...
+  ⊘ bash exit 1 · execution · may be partial · command exited: exit status 1
+  · 77697 tok · in 77340 (76416 cached / 924 new) · out 357 · ¥0.0032
+  -> bash {"command": "cd /home/wzh/go/verimode3 && bash tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W23-V512-nouzero...
+  ⊘ bash exit -1 · timeout · may be partial · command timed out (> 2m0s)
+[2m  ▎ thinking[0m
+`nouzero` 是**决定性证据**：去掉置 0 后 `bad_sol=0`，`sol_worst_rel=1.026e-04`（正是 nk-1，卡在 RTOL=1e-4 边界，margin 仅 4.2%）→ 本地完美复现真机，且与真机 `×1.0001 → 9 case PASS` 交叉吻合。现在产 J3 加固变体。
+  · 81057 tok · in 77936 (77696 cached / 240 new) · out 3121 (1852 reasoning) · ¥0.0080
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work/W23-V512-sync1/code/op_kernel && python3 - <<'PY'\np=\"linalg_lstsq.cp...
+[2m  ▎ thinking[0m
+  · 82815 tok · in 82073 (81024 cached / 1049 new) · out 742 (488 reasoning) · ¥0.0042
+  -> bash {"command": "cd /home/wzh/go/verimode3 && bash tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W23-V512-sync1/c...
+  -> bash {"command": "mkdir -p /tmp/vm3-VP-512-dump && cd /tmp/vm3-VP-512-dump && cp /home/wzh/go/cannjudge/lstsq/local/cpu_sim/c...
+[2m  ▎ thinking[0m
+  · 83624 tok · in 82898 (82688 cached / 210 new) · out 726 (42 reasoning) · ¥0.0033
+  -> bash {"command": "cd /tmp/vm3-VP-512-dump && A=/home/wzh/go/ascend/cann-9.0.0\nINC=\"-I$A/include -I$A/tools/tikicpulib/inclu...
+  ⊘ bash exit 1 · execution · may be partial · command exited: exit status 1
+  · 168828 tok · in 167404 (166912 cached / 492 new) · out 1424 · ¥0.0067
+  -> bash {"command": "cd /tmp/vm3-VP-512-dump && A=/home/wzh/go/ascend/cann-9.0.0\nINC=\"-I$A/include -I$A/tools/tikicpulib/inclu...
+  ⊘ bash exit 1 · execution · may be partial · command exited: exit status 1
+[2m  ▎ thinking[0m
+  · 86294 tok · in 85950 (84352 cached / 1598 new) · out 344 (221 reasoning) · ¥0.0040
+  -> bash {"command": "ls /home/wzh/go/ascend/cann-9.0.0/lib64/libascend_hal.so 2>&1; find /home/wzh/go/ascend -name \"libascend_h...
+[2m  ▎ thinking[0m
+  · 87421 tok · in 86733 (86272 cached / 461 new) · out 688 (241 reasoning) · ¥0.0036
+  -> bash {"command": "cd /tmp/vm3-VP-512-dump && A=/home/wzh/go/ascend/cann-9.0.0\nRMSDK=$(ls -d $A/x86_64-linux 2>/dev/null)\nLI...
+[2m  ▎ thinking[0m
+  · 88051 tok · in 87515 (87296 cached / 219 new) · out 536 (167 reasoning) · ¥0.0030
+  -> bash {"command": "cd /tmp/vm3-VP-512-dump && A=/home/wzh/go/ascend/cann-9.0.0; RMSDK=$(ls -d $A/x86_64-linux)\nexport LD_LIBR...
+[2m  ▎ thinking[0m
+  · 90523 tok · in 89622 (87936 cached / 1686 new) · out 901 (169 reasoning) · ¥0.0052
+  -> bash {"command": "cd /tmp/vm3-VP-512-dump && python3 - <<'PY'\nimport re,struct\n\ndef load(p):\n    got={}; \n    for ln in ...
+[2m  ▎ thinking[0m
+本地证据链完整。现在提取精确同步矩阵并落盘。
+  · 92616 tok · in 90947 (90496 cached / 451 new) · out 1669 (1549 reasoning) · ¥0.0056
+  -> bash {"command": "cd /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/op_kernel && grep -n \"SetFlag\\|WaitF...
+[2m  ▎ thinking[0m
+  · 94101 tok · in 93724 (92544 cached / 1180 new) · out 377 (97 reasoning) · ¥0.0038
+  -> bash {"command": "mkdir -p /home/wzh/go/verimode3/instances/VP-512/evidence && cp /tmp/vm3-VP-512-dump/d_*.txt /home/wzh/go/v...
+[2m  ▎ thinking[0m
+  · 97351 tok · in 94396 (94080 cached / 316 new) · out 2955 (261 reasoning) · ¥0.0081
+  -> write_file {"path": "/home/wzh/go/verimode3/instances/VP-512/evidence/sync_matrix.md", "content": "# J1 · VP-512 同步矩阵（静态审计）\n\n对象：`...
+[2m  ▎ thinking[0m
+  · 102185 tok · in 97393 (97152 cached / 241 new) · out 4792 (309 reasoning) · ¥0.0118
+  -> write_file {"content": "# J2 / J3 / J4 / J5 · VP-512 判定与实验\n\n## J2 · 四个高风险点\n\n### a) solution 写回（`S_MTE3 evW` L341 → `DataCopyPad...
+[2m  ▎ thinking[0m
+  · 102853 tok · in 102232 (102016 cached / 216 new) · out 621 (313 reasoning) · ¥0.0035
+  -> bash {"command": "cd /tmp/vm3-VP-512-dump && A=/home/wzh/go/ascend/cann-9.0.0; RMSDK=$(ls -d $A/x86_64-linux)\nexport LD_LIBR...
+[2m  ▎ thinking[0m
+  · 107830 tok · in 103513 (102784 cached / 729 new) · out 4317 (65 reasoning) · ¥0.0114
+  -> write_file {"content": "{\n  \"node_id\": \"g12-sync-audit\",\n  \"vp\": \"VP-512\",\n  \"mode\": \"Standard_Mode_Three\",\n  \"sub...
+[2m  ▎ thinking[0m
+  · 109510 tok · in 107869 (107648 cached / 221 new) · out 1641 (27 reasoning) · ¥0.0057
+  -> write_file {"content": "# VP-512 notes · g12-sync-audit\n\n## 结论（一句话）\n\n**无竞态。** V228 的同步边是完整的（25 组 `SetFlag`/`WaitFlag` 全配对相邻，3 个...
+  · 109780 tok · in 109549 (109312 cached / 237 new) · out 231 · ¥0.0029
+  -> bash {"command": "cd /home/wzh/go/verimode3 && python3 -c \"import json;d=json.load(open('instances/VP-512/result.json'));pri...
+  ⊘ bash preflight · not executed · blocked: non-terminal inline interpreter command
+  · 109959 tok · in 109854 (109696 cached / 158 new) · out 105 · ¥0.0026
+  -> bash {"command": "cd /home/wzh/go/verimode3 && python3 -c \"\nimport json\nd=json.load(open('instances/VP-512/result.json'))\...
+  · 110217 tok · in 110019 (109824 cached / 195 new) · out 198 · ¥0.0028
+  -> bash {"command": "ls /home/wzh/go/verimode3/instances/VP-512/ /home/wzh/go/verimode3/instances/VP-512/evidence/; echo \"=== 纪...
+[2m  ▎ thinking[0m
+核对发现计数不一致需修正：J1 表实际 **25** 组，但两处文字写了「21 组」。
+  · 111012 tok · in 110557 (110208 cached / 349 new) · out 455 (356 reasoning) · ¥0.0035
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-512 && grep -rn \"21 组\\|21组\" evidence/ result.json notes.md"}
+  · 111487 tok · in 111362 (110976 cached / 386 new) · out 125 · ¥0.0029
+  -> multi_edit {"path": "/home/wzh/go/verimode3/instances/VP-512/evidence/sync_matrix.md", "edits": [{"old_string": "## 1. 全部 21 组 SetF...
+  · 111728 tok · in 111592 (111360 cached / 232 new) · out 136 · ¥0.0027
+  -> multi_edit {"edits": [{"new_string": "而这一族边 V228 **25 组全覆盖、无遗漏**（§J1）", "old_string": "而这一族边 V228 **21 组全覆盖、无遗漏**（§J1）"}], "path": ...
+  · 111956 tok · in 111843 (111616 cached / 227 new) · out 113 · ¥0.0027
+  -> edit_file {"path": "/home/wzh/go/verimode3/instances/VP-512/result.json", "old_string": "该族边 V228 已 21 组全覆盖。", "new_string": "该族边 ...
+  · 112229 tok · in 112038 (111872 cached / 166 new) · out 191 · ¥0.0028
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-512 && python3 -c \"\nimport json\nd=json.load(open('result.json'))\...
+  ⊘ bash preflight · not executed · blocked: non-terminal inline interpreter command
+  · 112496 tok · in 112303 (112128 cached / 175 new) · out 193 · ¥0.0028
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-512 && grep -rn \"21 组\" . ; echo \"[grep exit=$? — 1=none found, OK...
+[2m  ▎ thinking[0m
+产物已一致（`logs/dispatch.log` 的命中只是本次对话日志，非产物）。
+
+## 完成 · VP-512 g12-sync-audit
+
+**判定：无竞态（NO_RACE，高置信）。** `solution[n*k-1]` 是数值边界问题，不是 DMA/同步缺陷。
+
+### 三条独立证据交叉印证
+
+| 来源 | 观察 | 含义 |
+|---|---|---|
+| 本地 `nouzero`（只删置 0） | `sol_worst_rel=1.026e-04`，`margin=0.042`（仅用掉 4.2% 容差）→ PASS | nk-1 误差量级就是 1e-4 相对 |
+| 真机 `V512p`（×1.0001） | 9/12 case PASS，c2 3042→3043 | ×1.0001 恰好补偿 ~1e-4 相对偏差 |
+| `sync1` vs `V228` dump | 760 元素**逐位 0 差异** | 加固同步边不改变任何数值 ⇒ 同步不是变量 |
+
+竞态无法解释「恰好被 1.0001 的乘法修好」。
+
+### J2 四点
+- **a) 写回 vs residuals 读 mWs** → 无竞态：不同 GM 分配、MTE3/MTE2 不同通道、源 UB 不同；L345-346 显式 `MTE3_S` 已等落盘。
+- **b) `ubSol.GetValue` vs `mResGm` 写** → 无竞态：L366 纯标量读不产生事件；mResGm 搬出源是 `ubV`（L380 独立写）。
+- **c) `ubC`/`ubV` 跨阶段复用** → 无竞态：QR 3a/3b 每列三段完整，无一次裸 `DataCopyPad`；`ubC` 进 residuals 前重新初始化，`ubV` 从不作 DMA 目的。
+- **d) `n*k*4` 非对齐** → **实验证伪**：`n*k=252`(solBase=1008B 非对齐, batch=2) 与 `n*k=189`(batch=3) 下 `bad_sol` 恒为 1，且该 1 个正是被置 0 的 nk-1（dump 差异索引恰为 `sol[503]`）。无尾部元素被吞或错位。
+
+### J1 / J5
+25 组 `SetFlag`/`WaitFlag` **全部成对相邻**，3 个事件槽串行复用，无孤立或在途。6 条边中 5 条已满足；第 4 条（solution 写回）程序正确但保护最薄（nk-1 的 `SetValue` 到 `SetFlag` 是全函数最短的 S→MTE3 距离），`sync1` 已加固。kernel 无 Vector pipe，safetybelt 的「V→MTE3 边」应替换为「S→MTE3 边」；各核处理不相交 batch，无跨核边需求。
+
+### 交付
+- `work/W23-V512-sync1/code` — J3 加固变体，与 V228 **逐位一致**，可安全替换
+- `work/W23-V512-nouzero/code` — J4 诊断变体（证明误差量级，**不是修复方向**）
+- `instances/VP-512/`：`result.json`(J1-J5 全部 PASS) + `evidence/`（`sync_matrix.md`、`j2_j3_j4_j5.md`、2 份 diff、6 份 dump、`sim_runs.txt`）+ `notes.md`
+
+### 唯一未解释项（非同步侧）
+真机「nk-1 原值 → 整 case pr=0」：pr 分母是 `n*k`，单元素错本应得 `total-1`，本地无法复刻该归零行为。建议后续实例查平台侧 pr 计算口径，或 `solution` 中是否出现会被判无效的位型。附带确认真实但属**后果**的链式效应：nk-1 会污染 `residuals` 最后一列（L366 直接读 `ubSol[nk-1]`，本地 `bad_res=1` 已复现）。
+
+纪律：未提交平台（额度 0）；`submit/code` 与其它 `work/` 未触碰（mtime 未变）；写入仅限 `instances/VP-512/`、`work/W23-V512-*/`、`/tmp/vm3-VP-512-*`。
+  · 114106 tok · in 112963 (112384 cached / 579 new) · out 1143 (73 reasoning) · ¥0.0051
+===== 2026-10-20T09:24:40+08:00 exit rc=0 =====

@@ -1,0 +1,17 @@
+   262	            AscendC::DataCopyPad(ubX, mWs[bCol], cpCol, pad0);
+   263	            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+   264	            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+   265	            for (int32_t jj = (int32_t)mN - 1; jj >= 0; --jj) {
+   266	                const uint64_t colR = atBase + (uint64_t)jj * mMp;
+   267	                AscendC::DataCopyPad(ubCol, mWs[colR], cpCol, pad0);
+   268	                AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+   269	                AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+   270	                float rjj = ubCol.GetValue((uint32_t)jj);
+   271	                // W13-V150：对角下溢保护（NaN 传播会把整个解打成垃圾）
+   272	                if (!(rjj > 1e-30f) && !(rjj < -1e-30f)) { rjj = 1e-30f; }
+   273	                const float xj = ubX.GetValue((uint32_t)jj) / rjj;
+   274	                ubX.SetValue((uint32_t)jj, xj);
+   275	                for (uint32_t i = 0; i < (uint32_t)jj; ++i) {
+   276	                    ubX.SetValue(i, ubX.GetValue(i) - ubCol.GetValue(i) * xj);
+   277	                }
+   278	            }

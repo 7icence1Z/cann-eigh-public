@@ -1,0 +1,38 @@
+{
+  "vp": "VP-504",
+  "verdict": "FAIL",
+  "evidence": [
+    "可复现性复核（干净重跑）：cd instances/VP-504/evidence && PYTHONPATH=/home/wzh/go/pylibs python3 sim.py --shapes 384x8 --m-mode m1024 --conds 1e2 --seeds 1 --variants axpy,refine,dotasc --out /tmp/vm3-VP-504-verify -> bad=28(refine 31, dotasc 29)，与先前的 28/31/29 完全一致（evidence/log-verify.txt）",
+    "J1 复现规模：cd instances/VP-504/evidence && PYTHONPATH=/home/wzh/go/pylibs python3 sim.py --shapes 512x6,384x8 --m-mode all --conds 1e1,3e1,1e2,3e2 --seeds 0,1 --variants axpy --out /tmp/vm3-VP-504-sweep  ->  n*k=3072 两候选(512x6,384x8)、列均衡+置 nk-1=0：cond=1e2 m=1024 时 bad=39/45/32(512x6 seed0/1/2) 与 32/28/40(384x8)，不含 nk-1 = 38/44/31 与 31/27/39，与平台 c2 的 29/3072 同量级；cond=1e3 则爆到 547-639（(log-j1-sweep.txt)）",
+    "J2 下标分布（假设被证伪）：PYTHONPATH=/home/wzh/go/pylibs python3 analysis.py -> rows 对 Uniform(0,n) 的 KS D=0.083-0.152, MC p=0.38-0.90；末 10 行观测 0/2/2/2（期望 0.70-0.86）；后半行占比 0.47-0.61≈0.5；行十分位 mean margin 全档 0.08-0.15（无末行增长）；chi2_col p=0.120/0.184/0.264（384x8 seed1 单次 p=0.007、最大单列占比 0.33，但同 shape seed0 不重现 p=0.264/0.23）=> 无「末 10 行」也无「某一列」结构（structure_stats.json / log-j2-structure.txt）",
+    "J2 与 W21 对照：W21 的 512x256x4x3 cond=1e3 只报 1 个 bad(i=n-7,c=0)；本实例同 n=512,cond=1e3,m=1024 口径得 bad=571、末 10 行 11 vs 期望 11.15 => W21 的末行观察是 n=1 的抽样假象，且其 1-element 与本地 571 的口径不一致，已在 report.md 记为冲突",
+    "J3a 单步残差校正：python3 sim.py --shapes 512x6,384x8 --m-mode m1024 --conds 1e2,1e3 --seeds 0,1,2 --variants axpy,refine,dotasc,dotasc+refine,dotdesc --out /tmp/vm3-VP-504-j3(c)  ->  cond=1e2 六配置合计 repair 14 / break 13，净 -1（216->215），cond=1e3 净变差(572->579)；单配置最多 ±3",
+    "J3b 回代改行主序：同一命令的 dotasc（行内升序点积）cond=1e2 合计 repair 18 / break 19，净 +1（216->217）；dotdesc（j' 降序）与 kernel axpy 逐位相同 np.array_equal=True（12/12 配置）=> 只改循环嵌套是 no-op，真正改数的只有累加顺序且收益 ±1（log-j3-summary.txt）",
+    "J4 推荐：两个候选均不推荐（净收益 -1/+1 元素/216，组合 dotasc+refine 216->213 仅 1.4%），预期对平台 29 个元素补 0-1 个、不可能消除；bad margin 全在 1.00-3.70（f32 噪声底）说明需匹配 golden 算法族而非一元修正；未改 submit/ 与任何 submit 代码",
+    "证据文件：evidence/{sim.py, analysis.py, residual_map.json(90 runs), structure_stats.json, report.md, log-j1-sweep.txt, log-j2-structure.txt, log-j3-cond1e2.txt, log-j3-cond1e3.txt, log-j3-summary.txt}"
+  ],
+  "artifacts": [
+    "instances/VP-504/evidence/sim.py",
+    "instances/VP-504/evidence/analysis.py",
+    "instances/VP-504/evidence/residual_map.json",
+    "instances/VP-504/evidence/structure_stats.json",
+    "instances/VP-504/evidence/report.md",
+    "instances/VP-504/evidence/log-j1-sweep.txt",
+    "instances/VP-504/evidence/log-j2-structure.txt",
+    "instances/VP-504/evidence/log-j3-cond1e2.txt",
+    "instances/VP-504/evidence/log-j3-cond1e3.txt",
+    "instances/VP-504/evidence/log-j3-summary.txt",
+    "instances/VP-504/notes.md",
+    "instances/VP-504/evidence/log-verify.txt"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "J1-J4 四条判据全部执行并给出证据；verdict=FAIL 的含义是**待验证假设被证伪**（不是没跑完）：(1) 列均衡+置 nk-1=0 在 n*k=3072 上复现出 27-45 个超容差元素（≈平台 29），(2) 这些元素按行均匀、按列不聚集（KS p=0.38-0.90，末 10 行 0-2 个 vs 期望 0.7-0.9，行十分位 margin 无末行增长），(3) 单步残差校正与回代改行主序都只把 ±3 个元素挪过阈值（净 -1/+1），(4) 故无推荐修正、预期收益 0-1 个。副产物：dotdesc 与 axpy 逐位相同 => 单纯换回代循环嵌套顺序是 no-op，只有累加顺序会改数值。仿真用 numpy 复刻 f32 语义（内积=f32 乘积+f64 精确和+一次 f32 舍入，模拟 tsum_add），未跑 AscendC CPU 仿真，因此不受 m<=256,n<=128,batch<=2 内存墙约束；single-run 2-5s。",
+  "exploration": {
+    "node_id": "g04-c2-residual",
+    "parent": "n-qr-err",
+    "status": "dead_end",
+    "summary": "c2 的 27-45 个残余元素按行均匀（KS p=0.38-0.90）、按列不聚集、无末 10 行结构；单步残差校正净 -1 元素、回代改行主序净 +1（dotdesc 与 axpy 逐位相同） ｜死因：残余是随机噪声级，无结构可利用；只能靠整体精度（而整体精度方向被 g08 否证）",
+    "card": "explore/lstsq/g04-c2-residual.md"
+  },
+  "node_id": "g04-c2-residual"
+}

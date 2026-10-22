@@ -1,0 +1,20 @@
+--- /tmp/vm3-L-02/lstsq/submit-base/code/op_kernel/linalg_lstsq.cpp	2026-10-18 11:39:47.192916871 +0800
++++ /tmp/vm3-L-02/lstsq/submit/code/op_kernel/linalg_lstsq.cpp	2026-10-18 11:39:49.964482928 +0800
+@@ -272,10 +272,16 @@
+             }
+         }
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）
++        // L-02 对照修法：cpS 长度取 alignUp8(n*k)*4，UB 尾部 pad 区补零
+         {
++            const uint32_t solLen = mN * mK;
++            const uint32_t solLenPad = alignUp8(solLen);
++            for (uint32_t i = solLen; i < solLenPad; ++i) {
++                ubSol.SetValue(i, 0.0f);
++            }
+             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+-            AscendC::DataCopyExtParams cpS(1, mN * mK * (uint32_t)sizeof(float), 0, 0, 0);
++            AscendC::DataCopyExtParams cpS(1, solLenPad * (uint32_t)sizeof(float), 0, 0, 0);
+             AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);
+             AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);

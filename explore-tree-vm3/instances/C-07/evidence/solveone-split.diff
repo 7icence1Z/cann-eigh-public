@@ -1,0 +1,119 @@
+--- /home/wzh/go/cannjudge/lstsq/work/v13-mixguard/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:19:55.733136140 +0800
++++ /tmp/vm3-C-07-lane/variant/code/op_kernel/linalg_lstsq.cpp	2026-10-18 13:37:25.499639337 +0800
+@@ -98,29 +98,28 @@
+     }
+ 
+ private:
+-    __aicore__ inline void SolveOne(uint32_t b,
+-                                    AscendC::LocalTensor<float> ubRow,
+-                                    AscendC::LocalTensor<float> ubT,
+-                                    AscendC::LocalTensor<float> ubCol,
+-                                    AscendC::LocalTensor<float> ubC,
+-                                    AscendC::LocalTensor<float> ubV,
+-                                    AscendC::LocalTensor<float> ubX,
+-                                    AscendC::LocalTensor<float> ubSol) {
++
++    // C-07: 由 SolveOne 拆出的阶段函数（原段 PhaseTranspose）
++    __aicore__ inline void PhaseTranspose(uint32_t b,
++                                  AscendC::LocalTensor<float> ubRow,
++                                  AscendC::LocalTensor<float> ubT,
++                                  AscendC::LocalTensor<float> ubCol,
++                                  AscendC::LocalTensor<float> ubC,
++                                  AscendC::LocalTensor<float> ubV,
++                                  AscendC::LocalTensor<float> ubX,
++                                  AscendC::LocalTensor<float> ubSol) {
+         const uint32_t R = 8u;   // 转置行块
+         const event_t evR = EVENT_ID0;
+         const event_t evW = EVENT_ID1;
+         const event_t evD = EVENT_ID2;
+         AscendC::DataCopyPadExtParams<float> pad0(false, 0, 0, 0.0f);
+-
++        (void)ubCol; (void)ubC; (void)ubV; (void)ubX; (void)ubSol;
+         const uint64_t atBase = mOffAT + (uint64_t)b * (uint64_t)mN * mMp;
+         const uint64_t at0Base = mOffAT0 + (uint64_t)b * (uint64_t)mN * mMp;
+         const uint64_t btBase = mOffBT + (uint64_t)b * (uint64_t)mK * mMp;
+         const uint64_t bt0Base = mOffBT0 + (uint64_t)b * (uint64_t)mK * mMp;
+         const uint64_t aInBase = (uint64_t)b * (uint64_t)mA * (uint64_t)mN;
+         const uint64_t bInBase = (uint64_t)b * (uint64_t)mA * (uint64_t)mK;
+-        const uint64_t solBase = (uint64_t)b * (uint64_t)mN * (uint64_t)mK;
+-        const uint32_t colBytes = mMp * (uint32_t)sizeof(float);
+-
+         // ---------- 1) 转置 A -> AT ----------
+         for (uint32_t i0 = 0; i0 < mA; i0 += R) {
+             const uint32_t Re = ((mA - i0) < R) ? (mA - i0) : R;
+@@ -171,6 +170,25 @@
+         }
+ 
+         AscendC::PRINTF("P3 TB ok b=%d\n", (int32_t)b);
++    }
++
++    // C-07: 由 SolveOne 拆出的阶段函数（原段 PhaseQr）
++    __aicore__ inline void PhaseQr(uint32_t b,
++                                  AscendC::LocalTensor<float> ubRow,
++                                  AscendC::LocalTensor<float> ubT,
++                                  AscendC::LocalTensor<float> ubCol,
++                                  AscendC::LocalTensor<float> ubC,
++                                  AscendC::LocalTensor<float> ubV,
++                                  AscendC::LocalTensor<float> ubX,
++                                  AscendC::LocalTensor<float> ubSol) {
++        const event_t evR = EVENT_ID0;
++        const event_t evW = EVENT_ID1;
++        const event_t evD = EVENT_ID2;
++        AscendC::DataCopyPadExtParams<float> pad0(false, 0, 0, 0.0f);
++        (void)ubRow; (void)ubT; (void)ubX; (void)ubSol;
++        const uint64_t atBase = mOffAT + (uint64_t)b * (uint64_t)mN * mMp;
++        const uint64_t btBase = mOffBT + (uint64_t)b * (uint64_t)mK * mMp;
++        const uint32_t colBytes = mMp * (uint32_t)sizeof(float);
+         // ---------- 3) Householder QR ----------
+         for (uint32_t j = 0; j < mN; ++j) {
+             const uint64_t colJ = atBase + (uint64_t)j * mMp;
+@@ -255,6 +273,28 @@
+         }
+ 
+         AscendC::PRINTF("P4 QR ok b=%d\n", (int32_t)b);
++    }
++
++    // C-07: 由 SolveOne 拆出的阶段函数（原段 PhaseBackSub）
++    __aicore__ inline void PhaseBackSub(uint32_t b,
++                                  AscendC::LocalTensor<float> ubRow,
++                                  AscendC::LocalTensor<float> ubT,
++                                  AscendC::LocalTensor<float> ubCol,
++                                  AscendC::LocalTensor<float> ubC,
++                                  AscendC::LocalTensor<float> ubV,
++                                  AscendC::LocalTensor<float> ubX,
++                                  AscendC::LocalTensor<float> ubSol) {
++        const event_t evR = EVENT_ID0;
++        const event_t evW = EVENT_ID1;
++        const event_t evD = EVENT_ID2;
++        AscendC::DataCopyPadExtParams<float> pad0(false, 0, 0, 0.0f);
++        (void)ubRow; (void)ubT;
++        const uint64_t atBase = mOffAT + (uint64_t)b * (uint64_t)mN * mMp;
++        const uint64_t at0Base = mOffAT0 + (uint64_t)b * (uint64_t)mN * mMp;
++        const uint64_t btBase = mOffBT + (uint64_t)b * (uint64_t)mK * mMp;
++        const uint64_t bt0Base = mOffBT0 + (uint64_t)b * (uint64_t)mK * mMp;
++        const uint64_t solBase = (uint64_t)b * (uint64_t)mN * (uint64_t)mK;
++        const uint32_t colBytes = mMp * (uint32_t)sizeof(float);
+         // ---------- 4) 回代（按列，右到左）：解 R X = C ----------
+         for (uint32_t c = 0; c < mK; ++c) {
+             const uint64_t bCol = btBase + (uint64_t)c * mMp;
+@@ -329,6 +369,20 @@
+         }
+     }
+ 
++    // C-07: SolveOne 只负责按原顺序调度三个阶段；各段基准地址在阶段函数内重算
++    __aicore__ inline void SolveOne(uint32_t b,
++                                    AscendC::LocalTensor<float> ubRow,
++                                    AscendC::LocalTensor<float> ubT,
++                                    AscendC::LocalTensor<float> ubCol,
++                                    AscendC::LocalTensor<float> ubC,
++                                    AscendC::LocalTensor<float> ubV,
++                                    AscendC::LocalTensor<float> ubX,
++                                    AscendC::LocalTensor<float> ubSol) {
++        PhaseTranspose(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);  // 原 1)+2)
++        PhaseQr(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);         // 原 3)
++        PhaseBackSub(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);    // 原 4)+5)
++    }
++
+     uint32_t mA = 0, mN = 0, mK = 0, mBatch = 1, mMp = 0, mUsed = 1;
+     uint64_t mOffAT = 0, mOffAT0 = 0, mOffBT = 0, mOffBT0 = 0, mOffEnd = 0;
+     AscendC::GlobalTensor<DT_A> mAinGm;

@@ -1,0 +1,86 @@
+{
+ "round": 10,
+ "ts": "2026-10-15T14:41:02",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "唯一改动：在 KernelLinalgEigh<DT_A>::Process() 的尺寸保护段，将显式 n>128 return 改为 n>512 return（上界按 workspace 预算可调），并拆分 UB 容量检查：n<=50 走原 UB 检查；50<n<=128 保持原 GM 路径与检查不变；n>128 跳过 2n² UB 检查，只检查固定小 UB 需求后走 GM 路径。同步在 host tiling 中计算并分配 workspace：每核切片字节数 per_core = align_up(48*n*n + 96*n + 832, 512)，总 workspace = min(batch, blockDim) * per_core；将总大小写入 tilingData.workspaceSize 并由运行时分配。",
+  "file": "linalg_eigh.cpp（KernelLinalgEigh<DT_A>::Process()）与 linalg_eigh_tiling.cpp（host tiling workspace 计算）",
+  "target_tc": "tc2/tc8 (n=256 batch4) 与 tc5/tc11 (n=200 batch2)",
+  "expected": "这 4 个 tc 从 pr=0 变为 pr=1.0；均分从 73.32% 提升至 100%（假设其余 tc 不变）。",
+  "acceptance": "本地命令：`python3 tools/run_eigh_local.py --n 256 --batch 4 --check-pr` 和 `python3 tools/run_eigh_local.py --n 200 --batch 2 --check-pr`。判据：退出码 0，所有 case precision_ratio == 1.0，无 OOM/越界日志。回归：`python3 tools/run_eigh_local.py --n 64 --batch 1 --check-pr` 与 `--n 128 --batch 16 --check-pr` 仍须 pr=1.0。本地通过不等于平台通过，必须真机复测 tc2/8/5/11。",
+  "risk": "n>512 仍受保护；129..512 区间可能因 GM workspace 不足、TfCtx 初始化或对齐问题失败；需确保 51..128 原路径完全不变，避免回归。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash",
+  "_ms": 54200,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- **OOM 风险未闭环**：改 `n>512` 保护，但 n=512、batch≥48 时总 workspace≈48×12.63MB≈606MB，按约束必 OOM；129..512 大 batch 也会踩雷。缺少按总 GM 预算反算 `n_max/batch` 或失败回退。\n- **跳过 UB 检查≠支持大 n**：只移除 `2n²` 检查并走 GM 路径，未证明后续 kernel 不存在按 n 的 UB 偏移/缓存；可能越界或结果错误。\n- **验收覆盖不足**：只测 n=256/b4、n=200/b2 和 n=64/128，未覆盖 n=129/512、batch=48 满核及 workspace 上限边界。\n- **建议**：先加 workspace 总量硬校验/白名单放开，再补边界真机复测；否则会浪费提交次数并引入 OOM 回归。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷**\n\n1. **workspace 公式无依据**：`48*n*n` 的系数没有从算法实际缓冲区推导出来。若内核实际用量不同，要么 OOM，要么越界。方案也没说明内核如何按核索引切片，`min(batch, blockDim)` 与内核的核/批映射是否一致也未核实。\n2. **上界 512 与自身预算冲突**：n=512 时 per_core≈12.6MB，48 核合计约 606MB，方案自己承认会 OOM，却仍把 512 写成上界，只用\"可调\"带过。\n3. **UB 检查拆分缺依据**：跳过 2n² 检查、只查\"固定小 UB 需求\"，但 n=256 时单个 n×n float 矩阵已达 256KB，超过每核约 188KB。若内核中间结果仍驻留 UB，这一判断会出错。\n4. **回归覆盖不足**：只回归 n=64 和 n=128，没有覆盖 n=50/51 边界、51..127 区间，也没测 129..200 之间的新路径。改动是在整个 n>128 段上生效，覆盖面明显小于改动面。\n5. **收益预期过于乐观**：`pr=1.0` 与 100% 均分的前提是\"其余 tc 不变\"，而已知平台存在失配（tc4 为 1.99%），本地全绿不能保证平台结果。\n\n**是否执行**：改动同时涉及 host tiling、kernel 指针与 UB 检查三处，且多个关键数字未经验证，风险大于收益。建议先收窄为 n≤256 单点验证：实测内核 workspace 与 UB 用量，确认公式后再扩展。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**具体缺陷**\n\n1. **workspace 无总额封顶**：公式 `min(batch,48)×per_core` 在 n→512、batch≥48 时达 606MB，必然 OOM。方案只说“上限可调”，未落地裁剪逻辑——应在 host tiling 加总预算上限，超限时回退旧 n>128 保护，而非放行后 OOM。\n2. **min(batch,48) 隐含“每矩阵单核”假设**：若 129..512 区间实际由多核切片协作单矩阵，则分配不足导致 GM 越界。需先核实该区间内核的真实核占用模型，再定公式。\n3. **“固定小 UB 需求”未量化**：未列缓冲清单；若 GM 路径内部仍按 2n² 占 UB，跳过检查等于埋雷。\n4. **回归用例缺边界**：缺 n=513（验证新守护仍生效）、n=512 大 batch（验证 OOM 防护）两条。\n\n**是否值得执行**\n\n值得。4 个目标 tc 目前全零分，收益明确；目标场景 workspace 仅约 12MB(n256/b4)、3.7MB(n200/b2)，远在预算内；51..128 与 n>512 路径均不动，爆炸半径小；本地验收+真机复测流程完备。补上缺陷 1 的裁剪与回退后即可执行。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": false,
+   "text": "",
+   "verdict": "UNKNOWN",
+   "err": "HTTP 502: {\"error\":\"bridge-error\",\"detail\":\"socket hang up\"}"
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 2,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "PASS",
+   "UNKNOWN"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "1. 在 kernel `Process()` 中，当 `n > 128` 时必须移除或降维 `pipe.InitBuffer(tA, n*n*4)` 与 `pipe.InitBuffer(tQ, n*n*4)` 的全矩阵 UB 分配，改为将 A/Q 驻留 GM workspace；2. 同步将 `iFloats = (n <= 128) ? (6 * (n + 8)) : 8` 的上界扩展至 `n <= 512`（或移入 GM），防止 `n > 128` 时 dstedc 整型工作区越界；3. 在 host tiling 计算 `currentWorkspace[0]` 时，必须用 `num_cores_aiv`（而非 `blockDim`）控制并发核数并增加总字节数硬上限校验（如 <= 256MB），超限则将 `needGmWs` 置 false 并在 kernel 侧同步守护 return。",
+  "reason": "gemini REJECT: 方案存在致命的 UB 硬件越界缺陷：kernel 侧 `pipe.InitBuffer(tA/tQ, n*n*sizeof(float))` 仍在无条件申请 `2n²*4` 字节的 UB（n=256 时达 512KB，远超 188KB 物理上限），仅跳过 `2n²` 的前置 if 检查会导致 `InitBuffer` 直接崩溃或硬件越界，且 `iFloats` 在 `n>128` 时被硬编码截断为 8 会导致分治算法内存踩踏。"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-10-pre",
+ "exec": {
+  "sid": "session-c5de5e49-1e31-446c-aa8f-b4640e620425",
+  "settled": true,
+  "waited_s": 1565,
+  "report": "Acknowledged on both points. Final state:\n\n## 备份位置确认\n继续写 `work/nightly/rounds/round-10-pre/`，不改 /tmp（沙箱下不跨调用保留）。本轮该目录已含 `.bak` 备份、探针源码、实测 `res_*.txt`/`log_*.txt` 与三份报告。\n\n## UB 占用估算（应要求补充）\n\n**本轮 UB 增量 = 0 字节。** 被回退的 `PrecisionPostPass` **未新增任何 `InitBuffer`**——它原地复用既有 `tA/tQ/tw`，只读 `A` 与 `W/Q`。所以它的负收益与 UB 容量无关，纯属算法前提不成立。当前仍是 5 个 InitBuffer，与基线一致。\n\n| n | tA | tQ | tw | tM1 | tI | 合计 | 余量 | 占用率 |\n|---|---|---|---|---|---|---|---|---|\n| 25 | 2500 | 2500 | 100 | 16064 | 792 | 21956 | 166460 | 11.7% |\n| **50** | 10000 | 10000 | 200 | **125632** | 1392 | **147224** | **41192** | **78.1%** |\n| 64 | 16384 | 16384 | 256 | 32 | 1728 | 34784 | 153632 | 18.5% |\n| 128 | 65536 | 65536 | 512 | 32 | 3264 | 134880 | 53536 | 71.6% |\n\n**两个要紧的发现：**\n\n1. **全区间最紧点不是 n=128，而是 n=50（78.1%，仅余 41KB）**。因为 25<n≤50 走 UB dstedc，`tM1` 需 125632 B；而 n>50 转 GM 后 `tM1` 骤降为 32 B。后续任何新增缓冲，**先检验 n=50 能否吃下这 41192 B**，而不是只看 n=128。\n\n2. **守护欠计（本轮未改，建议列入后续）**：`Process()` 的 UB 守护是 `2n²·4 + n·4 + m1Floats·4`，**漏计 `tI`**（最多 3264 B）。n=50 时真实需求 147224，守护只算 145832。当前靠 41KB 余量没爆，但在 n≤50 区新增缓冲前必须先补齐该守护——否则\"守护放行但 InitBuffer 越界\"，在平台侧就是整批 12 case 连坐判 0。\n\n顺带修正我此前一处口误：代码里的 **50 边界是策略选择，不是硬 UB 墙**（51–56 用大 `m1Floats` 变体仍可容纳，57+ 才超限）；但 **128 是硬墙**，UB 无法承载。\n\n最终状态：`submit/code` 与 pristine 基线逐字节相同，`check_build.sh` EXIT=0，`verify.py gate` ok:true，`versions/`、`docs/`、`CHANGELOG.md` 未触碰。全部数据与结论见 `RESULT.md`（含 UB 附录）、`PROBE-B.md` 与 `probe/`。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

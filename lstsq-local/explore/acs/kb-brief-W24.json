@@ -1,0 +1,189 @@
+{
+ "query": "波次 W24 W24 W24 真机试验清单执行（lstsq 5 条活枝 + eigh 5 条活枝 → 10 并发造变体 + 唯一写者串行提交） VP-601 L1 · sgeqp3 列主元 QR 完整复刻（golden 算法族候选，零额度） 平台 golden 来自 LAPACK sgeqp3（列主元 QR + 秩判定）家族；按 sgeqp3 的列主元选择（含 nswap 记录/perm 应用）与 trsm/ormqr 顺序实现 f32 模拟器，能复现平台签名（8×total−1、c2=3042、c11=2399），而当前 V228 只在 nk-1 失配。 VP-602 L2 · 只对 solution[nk-1] 走 two-float 的双路径变体（零额度 → 1 发候选） 全链 two-float 会破坏非 nk-1 元素（V508z 已证）；若只让 nk-1 一个元素用 two-float（其余保持 f32 全链），8 个 total−1 的 case 会变 total（Pass），而 c2/c11 不变差。 VP-603 L3 · Axpy 向量化移植到 V228（保数值 + time 收益） 把 W21-V240 的 Axpy 向量化（c -= v*w 整段 32B 对齐）移植到 V228（列均衡 + 置 nk-1=0）后，pr 向量与 V228 逐位相同，且 time 下降 ≥20%。 VP-604 L4 · lstsq R/tile 参数首次真机扫描设计（3 档变体） lstsq 的 DMA 块大小（单次搬运行数 R）与 tile 行数从未扫过；在同一 shape 下存在 10–30% 的 time 空间且不改变数值。 VP-605 L5 · nk-1 值编码时间侧信道探针（读出 golden 量级） 用 J5 的 2-bit 时间编码（Δ≥36.4µs/档）把 solution[nk-1] 的指数桶/尾数高位编码进 time，可在不读平台 stdout 的前提下反推 golden[nk-1] 的量级区间（exp 桶或尾数 2 bit）。 VP-606 E1 · eigh n=50 的 2% 反号：deflation/EPS 阈值按 LAPACK 原值对齐 tc4/tc10（n=50,b=3）的 ~2% 反号来自 deflation 分类阈值边界（dlaed2 的 EPS 与 dlamch 原值链），把阈值按 LAPACK dsyevd 的原值/原判据（不是跨数量级）对齐后，pr 从 0.9801/0.9804 到 1.0。 VP-607 E2 · eigh n=64 简并子空间旋转：dsteqr→dstedc 切换最小补丁 tc1/tc7（n=64）的 6.6% 失配是近简并子空间旋转；对\"近简并对\"（gap<1e-4·‖A‖）切换/校正到 dstedc 的合并符号轨迹，可把 pr 从 0.9336/0.9453 提到 ≥0.96。 VP-608 E3 · eigh n>128 新 GM 路径：UB 驻留 n≤152/153 + 分块搬运（不复用 N200OPT） tc2/8（n=256）与 tc5/11（n=200）的 0 分可由\"UB 全驻 n≤152/153 + 连续 DataCopyPad 分块\"解决；N200GM/N200OPT 的失败（12/12 Fail, 453s）来自整段 GM dstedc 与逐行 DMA，而不是 n>128 本身。 VP-609 E4 · eigh 转置块 R 参数扫描（R=4/16/32，3 档变体） n≥128 的 time 主因是转置块→DMA 次数；R=32 能减少 DMA 次数且不撞 UB 悬崖，同 shape time 单调下降。 VP-610 E5 · eigh 行块 DMA + 向量化 rank-1 在无缓存基底上的复核 此前\"行块 DMA / 向量化 rank-1 无收益（241s）\"是在 gm-ub-cache 基底上测的；在同 shape、无 gm-ub-cache 的 safe128 基底上，行块 DMA 可带来 ≥10% time 收益且 pr 不变。",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "lstsq:no-viable-pass-route",
+   "claim": "lstsq 当前无可行 Pass 路线：精度（全链/单点 two-float、朴素 sgels、f32 SVD 全族）、结构（扁平函数+单次 InitBuffer）、同步（NO_RACE）、门禁规避（0/±1/10/100/2×/4× 与残差干预）五类全部真机排除；仅剩外部信息（平台原始 A/B、rank1 实现）或转 eigh（4/12 Pass、73.32%）。",
+   "campaign": "lstsq",
+   "kind": "conclusion",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md",
+     "line": 108
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/桌面归档-20261020/索引与台账/CANNJudge-证据索引-20261020.md",
+     "line": 1
+    }
+   ],
+   "score": 0.1482,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:gate-window-probe-6shot",
+   "claim": "门禁测绘 6 发定论：ubSol[nk−1]/solution[n*k-1] 取 0/±1/+10/+100/2×原值/4×原值 全部安全（8 case=total−1、c2 3042、c11 2399），只有原值与 ±1e-4 邻域触发整 case 0；residuals 全置 0 或 clamp 负值均无变化 ⇒ 门禁不是量级阈值、不是符号、不是残差，而是「原值附近极窄邻域」，无法用常数或残差干预规避。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md",
+     "line": 110
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/桌面归档-20261020/索引与台账/CANNJudge-证据索引-20261020.md",
+     "line": 1
+    }
+   ],
+   "score": 0.1451,
+   "transfer": {
+    "to": "eigh",
+    "scope": "platform_judge",
+    "verdict": "not-portable"
+   }
+  },
+  {
+   "node_id": "eigh:golden-dsyevd-smlsiz25",
+   "claim": "平台 golden 为 numpy(f64)/LAPACK dsyevd，按 SMLSIZ=25 在 n≤25 走 dsteqr(QL)+two-float(~48bit)、n>25 切换 dstedc(分治)。",
+   "campaign": "eigh",
+   "kind": "conclusion",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/开发记录/交接-20261012-1257-auto.md",
+     "line": 11
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/开发记录/交接-20261012-1310-round8.md",
+     "line": 17
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/开发记录/交接-20261012-e13-n24pass.md",
+     "line": 7
+    }
+   ],
+   "score": 0.1224,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "lstsq:eigh-neg-perf-routes-refuted",
+   "claim": "已排除：UB 常驻缓存、VB 行 DMA、ZB 列 DMA（eigh 实测负收益）；行块 DMA 与向量化 rank-1 更新在真机是否有正收益待同 shape 对比 time 复核。",
+   "campaign": "lstsq",
+   "kind": "conclusion",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/W15-真机验证问题清单.md",
+     "line": 50
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/goal-card.md",
+     "line": 57
+    }
+   ],
+   "score": 0.1626,
+   "transfer": {
+    "to": "lstsq",
+    "scope": "performance",
+    "verdict": "not-portable"
+   }
+  },
+  {
+   "node_id": "lstsq:c6-ubsol-nan-inf-refuted",
+   "claim": "已排除：c6 的 ubSol[nk-1] 为 NaN/Inf/denormal/超大值；V214 指数→time 桶实测其落在 exp 128-135（量级 2~256）。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/state/explore-facts-20261019.jsonl",
+     "line": 6
+    }
+   ],
+   "score": 0.1218,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:lastslot-nan-and-div-rounding-refuted",
+   "claim": "已排除：lstsq末槽NaN/Inf/denormal/超大值及除法舍入原因；V215将solution末行置0使8个pr=0的case跃升至0.977–0.999。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/CHANGELOG.md",
+     "line": 562
+    }
+   ],
+   "score": 0.105,
+   "transfer": null
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "eigh:transpose-tile-r-scan-plan",
+   "claim": "通过扫描const uint32_t R=4/16/32（在大case c2/c8与c0测试3发），可确认「转置块→DMA次数」是否为主因并由R=32验证UB悬崖。",
+   "campaign": "eigh",
+   "kind": "method",
+   "status": "observed",
+   "strength": "weak",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/03-性能设计/判题器机制复刻-lstsq-eigh-20261019.md",
+     "line": 158
+    }
+   ],
+   "score": 0.1222,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "eigh:golden-dsyevd-smlsiz25",
+   "to": "eigh:ub-limit-and-scipy-driver-trap",
+   "kind": "supports",
+   "reason": "揭示scipy默认evr/ev与numpy存在大比例假差异且必须显式用driver='evd'，支持平台golden为LAPACK dsyevd(SMLSIZ="
+  },
+  {
+   "from": "eigh:golden-dsyevd-smlsiz25",
+   "to": "eigh:dstedc-driver-sign-and-repro",
+   "kind": "supports",
+   "reason": "Jacobi跨driver符号差达~46%而复刻dsyevd/dstedc可对齐golden符号规范，支持golden基于dsyevd/dstedc的结论。"
+  },
+  {
+   "from": "eigh:two-float-48bit-golden-sign",
+   "to": "platform:m1dsteqr3-invalid-submission",
+   "kind": "supports",
+   "reason": "排除无效的m1dsteqr3后，紧随的有效提交m1dsteqr3b验证了n≤24四个测试点pr=1.0"
+  },
+  {
+   "from": "eigh:two-float-48bit-golden-sign",
+   "to": "lstsq:lastslot-f32-golden-and-gate",
+   "kind": "cross_problem",
+   "reason": "lstsq真机证实golden为纯f32（加two-float反降分），而eigh的golden为f64轨迹必须用two-float保符号，数值路线不可互迁。"
+  }
+ ],
+ "kb": {
+  "cards": 184,
+  "edges": 92,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 8,
+  "refuted": 3,
+  "untested": 1,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

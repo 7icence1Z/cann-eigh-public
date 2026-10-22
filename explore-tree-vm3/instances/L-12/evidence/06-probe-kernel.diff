@@ -1,0 +1,26 @@
+--- /tmp/vm3-L-12/lstsq/submit/code/op_kernel/linalg_lstsq.cpp.orig	2026-10-18 11:46:23.198469701 +0800
++++ /tmp/vm3-L-12/lstsq/submit/code/op_kernel/linalg_lstsq.cpp	2026-10-18 11:47:25.836374088 +0800
+@@ -75,8 +75,13 @@
+         }
+         const uint32_t cores = (uint32_t)AscendC::GetBlockNum();
+         const uint32_t step = (cores == 0u) ? 1u : cores;
++        // L12PROBE: 仅沙箱探针（非提交代码），记录 (blockIdx, GetBlockNum, batch) 分派关系
++        AscendC::PRINTF("L12PROBE idx=%d blocknum=%d batch=%d\n",
++                        (int32_t)AscendC::GetBlockIdx(), (int32_t)cores, (int32_t)mBatch);
+         for (uint32_t b = (uint32_t)AscendC::GetBlockIdx(); b < mBatch; b += step) {
++            AscendC::PRINTF("L12START idx=%d b=%d\n", (int32_t)AscendC::GetBlockIdx(), (int32_t)b);
+             SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
++            AscendC::PRINTF("L12DONE idx=%d b=%d\n", (int32_t)AscendC::GetBlockIdx(), (int32_t)b);
+         }
+     }
+ 
+@@ -341,6 +346,9 @@
+                                         GM_ADDR workspace, GM_ADDR tiling) {
+     REGISTER_TILING_DEFAULT(LinalgLstsqTilingData);
+     GET_TILING_DATA_WITH_STRUCT(LinalgLstsqTilingData, tiling_data, tiling);
++    // L12PROBE: 仅沙箱探针，对比 host 写入的 usedCores 与 kernel 侧 GetBlockNum()
++    AscendC::PRINTF("L12TILING usedCores=%d batch=%d\n",
++                    (int32_t)tiling_data.usedCores, (int32_t)tiling_data.batch);
+     KernelLinalgLstsq<DT_A> op;
+     op.Init(A, B, solution, residuals, workspace, tiling_data.length,
+             tiling_data.m, tiling_data.n, tiling_data.k, tiling_data.batch);

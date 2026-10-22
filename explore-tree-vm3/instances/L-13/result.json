@@ -1,0 +1,29 @@
+{
+  "vp": "L-13",
+  "verdict": "PASS",
+  "evidence": [
+    "本地 ref（平方和）：`grep -n residual /home/wzh/go/cannjudge/lstsq/local/numpy_ref.py` → L70 `np.linalg.lstsq(A[b], B[b], rcond=None)`；L75-76 `# numpy 返回 sum of squared residuals` / `res = residuals`；L8 `residuals = 每列 ||A x - b||_2^2 的平方和（与 numpy.linalg.lstsq 一致，不开方）`（证据：evidence/numpy_ref_grep.txt）",
+    "平台题面原文（官方只读 API，非转述）：`GET https://cannjudge.cn/api/problems/6ab0ff69b0477ec41e3515bc` → HTTP 200，desc 含 `residuals[:, j] = ‖A X[:, j] − B[:, j]‖₂²（m > n 时输出）`、规格表 `residuals | [*, k] | float32 | 残差平方和 ‖AX − B‖₂²`、任务要求 `solution 与（非空的）residuals 均按 atol ≤ 1e-4、rtol ≤ 1e-4 逐元素比较`、禁止事项 `…对残差开方`（证据：evidence/platform_scrape.txt:30,39,55,59）",
+    "若为范数口径的偏差倍数：`/home/wzh/go/cannjudge/pyvenv/bin/python /tmp/vm3-L-13-resid_probe.py` → 10 个 m>n case 共 105 个 residuals 元素，r²∈[19.53, 277.47]、√r²∈[4.42, 16.66]；按容差 1e-4+1e-4·√r² 计，输出平方和而平台按范数判时超阈倍数最小 15274×、最大 182202×，105/105 元素失败（residuals pr=0）；相对偏差最大 15.66 倍（即 √r²−1）（证据：evidence/resid_probe.json summary）",
+    "pr 影响：`/home/wzh/go/cannjudge/pyvenv/bin/python /tmp/vm3-L-13-pr_impact.py` → residuals 全错时，合并元素口径 pr=n/(n+1)∈[0.5 (n=1), 0.997403 (n=384)]，per-output 平均口径 pr=0.5；m=n 的 B_square/B_m1n1 无 residuals、不受口径影响（证据：evidence/pr_impact.json）",
+    "平台实测反证「非范数」：提交 6ad33972193e507d8e9f3e25（variant v10-print，其 residuals 写入为 `ubV.SetValue(0, ss + ssC)`，未开方，见 work/v10-print/code/op_kernel/linalg_lstsq.cpp:306）→ c11（G3b 档，best_time=239.18µs）pr=0.99875，失败率仅 0.00125。若平台按范数判，该 case 的 residuals 元素必然全失败，失败率 ≥ 1/(n+1) ≥ 1/513 = 0.00195（题面约束 n≤512），或按 per-output 平均口径 pr 应=0.5，两种口径均与 0.99875 矛盾 ⇒ 排除范数口径（证据：evidence/v10_print_case_table.txt、evidence/history_submissions.txt）",
+    "平台实测正证「平方和」：同一提交 c0 `pr=1, status=Pass`，且 c0 的 best_time=8.29µs / c3=7.86 / c6=8.17 / c9=7.90 与 goal-card 第四节 G1 档（work≈512、(32,16)、best 8.0µs）完全吻合 ⇒ c0 为 m>n、residuals 参与逐元素比较；该提交输出平方和却 residuals 全通过 ⇒ 平台 golden 就是平方和（证据：evidence/v10_print_case_table.txt；分档依据 notes/goal-card.md 第四节）",
+    "历史提交可复现查询：`node query_many.js <8 个 sid>` → 6 条 Compile/Runtime Error、2 条 WA（6ad338ad 十二 case pr 全 0；6ad33972 c0 pr=1、c11 pr=0.99875），无任何 residuals 专项失败提示；testcase golden 端点 `/api/testcases/{id}`、`/api/problems/{id}/testcases` 均 403 nginx ⇒ 服务端判分代码/golden 不可直接读（证据：evidence/history_submissions.txt、evidence/testcase_api_probe.txt）",
+    "单发闭合方案（如需二次确认，1 次配额）：取 v10-print 源码，仅把 residuals 写出改为 `sqrt(ss + ssC)`（其余不动）提交一次，读 `/api/submissions/{sid}` 的 result[*].precision_ratio —— 若平台按平方和判，全部 m>n case 的 residuals 会由「通过/高位」跌至 0 且 status 仍 WA；若平台按范数判，则现有平方和版不可能出现 c0 pr=1、c11 pr=0.99875（已观测到），故本假设已被现有数据闭合，单发仅用于第三方复核"
+  ],
+  "artifacts": [
+    "instances/L-13/evidence/resid_probe.json",
+    "instances/L-13/evidence/pr_impact.json",
+    "instances/L-13/evidence/pr_fraction.txt",
+    "instances/L-13/evidence/platform_scrape.txt",
+    "instances/L-13/evidence/platform_stmt_excerpt.txt",
+    "instances/L-13/evidence/testcase_api_probe.txt",
+    "instances/L-13/evidence/history_submissions.txt",
+    "instances/L-13/evidence/v10_print_case_table.txt",
+    "instances/L-13/evidence/v10_print_msgs.txt",
+    "instances/L-13/evidence/v10_residuals_kernel_snippet.txt",
+    "instances/L-13/evidence/numpy_ref_grep.txt"
+  ],
+  "cost_tokens_est": 42000,
+  "notes": "结论：平台按平方和判 residuals（与 numpy.linalg.lstsq 一致），不是范数。三条独立证据链：①官方题面 API 原文写明 ‖·‖₂² 且禁止开方；②本地 numpy ref 为平方和；③平台实测 pr 反证——v10-print（输出平方和）在 G3b 档 c11 的 pr=0.99875，若平台按范数判该 case 失败率必 ≥1/(n+1)≥0.00195 或 pr=0.5，与观测矛盾；c0（G1 档 m>n）pr=1 Pass 直接说明平方和 golden 被接受。残余前提：c0/c11 的 m>n 由 goal-card 时间分档 + best_time 交叉标定（8.29/7.86/8.17/7.90µs 对应 G1 的 work≈512、239.18µs 对应 G3b），非平台直接披露 shape（testcase 端点 403）；c0 的 Pass 是决定性证据（status=Pass 表示 solution+residuals 均逐元素通过，而该提交 residuals 写的是未开方的 ss+ssC，且 G1 档 m-n=16 时 r²~16，不可能落在 r²≈1 的「两口径重合」陷阱）。若 pr 仅统计 solution，则 c11 的 pr 反证退化，但 c0 的 Pass 仍独立成立。本实例未做任何提交，仅只读 GET /api/submissions 与 /api/problems。"
+}

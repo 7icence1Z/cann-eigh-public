@@ -1,0 +1,41 @@
+{
+  "vp": "VP-305",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 build: cd instances/VP-305/evidence && g++ -std=c++17 -O2 -ffp-contract=off -fno-fast-math -o /tmp/vm3-VP-305-pivot_static pivot_static.cpp -> rc=0 (g++ 15.2.0); sha256(pivot_static.cpp)=2caa23d5833781256d147b014a5e3331ebe0a1195ec15a0bafc00b76c328e7c9",
+    "J1 run: /tmp/vm3-VP-305-pivot_static --m=128 --n=64 --k=4 --seed=20261019 --matdir=.../evidence/matrices --jsonout=.../evidence/pivot_static.json -> rc=0; 3 组矩阵固定种子落盘: g0 列范数严格递增 1.000e-03..1.000e+03 (cond_est=1.000e+06, strictly_increasing=1), g1 随机列缩放 log-uniform 1.033e-06..9.060e+05 (cond_est=8.768e+11), g2 MakeMatrix cond=1e8 + 列置换 (cond_est=1.000e+08); A.f32/B.f32 sha256 见 notes.md",
+    "J1 复刻可信度: VP-206 replica 对 g0 dump 逐位对拍 -> '[J1] replica_vs_sim max_rel=0.000e+00 bit_mismatch=0/256' 与 '[J1] QR segment: BT(sim)_vs_BT(replica) max_abs=0.000e+00 bit_mismatch=0/256'（evidence/replica206_crosscheck.log）",
+    "J2 nswap（pivoting 真触发，全部 >0）: g0 nopivot=0 / v73=32 / correct=32; g1 0/56/56; g2 0/59/59（pivot_static.json 各 group 的 nswap 字段）",
+    "J3 g0: C[n-1][k-1] f32 nopivot=9.248459339e-02 rel=1.860e-07 -> v73=5.046095848e-01 rel=5.319e-07; sol_worst_rel nopivot=4.164e-04 / v73=6.712e+06 / correct=4.375e-04; bad_sol 0/256/0",
+    "J3 g1: C[n-1][k-1] nopivot=-3.114188313e-01 rel=1.078e-07 -> v73=6.179021001e-01 rel=2.943e-07; sol_worst_rel 4.666e-05 / 1.267e+13 / 2.209e-04; bad_sol 0/190/1",
+    "J3 g2: C[n-1][k-1] nopivot=-8.583152294e-01 rel=1.049e-07 -> v73=3.299341202e-01 rel=1.646e-06; sol_worst_rel 5.073e-05 / 1.861e+08 / 1.254e-04; bad_sol 0/188/0",
+    "J4 pivoting 是否改变 C 最后一列: 是。|C_v73-C_nopivot|/|C_nopivot| = 4.456e+00 (g0) / 2.984e+00 (g1) / 1.384e+00 (g2); 但 C 该元素相对误差改善倍数（nopivot/pivot）= 0.350x / 0.366x / 0.064x，即全部恶化 2.9x / 2.7x / 15.8x ⇒ '降低其误差' 被证伪",
+    "J4 副产物(P0): W17-V73 的 perm 实现在 nswap>0 时不是合法置换（is_permutation=0，3/3 组；perm[j]=pj 未追踪原始列号），反置换后解全错（sol_worst_rel 6.712e+06 / 1.267e+13 / 1.861e+08，bad_sol 256/190/188）；同选列规则 + LAPACK 式 perm 的 correct 版 sol_worst_rel=4.375e-04/2.209e-04/1.254e-04（相对 nopivot 0.952x/0.211x/0.404x，仍无改善）",
+    "J4 perm bug 可读证据（pivot_static.log）: g0 perm head[0..7]=63 62 61 60 59 58 57 56 / tail[56..63]=56 57 58 59 60 61 62 63（镜像重复 32 槽）；g1 dup_slots=33 (head 含 47 重复)；g2 dup_slots=30 (head 含 63 重复)；源码唯一写入点 work/W17-V73-colpivot/code/op_kernel/linalg_lstsq.cpp:209 ubPerm.SetValue(j,pj)",
+    "J5 建议: 不值得发 V73。W19 预算分配 0 发（省下 1 发）。理由: ①三组合成矩阵上 C 最后一列误差未降反升、全局 sol_worst_rel 无改善；②V73 perm 在 nswap>0 时非法，真机若触发即全错；③真机 harness 用同款 MakeMatrix（列范数单调）时 nswap=0，1 发只能确认已知的 nswap=0，零信息。若必须验，先本地修 perm（0 发），且优先级低于 V76-colscale / VP-211"
+  ],
+  "artifacts": [
+    "instances/VP-305/result.json",
+    "instances/VP-305/notes.md",
+    "instances/VP-305/evidence/pivot_static.json",
+    "instances/VP-305/evidence/pivot_static.log",
+    "instances/VP-305/evidence/pivot_static.cpp",
+    "instances/VP-305/evidence/replica206_crosscheck.log",
+    "instances/VP-305/evidence/matrices/g0_colnorm_strict_increasing/A.f32",
+    "instances/VP-305/evidence/matrices/g0_colnorm_strict_increasing/B.f32",
+    "instances/VP-305/evidence/matrices/g1_random_colscale_1e-6_1e6/A.f32",
+    "instances/VP-305/evidence/matrices/g1_random_colscale_1e-6_1e6/B.f32",
+    "instances/VP-305/evidence/matrices/g2_near_singular_cond1e8_permuted/A.f32",
+    "instances/VP-305/evidence/matrices/g2_near_singular_cond1e8_permuted/B.f32",
+    "explore/lstsq/n05-pivot-static.md"
+  ],
+  "cost_tokens_est": 45000,
+  "notes": "判定 PASS（J1-J5 全部满足），但被验假设的收益主张被证伪：pivoting 确实改变 C[n-1][k-1]（相对变化 1.38-4.46x），却不降低其误差（改善倍数 0.06-0.37x，全部恶化）；f64 同算法参考 + f32 复刻（与 VP-206 replica 逐位一致 0/256 mismatch）。额外发现 P0 级实现缺陷：W17-V73 的 perm[j]=pj 在 nswap>0 时非置换，解 100% 错（W17 因 harness nswap=0 从未暴露），修正 perm 后全局 sol_worst_rel 仍无改善（0.21-0.95x），仅 x[n-1][*] 行误差在 2/3 组改善（1.25x/0.40x/3.46x）。J5：W19 不建议发 V73，预算 0 发。",
+  "exploration": {
+    "node_id": "n05-pivot-static",
+    "parent": "n-qr-err",
+    "status": "dead_end",
+    "card": "explore/lstsq/n05-pivot-static.md",
+    "summary": "列主元确实改变 C 最后一列（1.38-4.46x），但使该元素相对误差恶化 2.7-15.8x；且 W17-V73 的 perm 在 nswap>0 时非法导致解全错 ⇒ pivoting 路线判死路，建议 0 发。"
+  }
+}

@@ -1,0 +1,47 @@
+===== 2026-10-18T09:20:28+08:00 dispatch L-10 =====
+===== 2026-10-18T10:03:15+08:00 dispatch L-10 =====
+===== 2026-10-18T10:07:44+08:00 exit rc=1 =====
+===== 2026-10-18T10:07:47+08:00 dispatch L-10 =====
+===== 2026-10-18T10:12:17+08:00 exit rc=1 =====
+===== 2026-10-18T10:12:17+08:00 dispatch L-10 =====
+===== 2026-10-18T10:16:46+08:00 exit rc=1 =====
+===== 2026-10-18T11:36:24+08:00 dispatch L-10 =====
+## 结论
+
+**假设被证伪：3D 输入下 host 没有把 batch 维算错**，该假设不是真机 507035 的根因。
+
+### 判据 1：三种 shape 的推演（逐字复刻 `linalg_lstsq.cpp:33-42` 后编译运行）
+
+| 输入 | dn | m | n | k | batch |
+|---|---|---|---|---|---|
+| `(m,n)` A=[512,256] | 2 | 512 | 256 | 8 | **1** |
+| `(b,m,n)` A=[3,512,256] | 3 | 512 | 256 | 8 | **3**（= prod(dim[0..dn-3]) = dim0） |
+| `(m,n,1)` A=[512,256,1] | 3 | 256 | 1 | 1 | **512** |
+| 附加 `(1,b,m,n)` A=[1,3,512,256] | 4 | 512 | 256 | 8 | **3** |
+
+命令：`g++ -std=c++17 -O2 /tmp/vm3-L-10/probe/shape_probe.cpp -o shape_probe && ./shape_probe`
+证据：`instances/L-10/evidence/shape_probe.out`
+
+### 判据 2：与题面 `A [..., m, n]` 语义比对
+
+- `(m,n)`、`(b,m,n)`、`(b,m,1)`（真实 n=1 边界）三种形态都与语义一致 → **无错误组合**。
+- `(m,n,1)` 按题面语义就是 `batch=dim0=512, m=256, n=1`，代码输出与之**完全一致**；而 `batch=512 > 32` 超出题面 `batch∈[1,32]` 约束，说明这种“尾部追加 1”形态不会出现在 testcase 空间中。
+- 唯一会错位的组合：若把末维 1 当“独立追加维”、期望 `batch=1,m=512,n=256,k=8`，则错位链为 `m→batch、n→m、k→n`（实得 `batch=512,m=256,n=1,k=1`）。这不是实机形态。
+- kernel 侧交叉复核 `:38-41 / :78 / :103-105`：`SetGlobalBuffer` 长度与 `aInBase=b*m*n`、`solBase=b*n*k` 均与 host 一致，batch 无二次错算。
+
+### 判据 3：修法（按 dim 数分支 + storage 的 batch 乘积）
+
+见 `evidence/fix-host-parsing.cpp`：
+- `dn<2` → 明确失败（不再默认 1）；`dn==2` → batch=1；`dn>=3` → `batch = ∏dim(0..dn-3)`（uint64 累乘，校验 `∈[1,32]`）。
+- 逻辑 `m/n` 取 `GetOriginShape()`，`rowStride / 物理 batch` 取 `GetStorageShape()`（`storage.GetShapeSize()/prod(前置维)`），并校验 B 的 rank 与行数。
+
+对照实测（`shape_probe2.out`）：storage 被 pad 成 `[3,512,256,8]` 时，现实现会得 `m=256,n=8,batch=1536` —— 这才是“batch 被算错”的真实触发条件，但 `FORMAT_ND` 下不发生；新逻辑返回 `origin/storage batch mismatch` 而非静默错分。
+
+### 产物
+
+- `instances/L-10/result.json`（`verdict=PASS`，三条判据全满足；`notes` 已写明“假设本身是否证的”）
+- `instances/L-10/evidence/`（`shape_probe.out`、`shape_probe2.out`、`host-tiling-28-56.txt`、`doc-semantics.txt`、`kernel-batch-offsets.txt`、`fix-host-parsing.cpp`、两个探针源）
+- `instances/L-10/notes.md`
+
+未提交平台，未改动其它实例目录；`STOP` 不存在。
+===== 2026-10-18T11:39:24+08:00 exit rc=0 =====

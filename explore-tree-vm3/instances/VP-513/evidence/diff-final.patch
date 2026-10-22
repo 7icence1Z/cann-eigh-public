@@ -1,0 +1,232 @@
+--- W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp	2026-10-19 19:31:05.117662985 +0800
++++ W23-V513-flat/code/op_kernel/linalg_lstsq.cpp	2026-10-20 09:20:19.431064990 +0800
+@@ -1,4 +1,4 @@
+-// Kernel侧核函数实现（v6：UB 列缓冲 + 列主序 + 32B 对齐 DMA，gels 语义）
++// Kernel侧核函数实现（v23-V513：V228 的**扁平函数**组织，运算语句逐字不变）
+ //
+ // 两条来自真机实测的硬约束（2026-10-17）：
+ //   1) GlobalTensor 的标量 GetValue/SetValue 对非 32B 对齐 offset 会触发
+@@ -7,6 +7,13 @@
+ //      每次搬【整列 mp 个 float】，列内偏移 j 在 UB 上处理。
+ //
+ // workspace（float 数, per batch）：[ AT: n*mp ][ BT: k*mp ]
++//
++// v23-V513（node g13-flat-port）：把 class KernelLinalgLstsq 拆成
++//   struct LstsqCtx（原成员变量的唯一去处）+ LstsqInit / LstsqMain / SolveOneFlat 三个自由函数。
++//   收益来自去掉 class 成员访问与按值传递 LocalTensor（safetybelt 扁平函数实测 −36.6% 周期）。
++//   ★所有浮点/整数运算语句（tsum_add 调用顺序、alpha/vtv、w=2*(w+wC)、回代、residuals 累加）
++//     与 V228 逐字相同；W23-V513 的 J5 用 --dump 逐元素 %a 对拍证明位级相等。
++
+ #include "kernel_operator.h"
+ 
+ #include "linalg_lstsq_tiling.h"
+@@ -22,68 +29,93 @@
+     sum = t;
+ }
+ 
++// 原 class KernelLinalgLstsq 的成员变量集中到 POD 结构体（无成员函数）。
++template <class DT_A>
++struct LstsqCtx {
++    uint32_t m = 0, n = 0, k = 0, batch = 1, mp = 0, used = 1;
++    uint64_t offAT = 0, offAT0 = 0, offBT = 0, offBT0 = 0, offEnd = 0;
++    AscendC::GlobalTensor<DT_A> ainGm;
++    AscendC::GlobalTensor<DT_A> binGm;
++    AscendC::GlobalTensor<float> solGm;
++    AscendC::GlobalTensor<float> resGm;
++    AscendC::GlobalTensor<float> ws;
++};
++
++// ---- Init：原 KernelLinalgLstsq::Init，逐语句搬运（成员 -> c.字段）----
+ template <class DT_A>
+-class KernelLinalgLstsq {
+-public:
+-    __aicore__ inline KernelLinalgLstsq() {}
+-
+-    __aicore__ inline void Init(GM_ADDR A, GM_ADDR B, GM_ADDR solution, GM_ADDR residuals,
+-                                GM_ADDR workspace, uint32_t length,
+-                                uint32_t m, uint32_t n, uint32_t k, uint32_t batch,
+-                                uint32_t usedCores) {
++__aicore__ inline void LstsqInit(LstsqCtx<DT_A> &c, GM_ADDR A, GM_ADDR B, GM_ADDR solution,
++                                 GM_ADDR residuals, GM_ADDR workspace, uint32_t length,
++                                 uint32_t m, uint32_t n, uint32_t k, uint32_t batch,
++                                 uint32_t usedCores) {
+         (void)length;
+-        mA = m; mN = n; mK = k; mBatch = batch;
+-        mUsed = (usedCores == 0u) ? 1u : usedCores;
+-        mMp = alignUp8(m);
++        c.m = m; c.n = n; c.k = k; c.batch = batch;
++        c.used = (usedCores == 0u) ? 1u : usedCores;
++        c.mp = alignUp8(m);
+         const uint64_t batchU = (uint64_t)batch;
+ 
+-        mAinGm.SetGlobalBuffer((__gm__ DT_A *)A, (uint64_t)m * n * batchU);
+-        mBinGm.SetGlobalBuffer((__gm__ DT_A *)B, (uint64_t)m * k * batchU);
+-        mSolGm.SetGlobalBuffer((__gm__ float *)solution, (uint64_t)n * (uint64_t)k * batchU);
+-        mResGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
+-
+-        mOffAT = 0;
+-        mOffAT0 = (uint64_t)n * mMp * batchU;          // 原始 A 的列主序副本（残差用）
+-        mOffBT = mOffAT0 + (uint64_t)n * mMp * batchU;
+-        mOffBT0 = mOffBT + (uint64_t)k * mMp * batchU; // 原始 B 的列主序副本（残差用）
+-        mOffEnd = mOffBT0 + (uint64_t)k * mMp * batchU;
+-        mWs.SetGlobalBuffer((__gm__ float *)workspace, mOffEnd);
+-    }
++        c.ainGm.SetGlobalBuffer((__gm__ DT_A *)A, (uint64_t)m * n * batchU);
++        c.binGm.SetGlobalBuffer((__gm__ DT_A *)B, (uint64_t)m * k * batchU);
++        c.solGm.SetGlobalBuffer((__gm__ float *)solution, (uint64_t)n * (uint64_t)k * batchU);
++        c.resGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
++
++        c.offAT = 0;
++        c.offAT0 = (uint64_t)n * c.mp * batchU;          // 原始 A 的列主序副本（残差用）
++        c.offBT = c.offAT0 + (uint64_t)n * c.mp * batchU;
++        c.offBT0 = c.offBT + (uint64_t)k * c.mp * batchU; // 原始 B 的列主序副本（残差用）
++        c.offEnd = c.offBT0 + (uint64_t)k * c.mp * batchU;
++        c.ws.SetGlobalBuffer((__gm__ float *)workspace, c.offEnd);
++}
+ 
+-    __aicore__ inline void Process() {
++// ---- LstsqMain：原 Process，逐语句搬运 ----
++template <class DT_A>
++__aicore__ inline void LstsqMain(const LstsqCtx<DT_A> &c) {
+         KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+         // ★TPipe/UB buffer 必须每个核只创建一次：batch>1 时在 SolveOne 内反复 InitBuffer
+         //   会重复占用 UB（真机实测 → VECTOR_CORE_EXCEPTION 507035）。
++        // 成员变量 -> 局部别名（仅去掉成员访问；下面每条语句与 V228 逐字一致）
++        const uint32_t mA = c.m, mN = c.n, mK = c.k, mBatch = c.batch, mMp = c.mp;
++        const uint32_t mUsed = c.used;
+         const uint32_t R = 8u;
++        // ★v23-V513（J3）：单次 InitBuffer / 静态 Tensor。
++        //   V228 是 8 次 pipe.InitBuffer（tRow/tT/tCol/tC/tV/tX/tSol/tS）；
++        //   这里合并成**一次** InitBuffer + 手工段偏移：每段字节数与原 InitBuffer 实参逐段相同
++        //   （元素数*4 + 32），段边界全落在 32B 上 ⇒ 各 LocalTensor 的对齐与长度语义不变。
+         AscendC::TPipe pipe;
+-        AscendC::TBuf<AscendC::TPosition::VECCALC> tRow, tT, tCol, tC, tV, tX, tSol;
+-        // W17-V76: 列 inf-范数 s_j（QR 前缩放用，回代反缩放用；n<=256）
+-        AscendC::TBuf<AscendC::TPosition::VECCALC> tS;
++        AscendC::TBuf<AscendC::TPosition::VECCALC> tAll;
+         // tRow 有两个用途：A 转置的 8 行块（8*n 元素）与 B 转置的 8 行块（8*k 元素）。
+         // 原按 8*n 分配，k > n+1 时 B 转置块（8*k）会越过该 buffer。
+         const uint32_t rowForA = (R * mN + 7u) & ~7u;
+         const uint32_t rowForB = alignUp8(R) * mK;
+         const uint32_t rowAlloc = (rowForA > rowForB) ? rowForA : rowForB;
+-        pipe.InitBuffer(tRow, rowAlloc * (uint32_t)sizeof(float) + 32u);
+         // tT 与 tRow 同构：A 转置写 8*n 元素，B 转置写 8*k 元素（c*Rt+r 的上界）。
+         const uint32_t tForA = alignUp8(R) * mN;
+         const uint32_t tForB = alignUp8(R) * mK;
+         const uint32_t tAlloc = (tForA > tForB) ? tForA : tForB;
+-        pipe.InitBuffer(tT, tAlloc * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tCol, mMp * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tC, mMp * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tV, mMp * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tX, mMp * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tSol, (mN * mK + 7u) / 8u * 32u + 32u);
+-        pipe.InitBuffer(tS, ((mN + 7u) & ~7u) * (uint32_t)sizeof(float) + 32u);
+-        AscendC::LocalTensor<float> ubRow = tRow.Get<float>();
+-        AscendC::LocalTensor<float> ubT = tT.Get<float>();
+-        AscendC::LocalTensor<float> ubCol = tCol.Get<float>();
+-        AscendC::LocalTensor<float> ubC = tC.Get<float>();
+-        AscendC::LocalTensor<float> ubV = tV.Get<float>();
+-        AscendC::LocalTensor<float> ubX = tX.Get<float>();
+-        AscendC::LocalTensor<float> ubSol = tSol.Get<float>();
+-        AscendC::LocalTensor<float> ubS = tS.Get<float>();
++        // 每段字节数 = V228 对应 InitBuffer 的第二个实参
++        const uint32_t segRow = rowAlloc * (uint32_t)sizeof(float) + 32u;
++        const uint32_t segT   = tAlloc   * (uint32_t)sizeof(float) + 32u;
++        const uint32_t segCol = mMp      * (uint32_t)sizeof(float) + 32u;
++        const uint32_t segSol = (mN * mK + 7u) / 8u * 32u + 32u;
++        const uint32_t segS   = ((mN + 7u) & ~7u) * (uint32_t)sizeof(float) + 32u;
++        const uint32_t offRow = 0;
++        const uint32_t offT   = offRow + segRow;
++        const uint32_t offCol = offT   + segT;
++        const uint32_t offC   = offCol + segCol;
++        const uint32_t offV   = offC   + segCol;
++        const uint32_t offX   = offV   + segCol;
++        const uint32_t offSol = offX   + segCol;
++        const uint32_t offS   = offSol + segSol;
++        pipe.InitBuffer(tAll, offS + segS);
++        // 元素数取 V228 的 Get<float>() 值（bufLen/sizeof(float) = 元素数 + 8）
++        AscendC::LocalTensor<float> ubRow = tAll.GetWithOffset<float>(rowAlloc + 8u, offRow);
++        AscendC::LocalTensor<float> ubT   = tAll.GetWithOffset<float>(tAlloc + 8u, offT);
++        AscendC::LocalTensor<float> ubCol = tAll.GetWithOffset<float>(mMp + 8u, offCol);
++        AscendC::LocalTensor<float> ubC   = tAll.GetWithOffset<float>(mMp + 8u, offC);
++        AscendC::LocalTensor<float> ubV   = tAll.GetWithOffset<float>(mMp + 8u, offV);
++        AscendC::LocalTensor<float> ubX   = tAll.GetWithOffset<float>(mMp + 8u, offX);
++        AscendC::LocalTensor<float> ubSol = tAll.GetWithOffset<float>((mN * mK + 7u) / 8u * 8u + 8u, offSol);
++        // W17-V76: 列 inf-范数 s_j（QR 前缩放用，回代反缩放用；n<=256）
++        AscendC::LocalTensor<float> ubS   = tAll.GetWithOffset<float>(((mN + 7u) & ~7u) + 8u, offS);
+ 
+         AscendC::PRINTF("P0 m=%d n=%d k=%d batch=%d blk=%d blkNum=%d mp=%d\n",
+                         (int32_t)mA, (int32_t)mN, (int32_t)mK, (int32_t)mBatch,
+@@ -96,21 +128,31 @@
+         }
+         for (uint32_t b = blk; b < mBatch; b += mUsed) {
+             AscendC::PRINTF("P1 solve b=%d\n", (int32_t)b);
+-            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol, ubS);
++            SolveOneFlat(c, b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol, ubS);
+             AscendC::PRINTF("P9 done b=%d\n", (int32_t)b);
+         }
+-    }
++}
++
++// ---- SolveOneFlat：原 SolveOne，逐语句搬运（UB buffer 只由调用方分配一次）----
++template <class DT_A>
++__aicore__ inline void SolveOneFlat(const LstsqCtx<DT_A> &c, uint32_t b,
++                                    const AscendC::LocalTensor<float> &ubRow,
++                                    const AscendC::LocalTensor<float> &ubT,
++                                    const AscendC::LocalTensor<float> &ubCol,
++                                    const AscendC::LocalTensor<float> &ubC,
++                                    const AscendC::LocalTensor<float> &ubV,
++                                    const AscendC::LocalTensor<float> &ubX,
++                                    const AscendC::LocalTensor<float> &ubSol,
++                                    const AscendC::LocalTensor<float> &ubS) {
++        // 成员变量 -> 局部别名（仅去掉成员访问；下面每条语句与 V228 逐字一致）
++        const uint32_t mA = c.m, mN = c.n, mK = c.k, mBatch = c.batch, mMp = c.mp;
++        const uint64_t mOffAT = c.offAT, mOffAT0 = c.offAT0, mOffBT = c.offBT, mOffBT0 = c.offBT0;
++        const AscendC::GlobalTensor<DT_A> &mAinGm = c.ainGm;
++        const AscendC::GlobalTensor<DT_A> &mBinGm = c.binGm;
++        const AscendC::GlobalTensor<float> &mSolGm = c.solGm;
++        const AscendC::GlobalTensor<float> &mResGm = c.resGm;
++        const AscendC::GlobalTensor<float> &mWs = c.ws;
+ 
+-private:
+-    __aicore__ inline void SolveOne(uint32_t b,
+-                                    AscendC::LocalTensor<float> ubRow,
+-                                    AscendC::LocalTensor<float> ubT,
+-                                    AscendC::LocalTensor<float> ubCol,
+-                                    AscendC::LocalTensor<float> ubC,
+-                                    AscendC::LocalTensor<float> ubV,
+-                                    AscendC::LocalTensor<float> ubX,
+-                                    AscendC::LocalTensor<float> ubSol,
+-                                    AscendC::LocalTensor<float> ubS) {
+         const uint32_t R = 8u;   // 转置行块
+         const event_t evR = EVENT_ID0;
+         const event_t evW = EVENT_ID1;
+@@ -388,23 +430,14 @@
+         }
+     }
+ 
+-    uint32_t mA = 0, mN = 0, mK = 0, mBatch = 1, mMp = 0, mUsed = 1;
+-    uint64_t mOffAT = 0, mOffAT0 = 0, mOffBT = 0, mOffBT0 = 0, mOffEnd = 0;
+-    AscendC::GlobalTensor<DT_A> mAinGm;
+-    AscendC::GlobalTensor<DT_A> mBinGm;
+-    AscendC::GlobalTensor<float> mSolGm;
+-    AscendC::GlobalTensor<float> mResGm;
+-    AscendC::GlobalTensor<float> mWs;
+-};
+-
+ template <typename DT_A>
+ __global__ __aicore__ void linalg_lstsq(GM_ADDR A, GM_ADDR B, GM_ADDR solution, GM_ADDR residuals,
+                                         GM_ADDR workspace, GM_ADDR tiling) {
+     REGISTER_TILING_DEFAULT(LinalgLstsqTilingData);
+     GET_TILING_DATA_WITH_STRUCT(LinalgLstsqTilingData, tiling_data, tiling);
+-    KernelLinalgLstsq<DT_A> op;
+-    op.Init(A, B, solution, residuals, workspace, tiling_data.length,
+-            tiling_data.m, tiling_data.n, tiling_data.k, tiling_data.batch,
+-            tiling_data.usedCores);
+-    op.Process();
++    LstsqCtx<DT_A> c;
++    LstsqInit(c, A, B, solution, residuals, workspace, tiling_data.length,
++              tiling_data.m, tiling_data.n, tiling_data.k, tiling_data.batch,
++              tiling_data.usedCores);
++    LstsqMain(c);
+ }

@@ -1,0 +1,39 @@
+{
+  "vp": "VP-506",
+  "verdict": "PASS",
+  "evidence": [
+    "J1-0 对照对象确认: wc -l /home/wzh/go/cannjudge/lstsq/work/v13-mixguard/code/op_kernel/linalg_lstsq.cpp = 351; md5sum = ef23678c78bb0d7e0d8643c78b452812（与 submit/code 同 md5，与 W23 goal-card 记录基线一致）",
+    "J1-1 9 条清单口径: grep -rn '9 条|九条|9条' 总库/02-资料 命中 0 条与 safetybelt 相关 ⇒ 9 条 = W21 第六节 8 行(sed -n '93,112p' reports/W21-RESULTS-20261019.md) ∪ 10题文档 L82 8 项，差集仅『单次 InitBuffer』vs『版本注释账本』；口径与替换方式写入 notes 第 0 节",
+    "J1-2 逐条判定计数(evidence/03-j1-j3-table.tsv, cut -f3 后 uniq -c): 可移植 5 = #1 编译期shape特化 / #2 静态Tensor / #3 扁平函数 / #4 单次InitBuffer / #9 版本注释账本; 需实验 1 = #5 tile策略; 已满足 2 = #7 显式V→MTE3边(23 对 SetFlag/WaitFlag，无 V 边) / #8 关键路径隐藏(tiling 读在 L344-345 入口); 不可移植 1 = #6 GatherMask ⇒ 『至少 4 条无风险移植』成立",
+    "J1-3 每条判定均带 lstsq 行号: class L25-26, shape 运行期 L35/L37, TPipe L58, 7×TBuf L59, 7×InitBuffer L65-75, 7×Get<float> L76-82, SolveOne 8 个按值传参 L101-108, 读侧已 8 行块 L125-128, 写侧逐列 L139-143/L164-168, QR L175-255, 成员 L332-338, tiling 读 L344-345",
+    "J2 可移植 4 个改法(notes 第 2 节 P1-P4): P1 扁平化 L25-26/L100/L332-338/L101-108/L346-350 预期 −20~−35%(safetybelt 实测 3454→2190 周期 −36.6%) 风险低; P2 静态Tensor+单次InitBuffer L58-59/L65-82 含 InitSocStateImpl+LocalMemAllocator 代码片段; P3 S_CODE(tiling_key.h L6-14 仅 DT_A + host L27-28/L42 + kernel L35) 含回退档与 icache 膨胀风险; P4 版本账本 L1-9 零风险",
+    "J2 实证(evidence/04-c06-vs-baseline.txt): work/C-06(单次 InitBuffer) round 17 与 v13-mixguard round 3 的 12 case pr 序列完全相同 [1,0,0.751628,0,0,0,0,0,0,0,0,0.99875] ⇒ 数值逐位不变; 耗时 −0.9%~−3.4%(大 case 323443→320378 ms) ⇒ 该项单独收益远小于 30%，已在 J3 如实降级",
+    "J3 优先级表(evidence/05-j3-priority.tsv): P1 扁平函数 > P2 单次InitBuffer→静态Tensor > P3 S_CODE > P4 账本 > P5 删7处PRINTF(延后到 Pass 达10/12 后) > P6 tile 写侧合批(中高风险) > P7 双缓冲流水(高风险); 数值影响列: 6 行标『否(不改数值)』，P2 附 C-06 真机证明；另单列 6 条必须避免的禁区(tsum_add L18-23 / alpha-beta L188-200 / ubC 更新 L216-237 / 回代 xj L270-274 / residuals L302-320 / nk-1 策略)",
+    "J3 收益可解释性(evidence/02-scalar-op-count.txt, python3 instances/VP-506/evidence/02-scalar-op-count.py): 按平台上界 m=1024 与 pr 分母 64/512/3072/45/300/2400 估算，QR 标量操作占 70.1%~79.1%(QR 3a 单独占 12.8%~37.3%) ⇒ 扁平化/常量化能作用到 70%+ 的指令面，−25~−45% 可解释但仍是预测，未实测",
+    "J4 未改代码(evidence/06-j4-md5.txt): md5sum 前后两次采样均为 ef23678c78bb0d7e0d8643c78b452812(v13-mixguard 与 submit/code 均可); mtime 2026-10-18 12:19/12:47 早于本会话; find v13-mixguard+submit -newermt '2026-10-20 08:00' 输出为空 ⇒ 本会话对 lstsq 代码树写入 0 个文件",
+    "产物落盘: instances/VP-506/notes/W23-VP506-safetybelt-port.md(15770 B, J1-J4 完整方案) + evidence/00..06 + notes.md; 同文已按 how 复制到 /home/wzh/go/cannjudge/lstsq/notes/W23-VP506-safetybelt-port.md (15770 B, 非代码)"
+  ],
+  "artifacts": [
+    "instances/VP-506/notes/W23-VP506-safetybelt-port.md",
+    "instances/VP-506/notes.md",
+    "instances/VP-506/evidence/00-nine-items-source.txt",
+    "instances/VP-506/evidence/01-kernel-line-facts.txt",
+    "instances/VP-506/evidence/02-scalar-op-count.txt",
+    "instances/VP-506/evidence/02-scalar-op-count.py",
+    "instances/VP-506/evidence/03-j1-j3-table.tsv",
+    "instances/VP-506/evidence/04-c06-vs-baseline.txt",
+    "instances/VP-506/evidence/05-j3-priority.tsv",
+    "instances/VP-506/evidence/06-j4-md5.txt",
+    "instances/VP-506/evidence/W23-VP506-safetybelt-port.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "PASS 依据 J1-J4 全部满足。假设前半『9 条中至少 4 条可无风险移植』= 5 条（扁平函数/静态 Tensor/单次 InitBuffer/S_CODE/版本账本）成立。假设后半『−30~50%』零额度无法实测，只能给预测 −25~−45%（扁平函数主导；QR 标量操作占 70-79%），已按 J1 要求标为『需实验』，不冒充实测。两处口径风险已显式记录：(1) 全库无 safetybelt『9 条』权威名单，9 条 = W21 第六节 8 行 ∪ 10题文档 8 项（差集仅『单次 InitBuffer』vs『版本注释账本』）；若主控另有出处只需替换第 9 行；(2) 本地无 Ascend 工具链，LocalMemAllocator/InitSocStateImpl/TILING_KEY_IS 未编译验证，签名依据 W21 对 safetybelt 源码(L105-114)的引用。零额度、零提交、未改任何代码。",
+  "exploration": {
+    "node_id": "g06-safetybelt-port",
+    "parent": "root",
+    "status": "done",
+    "summary": "safetybelt 9 条中 5 条可无风险移植（扁平函数/静态 Tensor/单次 InitBuffer/S_CODE 特化/账本）；扁平函数预期 -25~-45%（QR 标量操作占 70-79%），单次 InitBuffer 实测 -0.9~-3.4% 且数值逐位不变",
+    "card": "explore/lstsq/g06-safetybelt-port.md"
+  },
+  "node_id": "g06-safetybelt-port"
+}

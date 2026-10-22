@@ -1,0 +1,45 @@
+========================================================================
+FILE = /home/wzh/go/verimode3/instances/L-01/evidence/kernel_baseline.cpp
+========================================================================
+
+[1] mResGm 出现点（全量，共 3 处）
+  L41: mResGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
+  L321: AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c], ubV, cp1);
+  L335: AscendC::GlobalTensor<float> mResGm;
+
+[2] mResGm[...] 索引表达式（共 1 处）
+  L321: mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c]
+
+[3] 字节偏移表：byte_off = 4 * elem_off,  elem_off = b*k + c ；判据 = byte_off % 32
+
+  --- k=4（b=0..3, c=0..k-1, 共 16 点）---
+    b  c  elem_off  byte_off  %32  aligned
+    0  0         0         0    0  YES
+    0  1         1         4    4  NO
+    0  2         2         8    8  NO
+    0  3         3        12   12  NO
+    1  0         4        16   16  NO
+    1  1         5        20   20  NO
+    1  2         6        24   24  NO
+    1  3         7        28   28  NO
+    2  0         8        32    0  YES
+    2  1         9        36    4  NO
+    2  2        10        40    8  NO
+    2  3        11        44   12  NO
+    3  0        12        48   16  NO
+    3  1        13        52   20  NO
+    3  2        14        56   24  NO
+    3  3        15        60   28  NO
+    对齐点 2/16，非对齐点 14/16
+    非对齐样本: [(0, 1, 4, 4), (0, 2, 8, 8), (0, 3, 12, 12), (1, 0, 16, 16), (1, 1, 20, 20), (1, 2, 24, 24)]...
+
+[4] 判定（判据2：存在非对齐项 → CONFIRMED）
+  k=  4: 非对齐  14/16  → CONFIRMED(非对齐存在)
+  ⇒ 汇总: CONFIRMED
+
+[5] 对齐判据推导
+  byte_off % 32 == 0  <=>  4*(b*k+c) % 32 == 0  <=>  (b*k+c) % 8 == 0
+  单 batch 内：逐元素写时 c 每 +1 只前进 4B → 只有 c ≡ 0 (mod 8) 那一个（c=0）对齐。
+  批量写（一次搬 k 个）时：起点 b*k 的对齐条件为 (b*k)%8==0 ⇔ k%8==0（b 任意整数）。
+
+wrote evidence/align_audit.json

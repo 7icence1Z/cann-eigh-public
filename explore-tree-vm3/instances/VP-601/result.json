@@ -1,0 +1,27 @@
+{
+ "vp": "VP-601",
+ "verdict": "PASS",
+ "evidence": [
+  "判据1 shapeA: LSTSQ_KERNEL_SRC=work/W33-VP601-finite-mask/code/op_kernel/linalg_lstsq.cpp bash build_and_run_lstsq.sh --m=64 --n=16 --k=1 => rc=0 PASS (sol_worst_rel=6.147e-07 margin=0.005 bad_sol=0)",
+  "判据1 shapeB: 同源码 --m=64 --n=64 --k=8 => rc=0 PASS (sol_worst_rel=2.978e-04 margin=0.207 bad_sol=0，res_worst_rel=2.230e-08/0.0)",
+  "判据2 位掩码形式: grep -n '7F800000U' => 418: 'if ((bits & 0x7F800000U) == 0x7F800000U)'；bits 由 union{float f;uint32_t u;} 取位",
+  "判据2 无自比较: grep -nE '(\\w+)\\s*!=\\s*\\1' 命中 0；grep -n 'x!=x' 命中 0；isnan/isinf 命中 0",
+  "判据3 compliance: python3 lstsq/tools/compliance_check.py work/W33-VP601-finite-mask/code => 规则1=0、规则2=0、规则3=0",
+  "判据4 diff: diff -ruN W32-V712 vs 变体 => changed_files=1 hunks=1（@@ -406,6 +406,19 @@ 新增 13 行 finite 清扫），tsum_mul/回代/反缩放/除零守卫全未动",
+  "【真机补充·主控归档】V33-VP601 已由主控提交：sid 6ad8c468193e507d8e82f5c1；真机 c0=1.0、c2=0.99609375、c11=0.99917、c1/c3..c10 仍 0 ⇒ 位掩码 finite 守卫未改变崩组 ⇒ 崩因不是 NaN/Inf"
+ ],
+ "artifacts": [
+  "instances/VP-601/evidence/",
+  "work/W33-VP601-finite-mask/code"
+ ],
+ "cost_tokens_est": 150000,
+ "notes": "result.json 由主控据 evidence/ 重建（原文件在 21:52 误重派发时被实例清理）；真机结论见 evidence 外的 probe/_probe_6ad8c468*.json",
+ "submit_variant": "W33-VP601-finite-mask",
+ "exploration": {
+  "node_id": "lstsq:vp-601-finite-mask-guard",
+  "parent": "root",
+  "status": "dead_end",
+  "summary": "位掩码 finite 守卫（(bits&0x7F800000U)==0x7F800000U → 置 0）本地两 shape PASS、合规 0、diff 仅 13 行；真机 sid 6ad8c468：c0=1.0、c2=0.99609、c11=0.99917、c1/c3..c10 仍 pr=0 ⇒ NaN/Inf 假说否证（非有限值不是崩因）。注意：x!=x 在 AscendC fast-math 下会被优化，必须用位掩码。",
+  "parent_orig": "wave:W33"
+ }
+}

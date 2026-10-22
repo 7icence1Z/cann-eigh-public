@@ -1,0 +1,27 @@
+===== 2026-10-19T16:20:45+08:00 dispatch VP-203 =====
+## 结论
+
+**VP-203 结果：INCONCLUSIVE**（J1–J5 全部 PASS，J6 因禁止提交平台、缺 V76 的 c11/c0/c1/c6/c8 pr 数据而无法判定，按纪律不猜）。
+
+产物已齐：`instances/VP-203/result.json`（JSON 合法）、`notes.md`、`evidence/`（15 项）。
+
+## 判据结果
+
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| J1 单变量 | PASS | `diff -rq` 仅 `op_kernel/linalg_lstsq.cpp` 不同；diff 123 行 = 列 inf-范数扫描 + 按列 `1/s_j` 缩放 AT（AT0 原始）+ 回代写解 `x_j*=1/s_j` + J5 要求的除零守卫 |
+| J2 编译 | PASS | `build_variant.sh ... --build-only` → `rc=0` |
+| J3 数值 b4 | PASS | `sol_worst_rel=5.218e-05 bad_sol=0 res_worst_rel=2.652e-07 bad_res=0 => PASS` |
+| J4 精度 | PASS | 32x16: `7.769e-06` vs V70 `8.238e-06`；128x64: `1.026e-04` vs `3.199e-04`（3.12x）。κ1(R) 缩放坐标 100 → **1.5129**(32x16) / **1.5812**(128x64)；换回原坐标 `R_a*D` 对角比仍 ≈100（诚实边界：缩放不改变原坐标的尺度结构） |
+| J5 边界 | PASS | 守卫 `(sj>1e-30f)?1/sj:1e30f`（kernel L180/L331）+ `djj!=0`（L320-322）。手工注入每 batch 第 0 列全 0：变体 `nonfinite_sol_res=0`；**同注入跑 V70 基线 `nonfinite_sol_res=32`、`sol_worst_rel=inf`** |
+| J6 判读 | INCONCLUSIVE | 平台 pr 只能由 `submit/worker.py` 产生；`trial-ledger.jsonl` 仅有 V70 基线（c0=1.0、c2=0.7509765625、c6=0、c8=0、c11=0.99958333），无 V76 after 值 |
+
+## 关键坑
+
+- pass 1b 在 QR 段之前，不能复用 QR 段才定义的 `cpCol`，需独立 `cpColSc`（首版即编译失败）。
+- 缩放必须**所有列在 QR 前统一完成**（Householder 更新要求各列同一坐标），不能"读某列时才乘"。
+- `AT0` 必须保持原始值，否则残差 `B - A·x` 会被缩放污染。
+- 全零列在基线是 `0/0 = NaN`（实测 32 个非有限值），变体守卫后为 0。
+
+变体代码：`/home/wzh/go/cannjudge/lstsq/work/W17-V76-colscale/code`（未提交平台）。
+===== 2026-10-19T16:24:34+08:00 exit rc=0 =====

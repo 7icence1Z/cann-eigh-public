@@ -1,0 +1,23 @@
+===== 2026-10-18T15:00:57+08:00 dispatch W8-A5 =====
+## 结论：PASS（5/5 硬判据全部满足）
+
+### 判定要点
+
+| 判据 | 结果 | 实测证据 |
+|---|---|---|
+| 0/1 规定改动与差异审查 | ✅ | `diff -u` 仅 **1 个 hunk**（`@@ -87,10 +87,12 @@`），共 **17 行**、`+4/-2`；无额外 hunk。改动恰为：`if (blk >= mUsed)` → `if (blk >= mBatch)`；`bnRaw = GetBlockNum()` + `step = (bnRaw==0u)?1u:bnRaw`，循环改 `b += step` |
+| 2 合规 | ✅ | `compliance_check.py` → **rc=0**，4 个文件规则 1/2/3 违规全 0（输出“可提交”） |
+| 3 编译运行 | ✅ | `build_and_check.sh $V w8a5`：`w8a5-b4.log` rc=0、`w8a5-b3.log` rc=0；两日志第 3 行均为 `[3/3] 运行`；`error:` = 0、`undefined reference` = 0 |
+| 4 PRINTF | ✅ | `grep -c PRINTF` → **7**（≥1） |
+| 5 落盘 | ✅ | `result.json`（合法 JSON，`variant=W8-A5-blk-authority`，evidence 8 条）、`notes.md`（10 行）、`evidence/` 4 个原始文件 |
+
+对拍（非判据）：b4 PASS（sol 2.119e-06 / res 2.408e-07），b3 PASS（sol 2.086e-05 / res 1.718e-07）。
+
+### 三个必须说明的坑
+
+1. **任务书入口路径不存在**：`work/W8-a5` 没有，实际同 variant 副本是 `work/W8-A5-blk-authority`（大小写 + 后缀差异，与 schema 的 `variant` 名一致）。未新建副本，直接在该目录执行全部判据，并在 evidence 中留痕。
+2. **假设的因果只在机制层成立**：CPU 仿真里 `GetBlockNum()` 恒等于 usedCores（b4=4、b3=3，见 `evidence/blknum-probe.txt`），真机 MIX 下 AIC/AIV 块数不等无法复现，所以本 PASS 只证明“改动可编译可跑且步长覆盖全部 batch”，不是对真机 0 分的直接证伪。
+3. **基线注释与新实现矛盾**：第 87–88 行仍写“usedCores 是唯一权威逻辑块数…用它做步长会重复处理”，但改注释会产生额外 hunk 触发 FAIL，故原样保留，仅记录。
+
+产物均位于 `/home/wzh/go/verimode3/instances/W8-A5/`，全程无平台提交调用、`STOP` 不存在、写盘未越界。
+===== 2026-10-18T15:02:18+08:00 exit rc=0 =====

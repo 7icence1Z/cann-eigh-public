@@ -1,0 +1,25 @@
+===== 2026-10-18T21:59:00+08:00 dispatch VP-108 =====
+**结论：PASS**。四类判据全部满足；变体确为单变量（只禁用 residuals 段），本地验证确认 solution 侧不受影响。
+
+## 逐条判据
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| J1 单变量 | ✅ | `diff -rq` 只有 `op_kernel/linalg_lstsq.cpp` 不同；新增 3 行（`#if 0` L293 / 注释 / `#endif` L332），**0 删除**；全文件无其它 `#if/#endif` |
+| J2 编译门禁 | ✅ | `--build-only` RC=0（变体 KERNEL_SRC，产物落 `/tmp/vm3-VP-108-build`） |
+| J3 行为自检 | ✅ | 32×16×4/b4/c4：无崩溃，`bad_sol=0`（solution 全写全对，worst_rel=2.086e-05, margin=0.050），`bad_res=16 == batch*k`（未写元素数）；m==n 对照 **PASS**；单核对照 `bad_sol=0, bad_res=4` |
+| J4 无新增 UB | ✅ | 变体未新增任何 `SetValue/DataCopyPad`；屏蔽段索引上界均 ≤ 容量（`ubSol ≤ mN*mK-1 < alignUp8(mN*mK)`、`mResGm ≤ batch*k-1`）；屏蔽只减少写 |
+| J5 判读 | ✅ | 已写入 result.json：与基线 pr 分布相同 ⇒ residuals 写非失败源；pr 下降 ⇒ 该段为必需；12/12 ⇒ 平台不校验 residuals |
+
+## J5 真机判读（已固化）
+基线 W13-R1 等 12 case `pass=1/12`（c0 pr=1.0，c2 pr=0.7516276，其余 0）：
+- **pr 分布与基线完全相同** ⇒ residuals 写不破坏 solution，失败在 solution 侧 → 隔离假设成立；
+- **任一 case pr 下降**（尤其 m>n 的 c2）⇒ residuals 被平台逐元素校验，该段必需，不可作解法；
+- **12/12 pr=1.0** ⇒ 平台不校验 residuals 且 solution 已正确（可作临时验证，非完整解）。
+
+## 产物
+- `instances/VP-108/result.json`（合法 JSON，已 `python3` 校验：`JSON_OK VP-108 PASS evidence=7 artifacts=8`）
+- `instances/VP-108/evidence/`：`J1-diff.txt`、`J1-ifdef.txt`、`J2-build.log`、`J3-run.log`、`J3-mn-equal.log`、`J3-single.log`、`J4-bounds.md`
+- `instances/VP-108/notes.md`
+
+纪律：未改 `work/` 与 `submit/`（mtime 未变），未调用任何提交接口；仿真引用数为 0（纯本地 CPU 仿真，未走模型通道）。
+===== 2026-10-18T22:00:40+08:00 exit rc=0 =====

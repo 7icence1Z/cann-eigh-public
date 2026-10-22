@@ -1,0 +1,23 @@
+    __aicore__ inline KernelLinalgLstsq() {}
+
+    __aicore__ inline void Init(GM_ADDR A, GM_ADDR B, GM_ADDR solution, GM_ADDR residuals,
+                                GM_ADDR workspace, uint32_t length,
+                                uint32_t m, uint32_t n, uint32_t k, uint32_t batch) {
+        (void)length;
+        mA = m; mN = n; mK = k; mBatch = batch;
+        mMp = alignUp8(m);
+        const uint64_t batchU = (uint64_t)batch;
+
+        mAinGm.SetGlobalBuffer((__gm__ DT_A *)A, (uint64_t)m * n * batchU);
+        mBinGm.SetGlobalBuffer((__gm__ DT_A *)B, (uint64_t)m * k * batchU);
+        mSolGm.SetGlobalBuffer((__gm__ float *)solution, (uint64_t)n * (uint64_t)k * batchU);
+        mResGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
+
+        mOffAT = 0;
+        mOffAT0 = (uint64_t)n * mMp * batchU;          // 原始 A 的列主序副本（残差用）
+        mOffBT = mOffAT0 + (uint64_t)n * mMp * batchU;
+        mOffBT0 = mOffBT + (uint64_t)k * mMp * batchU; // 原始 B 的列主序副本（残差用）
+        mOffEnd = mOffBT0 + (uint64_t)k * mMp * batchU;
+        mWs.SetGlobalBuffer((__gm__ float *)workspace, mOffEnd);
+    }
+

@@ -1,0 +1,93 @@
+--- /tmp/vm3-VP-604-base/op_kernel/linalg_lstsq.cpp	2026-10-21 21:40:16.759284428 +0800
++++ /tmp/vm3-VP-604-variant/op_kernel/linalg_lstsq.cpp	2026-10-21 21:42:30.129596985 +0800
+@@ -87,6 +87,8 @@
+         const uint32_t R = 8u;
+         AscendC::TPipe pipe;
+         AscendC::TBuf<AscendC::TPosition::VECCALC> tRow, tT, tCol, tC, tV, tX, tSol;
++        // [W33-V604 / B1] 回代双字：hi 复用 tX(ubX)，lo 用 tXlo（各 mMp 个 float）
++        AscendC::TBuf<AscendC::TPosition::VECCALC> tXlo;
+         // W17-V76: 列 inf-范数 s_j（QR 前缩放用，回代反缩放用；n<=256）
+         AscendC::TBuf<AscendC::TPosition::VECCALC> tS;
+         // tRow 有两个用途：A 转置的 8 行块（8*n 元素）与 B 转置的 8 行块（8*k 元素）。
+@@ -104,6 +106,7 @@
+         pipe.InitBuffer(tC, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tV, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tX, mMp * (uint32_t)sizeof(float) + 32u);
++        pipe.InitBuffer(tXlo, mMp * (uint32_t)sizeof(float) + 32u);   // [W33-V604] 回代 lo
+         pipe.InitBuffer(tSol, (mN * mK + 7u) / 8u * 32u + 32u);
+         pipe.InitBuffer(tS, ((mN + 7u) & ~7u) * (uint32_t)sizeof(float) + 32u);
+         // [W27-V630] QR 点积向量化（L269-271 占 c2 时间 91.63%）：Mul + ReduceSum
+@@ -117,6 +120,7 @@
+         AscendC::LocalTensor<float> ubC = tC.Get<float>();
+         AscendC::LocalTensor<float> ubV = tV.Get<float>();
+         AscendC::LocalTensor<float> ubX = tX.Get<float>();
++        AscendC::LocalTensor<float> ubXlo = tXlo.Get<float>();   // [W33-V604] 回代 lo
+         AscendC::LocalTensor<float> ubSol = tSol.Get<float>();
+         AscendC::LocalTensor<float> ubS = tS.Get<float>();
+         AscendC::LocalTensor<float> ubMul = tMul.Get<float>();
+@@ -141,7 +145,7 @@
+             //   未写位置为 0（不会 NaN/垃圾），且无精度代价。
+             AscendC::Duplicate(ubSol, 0.0f, (int32_t)(mN * mK));
+             AscendC::PipeBarrier<PIPE_ALL>();
+-            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol, ubS, ubMul, ubRed, ubWork);
++            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubXlo, ubSol, ubS, ubMul, ubRed, ubWork);
+             AscendC::PRINTF("P9 done b=%d\n", (int32_t)b);
+         }
+     }
+@@ -154,6 +158,7 @@
+                                     AscendC::LocalTensor<float> ubC,
+                                     AscendC::LocalTensor<float> ubV,
+                                     AscendC::LocalTensor<float> ubX,
++                                    AscendC::LocalTensor<float> ubXlo,
+                                     AscendC::LocalTensor<float> ubSol,
+                                     AscendC::LocalTensor<float> ubS,
+                                     AscendC::LocalTensor<float> ubMul,
+@@ -378,12 +383,18 @@
+ 
+         AscendC::PRINTF("P4 QR ok b=%d\n", (int32_t)b);
+         // ---------- 4) 回代（按列，右到左）：解 R X = C ----------
++        // [W33-V604 / B1] 回代双字：hi = ubX、lo = ubXlo 两个缓冲。
++        //   ubX[i] -= R[i][jj]*xj 的单次乘减改走 Dekker TwoProduct（tsum_mul）：
++        //   乘积主字走 TwoSum 进 hi，乘积精确低字 e 累加进 lo；列末写回 hi+lo。
+         for (uint32_t c = 0; c < mK; ++c) {
+             const uint64_t bCol = btBase + (uint64_t)c * mMp;
+             AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
+             AscendC::DataCopyPad(ubX, mWs[bCol], cpCol, pad0);
+             AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+             AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++            for (uint32_t i = 0; i < mN; ++i) {
++                ubXlo.SetValue(i, 0.0f);      // 右端项低字初值 0
++            }
+             for (int32_t jj = (int32_t)mN - 1; jj >= 0; --jj) {
+                 const uint64_t colR = atBase + (uint64_t)jj * mMp;
+                 AscendC::DataCopyPad(ubCol, mWs[colR], cpCol, pad0);
+@@ -391,17 +402,26 @@
+                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+                 // W17-V76: 除零守卫（全 0 列 ⇒ R_jj=0），避免 0/0 = NaN
+                 const float djj = ubCol.GetValue((uint32_t)jj);
+-                const float xj = (djj != 0.0f) ? (ubX.GetValue((uint32_t)jj) / djj) : 0.0f;
++                // [W33-V604] 分子取双字合并值 (hi+lo) 再除
++                const float num = ubX.GetValue((uint32_t)jj) + ubXlo.GetValue((uint32_t)jj);
++                const float xj = (djj != 0.0f) ? (num / djj) : 0.0f;
+                 ubX.SetValue((uint32_t)jj, xj);
++                ubXlo.SetValue((uint32_t)jj, 0.0f);
+                 for (uint32_t i = 0; i < (uint32_t)jj; ++i) {
+-                    ubX.SetValue(i, ubX.GetValue(i) - ubCol.GetValue(i) * xj);
++                    // [W33-V604] 精确乘减：-R[i][jj]*xj 的主字 + 精确低字一起累加进 (hi,lo)
++                    float hi = ubX.GetValue(i);
++                    float lo = ubXlo.GetValue(i);
++                    tsum_mul(hi, lo, -ubCol.GetValue(i), xj);
++                    ubX.SetValue(i, hi);
++                    ubXlo.SetValue(i, lo);
+                 }
+             }
+             for (uint32_t i = 0; i < mN; ++i) {
+                 // W17-V76: 反缩放 x_j = y_j / s_j（s_j 下限 1e-30f）
+                 const float si = ubS.GetValue(i);
+                 const float invS = (si > 1e-30f) ? (1.0f / si) : 1e30f;
+-                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i) * invS);
++                // [W33-V604] 列末 hi+lo 合并写回
++                ubSol.SetValue((uint64_t)i * mK + c, (ubX.GetValue(i) + ubXlo.GetValue(i)) * invS);
+             }
+         }
+         // [W29-V708] tau 形式 + 不置 0：直接读「LAPACK dlarfg 舍入是否让 nk-1 匹配 golden」。

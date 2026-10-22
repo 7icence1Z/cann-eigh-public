@@ -1,0 +1,36 @@
+{
+ "vp": "VP-607",
+ "verdict": "PASS",
+ "evidence": [
+  "基线四元组确认：grep -n 'ReduceSum' work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp -> 109(注释) + 325 AscendC::ReduceSum<float>(ubRed, ubMul, ubWork, (int32_t)len)；全文件仅 1 处调用",
+  "变体构建：cp -r 基线 code 到 /tmp/vm3-VP-607-variant/code，仅 L325 替换为 float acc=0.0f; for(uint32_t i=0;i<len;++i){acc+=ubMul.GetValue(i);} ubRed.SetValue(0, acc);",
+  "diff 形态：diff -u 基线 vs 变体 | grep -c '^@@' = 1（单 hunk），仅 op_kernel/linalg_lstsq.cpp 变化；其余 6 个文件 cmp 全部 same（evidence/mirror-md5.txt）",
+  "形态判据：grep -c 'ReduceSum<float>' 变体 = 0（基线 = 1）；grep -n 'ReduceSum<' 变体 rc=1 无命中；Mul 保留在 L316 AscendC::Mul(ubMul, ubV, ubC, (int32_t)len)；for 循环 L329 位于 L308 if (mA >= 64u && mA < 256u) 块内（evidence/codeform.txt）",
+  "shape1 PASS（变体）：LSTSQ_KERNEL_SRC=<variant> LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-607-variant-build bash build_and_run_lstsq.sh --m=64 --n=16 --k=1 -> rc=0, sol_worst_rel=7.406e-07 bad_sol=0 res_worst_rel=2.263e-08 bad_res=0 => PASS（wall_ms=714.9）",
+  "shape2 PASS（变体）：... --m=64 --n=64 --k=8 -> rc=0, sol_worst_rel=1.401e-04 bad_sol=0 res_worst_rel=0.000e+00 bad_res=0 => PASS（wall_ms=9961.6）",
+  "基线对照：--m=64 --n=16 --k=1 sol_worst_rel=6.147e-07 PASS（wall_ms=898.8）；--m=64 --n=64 --k=8 sol_worst_rel=2.978e-04 PASS（wall_ms=12966.4）",
+  "合规门禁：python3 cannjudge/lstsq/tools/compliance_check.py /tmp/vm3-VP-607-variant/code -> 4/4 文件 [✓]，规则1/2/3 违规 0，rc=0（evidence/compliance.txt）",
+  "镜像一致性：变体已镜像到 cannjudge/lstsq/work/W33-V607-x2c-scalarreduce/code，md5 2c5a472b5279cc0a758984d260c53515 与 /tmp 副本相同"
+ ],
+ "artifacts": [
+  "instances/VP-607/evidence/diff.patch",
+  "instances/VP-607/evidence/linalg_lstsq.variant.cpp",
+  "instances/VP-607/evidence/codeform.txt",
+  "instances/VP-607/evidence/compliance.txt",
+  "instances/VP-607/evidence/mirror-md5.txt",
+  "instances/VP-607/evidence/run-variant-m64n16k1.log",
+  "instances/VP-607/evidence/run-variant-m64n64k8.log",
+  "instances/VP-607/evidence/run-baseline-m64n16k1.log",
+  "instances/VP-607/evidence/run-baseline-m64n64k8.log"
+ ],
+ "cost_tokens_est": 12000,
+ "notes": "两 shape 判据按本波 VP-601 约定取 --m=64 --n=16 --k=1 与 --m=64 --n=64 --k=8（mA=m=64，均落 64<=mA<256 向量分支）。本地为 tikicpulib 功能仿真，PASS 只证代码级替换正确可达；真机「树形归约对 len/对齐敏感」未在本地复现，且标量 GetValue 逐元素读 UB（len 最多 256 次）本身是新性能风险，需真机印证。变体按同波 VP-601/V603 先例镜像到 lstsq/work/W33-V607-x2c-scalarreduce。",
+ "submit_variant": "W33-V607-x2c-scalarreduce",
+ "exploration": {
+  "node_id": "lstsq:vp-607-x2c-reducesum-scalar",
+  "parent": "root",
+  "status": "done",
+  "summary": "X2c：W32-V712 把 QR 点积 64<=mA<256 分支的 ReduceSum<float> 换成 for 循环标量累加，Mul/屏障/清零不动（diff 1 hunk，ReduceSum<float> 计数 1->0，compliance 0 违规）。仿真两 shape PASS，sol_worst_rel：m64n16k1 6.147e-07->7.406e-07、m64n64k8 2.978e-04->1.401e-04，bad_sol=bad_res=0。树形归约 len/对齐敏感性真机待验（本地不可复现）；标量 GetValue 读 UB 最多 256 次是新性能风险。",
+  "parent_orig": "wave:W27:VP-651"
+ }
+}

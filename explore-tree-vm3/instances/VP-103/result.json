@@ -1,0 +1,32 @@
+{
+  "vp": "VP-103",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 单一 hunk：`diff -ru submit/code work/W13-V161-templateB/code` rc=1，命中文件仅 op_kernel/linalg_lstsq.cpp，`grep -c '^@@'` = 1（evidence/j1_diff.txt）；hunk 内为 `template <uint32_t B> SolveOneT` + 5 处 `SolveOneT<0..3>` 实例化调用，与改动说明一致",
+    "J1 人工核对补充：该 hunk 同时携带 W13 探针族公共脚手架（`if (blk != 0u) return;`、删除 P1/P9 PRINTF）；`diff -u work/W13-V43-unroll4 = work/W13-V161-templateB` 显示脚手架完全同源，V161/V43 之间唯一实质差异是『字面量实参 vs 模板实例化』，故互补对照无脚手架混淆（evidence/j5_v43_vs_v161.diff，38 行）",
+    "J2 编译门禁：`bash local/cpu_sim/_tmp_build_W13-V161-templateB.sh --build-only`（KERNEL_SRC=变体）rc=0，`[2/3] 编译 -> /tmp/vm3-VP-103-cpusim`（evidence/j2_build.log）",
+    "J3 全写自检：`--m=32 --n=16 --k=4 --batch=4 --cores=4` rc=0，`[result] sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0 res_worst_rel=2.325e-07 bad_res=0 => PASS`，5 次重跑一致（evidence/j3_run_b4_c4.log, j4_run_npuchk.log）",
+    "J3 平台第二档 batch：`--batch=3 --cores=4` rc=0，`bad_sol=0 bad_res=0 => PASS`（evidence/j3_run_b3_c4.log）",
+    "J3 部分写规则实测：`--batch=5 --cores=4` 得 `bad_sol=64`（=n*k=16*4，即未写的 batch 4 全部 64 个元素）、`bad_res=4`（=k），已写的 b=0..3 全部 `P5 sol ok`；数值精确等于『未写元素数』⇒ 部分缺失可判定、未污染已写区域（evidence/j3_run_b5_c4.log）",
+    "J3 缺陷记录（超出判据配置，进 notes/真机风险）：batch>4 时 L97 重复调 `SolveOneT<3u>` 而非循环，batch 4 起永不计算；平台 batch∈{3,4} 不受影响",
+    "J4 静态上界：ubRow/ubT 容量 136 float ≥ 最大索引 127；ubCol/ubC/ubV/ubX 容量 40 float ≥ 32；ubSol 容量 72 float ≥ 63；GM 端 ws=5120 float ≤ harness 分配 5120 float+1024B，mSolGm/mResGm 均 ≤ 分配容量（推导见 evidence/j4_bounds.md，逐条带行号）",
+    "J4 模板参数界：调用点由 `mBatch > B` 守卫 ⇒ 实参 b ≤ mBatch-1 恒成立；`mBatch>4` 重复 b=3 仍 ≤ mBatch-1，不产生新越界；`mBatch==0` 无调用",
+    "J4 运行时校验：CANN npuchk 在 batch=1 cores=1 下变体与 submit/code 基线计数完全一致（ErrorRead2=365、ErrorWrite2=344），两份 log 中 RANGE/OUT_OF_BOUND/OVERSTEP/out-of-range 关键字 0 命中 ⇒ 无新增越界风险（evidence/j4_npuchk_compare.txt）",
+    "J5 判读：若真机 pr 满足 V161 通过而 V43 不通过 ⇒ 说明瓶颈在『每 batch 独立函数体』而非仅字面常量（V43 的 4 个调用点共享同一 SolveOne 函数体，仅实参不同，编译器可合法合并/共享偏移计算与循环骨架；V161 每个 SolveOneT<B> 是独立实例，偏移与 b 常量绑定）；若 V43 与 V161 同时通过 ⇒ 字面常量已足够，无需独立函数体；若两者同时不通过 ⇒ batch 常量传播不是瓶颈，应转 UB/同步方向（如 V95/V150 族）"
+  ],
+  "artifacts": [
+    "instances/VP-103/evidence/j1_diff.txt",
+    "instances/VP-103/evidence/j2_build.log",
+    "instances/VP-103/evidence/j3_run_b4_c4.log",
+    "instances/VP-103/evidence/j3_run_b3_c4.log",
+    "instances/VP-103/evidence/j3_run_b5_c4.log",
+    "instances/VP-103/evidence/j4_bounds.md",
+    "instances/VP-103/evidence/j4_npuchk_compare.txt",
+    "instances/VP-103/evidence/j4_run_npuchk.log",
+    "instances/VP-103/evidence/j4_baseline_b1c1.log",
+    "instances/VP-103/evidence/j4_variant_b1c1.log",
+    "instances/VP-103/evidence/j5_v43_vs_v161.diff"
+  ],
+  "cost_tokens_est": 24000,
+  "notes": "只读复核，work/ 与 submit/ 未改动，全部产物落 /tmp/vm3-VP-103-*。J1-J5 全部满足 → PASS；两条必须转达上游的实测发现：①batch>4 时 L97 `if (mBatch > 4u) SolveOneT<3u>` 重复算 b=3，batch 4 起永不写（batch=5 实测 bad_sol=64 精确等于未写元素数），V43 在同一位置保留 `for (b=4; b<mBatch; ++b)` 兜底，故 V161 相对 V43 是『非等价收窄』，平台 batch∈{3,4} 不影响本次判据，但上真机前建议补兜底；②该 hunk 含 W13 探针族公共脚手架（单核 `blk!=0` return、删 PRINTF），与 V43 完全同源，所以 V161↔V43 的互补对照干净，但两者相对 submit/code 都把 4 个 batch 串行到 core0（batch=4 时 pr 天然劣于基线，勿把该差异归因于模板）。"
+}

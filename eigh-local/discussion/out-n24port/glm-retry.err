@@ -1,0 +1,264 @@
+[finish] stop
+
+[reasoning]
+Let me analyze this task carefully. This is a Chinese technical review request about porting a two-float LAPACK path for eigenvalue decomposition (eigh) to handle n>24 matrices on Ascend NPUs (CANN platform).
+
+The context:
+- They have an `eigh` kernel for AscendC (Huawei Ascend NPUs)
+- Current state: n≤24 works perfectly with two-float (~48bit) precision simulating LAPACK dsytrd+dsteqr+dorgtr path
+- n>24 still uses v8 Jacobi path
+- Memory constraint: EIGH_UB_USABLE = 188416 bytes UB (Unified Buffer)
+- Two-float full scheme needs 24n² bytes → n ≤ 88
+- Target test cases: tc1/tc7 = (128,1), tc4/tc10 = (50,3) or (25,12), tc2/tc8 = (512,1)
+
+Questions to review:
+1. Scope: do n∈(24,88] first (covers tc4/tc10 at n=50) or go straight to n=128?
+2. If n=128: memory compression options ranking
+3. M1DSolve generalization: hardcoded arrays with 24 limit → dynamic n
+4. Protection threshold design
+5. Batch structure considerations
+6. Risk list
+
+Let me verify their memory calculations:
+
+EIGH_UB_USABLE = 188416 bytes = 184 KiB (188416 / 1024 = 184). Yes, 184 * 1024 = 188416. UB on Ascend is typically 256KB (262144 bytes) per core, but usable after workspace is 188416.
+
+Existing guard: 2*n*n*4 + n*4 > EIGH_UB_USABLE → 8n² + 4n > 188416 → n² ~ 23552 → n ≤ 153.4 → n ≤ 153. Correct.
+
+Two-float full: A_2f (2n² floats), Q_2f (2n²), Vh_2f (2n²) = 6n² floats = 24n² bytes.
+24n² ≤ 188416 → n² ≤ 7850.67 → n ≤ 88.6 → n ≤ 88. Correct.
+
+For n=128: 24*128² = 393216 bytes needed vs 188416 available → need to save 204800 bytes (~52% reduction). So compression must more than halve the footprint — actually need to reduce from 393216 to ≤188416, i.e., save at least 204800 bytes.
+
+Let me evaluate the compression options:
+
+a) Vh in f32 instead of two-float: saves 2n² floats → saves 8n² bytes = 8*16384 = 131072 bytes for n=128. New total: 393216 - 131072 = 262144 bytes. Still > 188416. Not enough alone. But wait — actually let me reconsider what Vh stores. In Householder tridiagonalization, you store the reflector vectors. The question: does f32 storage of reflectors affect signs?
+
+Key insight: for eigenvalue decomposition, the final eigenvector signs are determined by LAPACK's dsteqr trajectory. The golden sign = LAPACK natural sign trajectory. In LAPACK dorgtr, the Householder vectors stored in A's lower part are read back as f64. Here two-float simulates f64. If we store reflectors as f32 (~24-bit mantissa), the back-transform Q becomes slightly different from the two-float version. But does sign flip? Eigenvector signs flip only if... hmm, actually the sign of an eigenvector column is arbitrary but must match golden per-column sign matching. The sign is determined by the algorithm's arithmetic trajectory. If Q differs by tiny numerical noise, the sign of each column typically stays the same unless the column is near... actually no — the sign convention in dsteqr/dorgtr is deterministic: the sign emerges from the arithmetic. Small perturbations in Q (orthogonal matrix) don't flip the sign pattern of the final eigenvectors because Q's columns' signs are inherited from the Householder applications. A perturbation of magnitude ~1e-7 relative in the reflector entries won't flip signs of the eigenvectors (each component's sign relative to golden... wait, the judge does per-column sign matching with 5e-3 tolerance — meaning they compare column direction up to sign? "precision_ratio（5e-3 容差下逐列符号匹配）" — likely they compute whether the column matches golden within tolerance, and sign must match).
+
+Actually the real question: the eigen-decomposition is Q D Qᵀ. Any (Q, diag(D)) with correct pairs is valid mathematically, but golden is specifically LAPACK's output. LAPACK's dsteqr produces eigenvectors with certain signs; dorgtr then back-transforms: A_evecs = Q_tridiag_evecs * Q_accumulated. Signs propagate multiplicatively. If we change the numerics slightly (f32 reflectors), each Householder application v·vᵀ transform is essentially unchanged in structure — sign pattern of the accumulated Q is determined by the reflector signs (v vectors as stored). If we store v in f32, the sign pattern (which components positive/negative) is preserved — rounding doesn't flip component signs except for entries near zero. The resulting Q's signs are continuous in v (for a fixed v sign pattern, Q depends continuously on v, and normalized column signs are determined by, e.g., the largest component or the full trajectory). Since each eigenvector column of the final result = Q_total * (dsteqr eigenvector), and dsteqr's trajectory is unchanged (it works on T which is computed in two-float regardless), the signs of final columns = signs from Q_apply chain. A continuous small perturbation won't flip signs unless a component is extremely close to zero, where after normalization the sign is still well-defined by the column direction — sign flip would require the column direction to rotate by ~180°, impossible with tiny perturbation. BUT per-column sign matching: the judge compares sign of components? "逐列符号匹配" — likely sign of each column (global sign per column) matched against golden. The global sign per column is determined by dorgtr + dsteqr chain. Hmm.
+
+Wait — but there's subtlety: the golden = LAPACK natural sign trajectory. The two-float implementation matches it because it mimics the same arithmetic. If reflectors are stored in f32, the back-transformed vectors differ by O(1e-7) relative — the column sign convention... The problem: sign of a column is arbitrary; both golden and ours may have arbitrary sign choice. Matching requires our sign = golden's sign. The sign is determined by the algorithm deterministically — Householder reflectors applied in sequence: Q = H1 H2 ... Each H = I - 2 v vᵀ/(vᵀv) or I - β v vᵀ with β stored. If we keep β and v's signs identical, then Q's sign structure identical. dsteqr eigenvector signs: determined by the rotation sequence in dsteqr, which depends on T elements — T computed in two-float (unchanged, since reflectors storage only affects Q reconstruction... wait no — T comes from tridiagonalization which uses the reflectors too!).
+
+Hmm, actually in Householder tridiagonalization: loop k: compute reflector v_k from column k, apply to trailing matrix, store v_k. T's off-diagonal entries are d(k+1) = result of applying reflectors. If v_k is rounded to f32 upon storage but the application uses two-float v... The question is: which precision is used where. If we apply the reflector in two-float using full-precision v (computed on the fly), and only store f32 for later use in back-transform (dorgtr), then T is fully two-float accurate → dsteqr trajectory unchanged → eigenvalues and eigenvector signs of the tridiagonal part unchanged. The back-transform Q_total = Q_tridiag_evecs @ Q_hh where Q_hh from f32 reflectors differs ~1e-7 from two-float Q_hh. Q_hh is orthogonal; columns get multiplied by continuous function of v. Sign flip per column requires that column to be near-zero and direction reversal — impossible for O(1e-7) perturbation. However! The judge's tolerance is 5e-3 — f32 error ~1e-7 relative amplification through n=128 accumulation: error grows like O(n) or O(sqrt(n)) times, still ~1e-5, within 5e-3. So scheme (a) is likely safe for signs IF the application during tridiagonalization stays two-float (store only for back-transform), OR even if the application uses f32... wait if application uses f32 v, then T changes by O(1e-7), dsteqr trajectory could differ in last rotations but sign pattern of eigenvectors of T: dsteqr eigenvector signs are determined by rotation accumulation — small perturbation in T (level 1e-7 relative) can slightly change rotations, signs still preserved since sign = accumulated rotation sign structure, continuous. Except for degenerate eigenvalues where eigenvectors within the degenerate subspace can rotate arbitrarily — but sign matching per column would then be luck. Eigenvalues from LAPACK path: for random symmetric matrices, eigenvalue gaps are typically fine. The known data point: f32 bare run had 32.9% sign flip vs 48-bit 0.42% — meaning precision matters a lot. The 0.42% at 48-bit suggests even two-float has some small failure probability? They said n≤24 pr=1.0 all pass. OK.
+
+So answer for (a): risk is low IF two-float application path preserved; the f32 copy is only a mirror for dorgtr. But precision of final vectors degrades to ~f32-involved level: final error ~ ||δQ|| ~ O(eps32 * sqrt(n)) per component, rel error ~1e-6..1e-5 < 5e-3. Should pass. But caution: 0.42% flips at 48-bit suggest the trajectories are near knife-edge for some columns; introducing f32 anywhere in the path that influences dsteqr (i.e., T) would reintroduce flips. So precise guidance: f32 allowed only for the back-transform storage copy, never feed f32 into T or dsteqr.
+
+b) Vh as lower triangle n(n-1)/2: Householder reflector v_k has nonzeros only below... in standard LAPACK dsytrd, the vector v_k is stored in A's row/col and has length decreasing: v_k has entries in positions k+2..n (with tau and beta conventions). Total storage sum = (n-1) + (n-2) + ... = n(n-1)/2 floats (in f64 = two-float, so 4*n(n-1)/2 = 2n(n-1) bytes? Let me compute: two-float storage = 8 bytes per scalar (2 floats). n(n-1)/2 scalars → 4n(n-1) bytes ≈ 4n². For n=128: 4*128*127 = 65024 bytes vs full Vh_2f = 24... wait Vh_2f full = 2n² floats = 8n² bytes = 131072 for n=128? No wait. Let me redo:
+
+A_2f: n² two-float scalars = 8n² bytes = 131072 (n=128)
+Q_2f: 8n² = 131072
+Vh_2f: 8n² = 131072
+Total 393216. Available 188416. Need to save ≥204800.
+
+b) Vh lower triangle: 8 * n(n-1)/2 = 8*8128 = 65024 bytes → saves 66048. Total becomes 327168. Still > 188416. Not enough alone.
+
+c) Q accumulate directly without separate Z_2f: saves one 8n² block? Depends on current implementation: if backtransform computes Z = Q_hh (apply reflectors to I) then final = Q_tri_evecs @ Z, needing Q_tri_evecs (n² twofloat) + Z (n²) + result (n²). Direct accumulation: apply Q_hh to each column of Q_tri_evecs as they're generated by dsteqr — but dsteqr generates all eigenvectors at once (Z from dsteqr is n×n). Standard dsteqr with compz='V' produces Z in-place overwriting input Q. The backtransform: multiply Z (n×n) by accumulated Q (n×n). Accumulating Q_hh requires applying reflectors — can apply to Z columns in blocked fashion. If we can apply reflectors to Z in blocks and overwrite Z, then we need: T_2f (from tridiag — reuse A storage), Z_2f (eigenvector workspace), Q accumulated in-place into Z? No — Q_hh and Z_tridiag must be separate until multiplied. Options: multiply as (H_n ... H_1) applied to Z_2f in place: Z ← H_k Z sequentially — yes! Backtransform is just applying reflectors to the dsteqr eigenvector matrix in order. So final V = H_1 H_2 ... wait order: A_orig = Q_hh T Q_hhᵀ, T = (Q_hhᵀ) A Q_hh. Eigen: T = S Λ Sᵀ. Then A = Q_hh S Λ Sᵀ Q_hhᵀ, final eigvecs = Q_hh S. LAPACK dsteqr with compz='V' and input Q_hh output: applies rotations to Q_hh in place, giving S' = Q_hh S. That's exactly LAPACK's dsteqr — it takes the Q from dorgtr/dsytrd, and updates it during rotations. So we don't need separate Z! Pass Q_hh (two-float accumulated) into dsteqr as the compz matrix, rotations applied to it in place. Then the "Vh_2f" (stored reflectors) is needed DURING dsteqr? No — reflectors were already applied to build Q_hh before dsteqr; dsteqr only rotates. So actually the question c suggests their current structure stores Z separately. Direct accumulation eliminates one n² two-float block = saves 131072 for n=128.
+
+Combined a+b+c: 24n² → A_2f(8n²... wait A can be freed after tridiag — d). Let me total feasible:
+- T overwrites A (no extra): 8n²
+- Vh as f32 lower triangle: hmm, but if f32 lower triangle used for back-transform... wait if Q_hh is accumulated (c), do we still need Vh at dsteqr time? Q_hh accumulation happens during/after tridiag using freshly computed two-float reflectors; after accumulation, Vh can be discarded (or never stored full — accumulate Q on the fly). Then dsteqr works on Q_hh in place. So Vh storage becomes unnecessary entirely! Storing reflectors only needed if backtransform deferred. But do we need Q_hh with two-float throughout? Yes — 8n² bytes.
+
+Plan: A_2f (8n²) reused: tridiag writes T into A_2f's upper part, reflectors accumulate into Q_2f (8n²). Can A_2f and Q_2f share? Householder application updates trailing A in place; Q accumulation appends rank-1 updates to Q (each column of Q updated by H_k). These are different data — need both simultaneously. After tridiag, A holds T (needed by dsteqr) — could T be stored more compactly? T is tridiagonal: d, e arrays only = 3n scalars. So after computing T, copy diag/offdiag out (two-float: 6n floats), free A_2f, then dsteqr uses Q_2f in place (rotations applied to it) + d/e arrays. Memory peak: A_2f + Q_2f during tridiag = 16n² bytes = 262144 for n=128. Still > 188416! Ugh.
+
+So even the tightest full two-float pipeline needs 16n² bytes → n ≤ sqrt(188416/16) = sqrt(11776) = 108.5 → n ≤ 108. For n=128 still need ~74KB more savings. Options: blocked Householder with tiled application (e), or WY representation... Blocked Householder needs T_factors (small, block size b: b×b per panel) and application is level-3: Q ← Q (I - W T Wᵀ) etc. Blocked right-looking: trailing A updated in blocks loaded from GMEM. Wait — important: is the matrix even in UB entirely? On Ascend, input/output is in GM (global memory, HBM); UB is on-chip scratch. Current n≤24 keeps whole working set in UB. For larger n, data lives in GM; UB is working cache. So actually the 24n² estimate assumes everything in UB at once — unnecessary! We need only active working blocks in UB, with large buffers in GM (L2/L1 cached). GM has GBs. So the real constraint is design: keep A, Q in GM, UB holds panels/blocks.
+
+Hmm, but the problem statement says "two-float 全量方案内存：... = 24n² 字节 ⇒ n ≤ 88" — they assumed all-in-UB. The reviewer (me) should point out: the natural approach for n>88 is GM-backed tiled processing (option e), which removes the hard UB cap (UB only needs active block). The existing n≤24 code presumably uses UB tensors for everything (perhaps the whole pipeline as UB-local custom ops). For n=50, 24*2500 = 60000 bytes < 188416 — fits in UB fully without any compression! So question 1: scope n∈(24,88] needs NO memory tricks at all — pure generalization of the code (dynamic n, remove hardcoded 24). That's the cheap win covering tc4/tc10 (n=50, 25). tc1/tc7 (n=128) and tc2/tc8 (n=512) need the blocked/GM path — much bigger engineering.
+
+So recommendation: Phase 1 = n∈(24,153]? Wait — with full-in-UB two-float, cap is 88. But tc1 needs 128, tc2 needs 512. Those need blocked design anyway. Choosing first milestone: do (24,88] to de-risk M1DSolve generalization + batch (tc4/tc10 gives 2 more points, total 8/12? currently 4 pass of 12... unknown scoring). But actually let's think: 12 test points: tc1 (128,1), tc2 (512,1), tc4 (50,3), tc7 (128,1), tc8 (512,1), tc10 (25,12) — that's only 6 listed; "目标 case 与 n：tc1/tc7 = (128,1)；tc4/tc10 = (50,3) 或 (25,12)；tc2/tc8 = (512,1)". And n≤24 four case pass. So 12 total: 4 existing (n≤24) + 8 more? The listed six cases represent 6, plus 4 existing = 10... whatever. Point is: (24,88] covers tc4 (n=50) and tc10 (n=25) = 2 points (×2 if duplicated = 4 of the 8 remaining? tc4/tc10 are 2 points). n=128 covers 2, n=512 covers 2.
+
+Effort comparison: (24,88] = "reinterpret existing code with dynamic n" — main work is M1DSolve/Lanczos? No wait, it's Householder tridiagonalization M1DTridiag + M1DDsteqr (implicit QL/QR on tridiagonal in two-float) + backtransform + solve. M1DSolve has hardcoded arrays v[24], upd[24]. What's M1DSolve? Possibly the solver driver that manages per-column processing. The hardcoded 24 arrays must become UB tensors with n-sized ranges, Tiling-shaped.
+
+Risk in (24,88]: the dsteqr two-float at n=50: iterations O(n) rotations, each rotation on two-float vectors — fine in UB. Loop structures currently maybe unrolled fully (n≤24 with #pragma unroll assuming 24)? If code has compile-time N=24 templates, changing to dynamic requires template on block or runtime loops — moderate.
+
+Verdict Q1: Do (24,88] first. Rationale: 2 test points quickly, validates dynamic-n + batch logic with zero memory redesign; n=128 needs the GM/blocked architecture which is a different subsystem; risk isolation. Timeline: if (24,88] lands and stabilizes, then extend blocked path reusing same two-float kernels.
+
+Q2: options for n=128 (rank by correctness × effort):
+- First note: with GM-backed tiling the "compression" question dissolves — UB holds O(b·n) two-float working set. So priority order:
+  e) DataCopy 分块 (GM + UB active blocks): correct by construction, precision identical to full two-float; effort high (GM<->UB traffic engineering, tiling keys) but it's the only path that also reaches n=512. MUST do eventually.
+  d) A 块与 Q 块复用: after T extracted (d,e = 6n bytes... two-float 3 scalars → 6 floats? d two-float = 2 floats, e two-float = 2 floats, so d,e = 6n bytes? per scalar 8 bytes: d 2n scalars? d is n two-float scalars (16n... wait two-float scalar = 8 bytes (2×f32). d: n scalars = 8n bytes... hmm n=128 → 1KB, trivial). Reusing A_2f for Q after tridiag: correctness fine (T copied to d/e first), saves 8n². Good, do it — low effort.
+  c) Q 直接累积 + dsteqr in-place compz (no separate Z): standard LAPACK structure (dstein? no, dsteqr with compz='V'), saves a full n² two-float block and matches golden exactly — the golden IS dsteqr's in-place update of Q from dorgtr. Actually crucial: to reproduce LAPACK sign trajectory exactly, doing rotations directly on Q_hh is the faithful simulation. Do it.
+  a) Vh f32: only needed if backtransform deferred; with c, reflectors are applied to Q during/after tridiag... wait — order problem: dsteqr needs Q already = Q_hh accumulated, and T. Accumulation of Q_hh = apply H_k... to I. Requires reflector v_k available at accumulation time — can accumulate immediately after each panel step while v_k is hot in registers/UB (two-float) → never store Vh at all! Then Vh_2f disappears: peak = A_2f + Q_2f = 16n². But careful: LAPACK dorgtr applies H's to I column-blockwise after all tridiag done; applying to I directly per-step is same math, same signs (floating result identical? Two-float ops are deterministic given same v values; order of applying to columns differs but columns independent → same results). So a) is unnecessary — drop it; keeping f32 anywhere in T/steqr path risks the 0.42%→ X% flip regression. If some storage of v is needed (e.g., WY blocked), store two-float in GM.
+  b) lower-triangle Vh: moot if Vh not stored; if blocked WY needed,iai panel storage in GM.
+
+So the plan for n=128: peak working set per phase:
+- Tridiag: trailing A (right-looking, GM) + panel in UB. With blocked update, UB = panel columns (b × n two-float) + Q accumulation approach... Q accumulation also n² — could be deferred: store reflectors (lower triangle, two-float, in GM: 4n(n-1) ≈ 65KB GM fine) then after T done, form Q_hh = H_1...H_n · I by blocked backward update in GM blocks. Since GM is huge, "memory scheme" is really about UB residency. All five options a–d become unnecessary except as UB-pressure mitigations. Reviewer must reframe: the true constraint ends up being UB for active buffers only; 188416 bytes can hold e.g. a block of rows: two-float row of n=512 = 512*8 = 4KB — a b×n panel b=16 → 64KB. Fine.
+
+- n=512 (tc2/tc8): 24n² = 6.3MB — impossible in UB; must use GM+blocked. Also dsteqr cost O(n²) rotations each touching n-vectors: if Q in GM, each rotation = read/update 2 columns — TWO-FLOAT rotations columnwise with cache. For n=512, dsteqr rotation count ~ O(n) per eigvec... total flops O(n³) in backtransform fine; rotations stall on GM bandwidth — need blocking of rotations (apply rotation to b rows at a time).
+
+Q3: M1DSolve hardcoded v[24]/upd[24]: In AscendC, UB tensors via Tpipe alloc with tiling-driven shapes; dynamic n: replace fixed arrays with TBuf tensors sized max_n per tiling, or runtime AllocTensor(n). Stack arrays two-float[24] = 24*8=192B fine but n up to 88→ 704B — still small for stack? Kernel stack on Ascend is limited (a few KB); two-float[88] = 704B ×(few arrays) OK-ish but risky; prefer UB TBuf: uniform. Correct approach: sizes from tiling (TilingInfo carries n, batch), allocate once in Init, use LocalTensor.Get<uint32_t>/float pairs. Avoid re-alloc in loop (Alloc/Free per block is fine pattern). Also watch: __local_mem__ annotations, vector register pressure — dynamic loops defeat compiler unroll optimizations that n≤24 relied on; may need #pragma unroll on inner fixed-dim loops only.
+
+Also: M1DSolve likely does something like applying within-block solves or handling "deflation"? Not sure. Generic advice: turn compile-time 24 → runtime n via TilingData field; keep local arrays only for fixed small tile (e.g., 32) with loop tiling: for each 24-chunk? That could preserve bitwise trajectory — important: to preserve LAPACK-identical trajectory, the algorithm order must remain per-column sequential with same arithmetic; chunking must not change op order.
+
+Q4: guard threshold: two regimes:
+ regime R1 (UB full two-float): 24n² + batch_extra ≤ EIGH_UB_USABLE → n ≤ 88.
+ regime R2 (GM blocked two-float): n ≤ 512 (or unrestricted, judged by GM footprint + time).
+ Until R2 exists: threshold at 88 works, but tc1/tc7 (128) and tc2/tc8 (512) still fall to v8 Jacobi & may fail precision (Jacobi signs vs LAPACK natural signs mismatch). v8 presumably passes? They said currently n>24 four cases are v8 values — and judge? "n>24 四 case 仍是 v8 Jacobi 值" — presumably those 4 cases currently fail (pr<1)? The mission is to fix them; v8 presumably insufficient precision (Jacobi gives roundoff-level orthogonal, signs basically arbitrary? Jacobi accumulates V via rotations — sign trajectory differs from LAPACK → sign flips possible; they observed need for LAPACK sign match). So interim formula: use two-float path when 24n²+overhead ≤ UB else v8; after blocked path lands, switch condition to always two-float with fallback.
+
+Concrete: two-float path condition: (uint64)24*n*n + K ≤ EIGH_UB_USABLE where K = shared buffers (dsteqr work, d/e arrays, probes) measured from GetUbUsage; set K ≈ 2–4KB margin (they should printk actual). Guard with n from tiling per single matrix (per-block instance), not batch.
+
+Also careful: 88*88*24 = 185856; +overhead 188416-185856 = 2560 bytes margin — thin. Rest of pipeline needs dsteqr scratch (d, e, work arrays ~few × n two-float = ~1.4KB for n=88) + M1DSolve scratch — likely exceeds 2560B! So real dynamic cap might be ~87 or lower once trace measured. Advise: cap = floor over (UB - measured_scratch)/24, or reduce scheme: at n=88 the margin is razor-thin; safer design: make scratch explicit and compute n_max at runtime (=isqrt((UB-K)/24)) rather than hardcode 88. Note 88² = 7744 → ×24 = 185856 exactly fits with 2560 left. Fine but measure.
+
+Q5: batch: tiling is per (batch? or per block?): They say "多 block 循环下每个 block 处理不同 batch，UB 分配 per-block ⇒ 内存判据只看单实例 n?" Yes — each AIV/AIC block processes one matrix instance at a time; UB usage = f(n) only, batch only affects loop count → criterion is per-instance n. Pitfalls:
+ - tail batch: blkNum × per-split; final block handles ragged count — ensure TilingData passes actual n per matrix (fixed per problem though — same n for all).
+ - if kernel processes multiple matrices concurrently in one block's UB (batch>1 packing to reuse pipeline)? Not for eigh here presumably — each matrix is big.
+ - GetBlockNum alignment: batch=3 across 8 cores → some idle; fine.
+ - Watch: does AscendC run each instance with its own Init? Ensure no cross-loop residue (Tbuf reuse with stale data — reset).
+ - PRINTF probe: per-block prints interleaved; validate n per block matches tiling.
+ - Performance: batch=12, block count = min(batch, coreNum)? If blkNum=12 > core count, loop — fine.
+
+Q6: risk list generalized n>24:
+ 1. M1DDsteqr: two-float rotation formulas — the "c/s" computation might use fused ops tuned for small n; at larger n more rotations → more chances of diverging from LAPACK trajectory; the 0.42% flip at 48-bit suggests marginal columns; with n=50 flips could appear. Mitigation: keep exact LAPACK dsteqr op order (dlaev2-style per-rotation with same sequencing, same convergence test thresholds — dsteqr uses eps-based thresholds; two-float sim must emulate f64 eps & scaling (dlarte? dsteqr uses dnrm? actually uses dlange scaling). Check: does M1DDsteqr replicate LAPACK's convergence criterion (|e(k)| ≤ eps*sqrt(|d(k)|)*sqrt(|d(k+1)|))? Any hardcoded constants for n=24 (e.g., loop unroll to 24, max_iter=30*n with n=24)?
+ 2. Backtransform/deflation ordering: if M1DSolve does block-deflation (dstein/dstebz style)? "Solve" name ambiguous — maybe it's the driver assembling. Hardcoded v[24]/upd[24] suggests per-block-size vectors in a blocked update (WY: W of width nb=24?). If the blocked width must stay 24 for trajectory fidelity — careful: LAPACK dsteqr doesn't block; check chain_fix.py blueprint.
+ 3. Two-float renormalization overflow/underflow at larger sizes: matrix norms scale O(n); dsteqr scaling path (dsteqr does scale
+ if norm too large) may trigger — must emulate dlansy/dlapy2 scaling with two-float else NaN.
+ 4. UB tiling arithmetic: 24n² bound uses n=88 exactly = 185856/188416; any extra scratch (double-buffering for DataCopy) blows it — add explicit margin & static_assert.
+ 5. Dynamic loop sync: with dynamic n, cross-barriers (SyncAll/pipe barriers) counts per n change — verify no missed sync when skipping unrolled steps (e.g., SetFlag/WaitFlag pairs inside conditional).
+ 6. Precision: within 5e-3 f32-stored anything only in GM mirrored form; never feed back.
+ 7. Time: dsteqr O(n) rotations × O(n) work each = O(n²) with two-float sim n=88 in UB — cycles ×~9 vs n=24... Actually two-float rotations are heavy; watch watchdog/perf budget (judge may time out).
+ 8. batch loop with per-block UB: ensure TilingData for 50,3 vs 25,12 difference — n=50 OK; also guard the OLD v8 assert must not trigger for chosen path (condition update in both host tiling & kernel probe).
+ 9. Sign-critical: any change to op order (vectorization of two-float sums: pairwise vs sequential) changes low bits — two-float addition is order-sensitive! TwoFloat add is not associative — the accumulation order in updates (trailing matrix update, dot products) must match the n≤24 validated order. Extending to dynamic n: ensure reductions over n use same order as blueprint (chain_fix.py). This is the #1 hidden risk: loops that previously ran n≤24 in a fixed order now run variable order → low-bit differences → occasional sign flips. Mitigation: keep sequential scalar semantics for dot-products; or verify against chain_fix.py per-case bitwise.
+
+Also Q3 specifics: UB tensor approach with TBuf allocate by tiling max: In AscendC the shape must be known at tiling time; pass n, batchNum in TilingData (linalg_eigh_tiling.h add fields n, blkNumPerMat...). Stack arrays: kernel stack ~ limited (256B-1KB?) — two-float[88] = 704B might be OK but multiple such arrays (v, upd, w...) multiply; recommend UB TBuf single big scratch region partitioned by offsets (like existing tf buffers). Also for n beyond UB scheme (blocked), the "solve" vectors live in GM with double buffer.
+
+Threshold formula (Q4): two-line:
+ use_tf_full = 24*n*n <= EIGH_UB_USABLE - SCRATCH(n) with SCRATCH(n) = c1*n (d/e two-float arrays + rotation vecs) → effectively n ≤ 88 (implement as runtime isqrt, not hardcoded 88).
+ use_v8 = otherwise (until blocked path ready); blocked path condition later: n ≤ Nmax_gm (memory in GM trivially true; watchdog-limited).
+ Important: host tiling file must also pass larger n through (currently maybe host rejects n>153? and kernel probe uses v8 else). Also ensure EIGH_UB_USABLE usage consistent: existing code line `2*n*n*4 + n*4 > EIGH_UB_USABLE` — replace with the tf condition; keep v8 fallthrough.
+
+One more check on Q2 evaluation details:
+
+a) f32 Vh — analyze: If used ONLY in dorgtr-equivalent accumulation (Q_hh formation) AFTER T/dsteqr inputs are fully two-float, error in Q_hh ~ eps32·cond ~ 1e-7·O(√n) — eigvec rel error ≪ 5e-3; per-column sign unaffected because sign flips need ~50% direction change. BUT the observed instability (48bit ⇒ 0.42% flips) was measured with full two-float; adding 1e-7 perturbation to Q (post-dsteqr multiply order: final = Q_tri S then apply?) — if backtransform happens AFTER dsteqr (V = Z @ Q_hh vs Q_hh @ Z order), f32 in Q_hh only post-multiplies... The perturbation δV = Z δQ: ||δcol|| ~ 1e-7 · ||Z_._||, sign stable. Verdict: correct but unnecessary if c+immediate-accumulation adopted; risk small but non-zero (perturbation of dsteqr input Q? — if we feed f32-derived Q INTO dsteqr rotations, then trajectory changes at 1e-7 level → borderline flips possible → prohibited). So classify a) as "acceptable only as final backtransform storage mirror; forbidden as dsteqr input".
+
+b) lower-tri Vh: pure layout; zero numeric risk; effort medium (index math per k); saves 4n²... two-float half = n(n-1)/2 scalars ×8B = 4n(n-1) ≈ 65KB at n=128; helps only ~17% of needed savings.
+
+c) direct accumulation no Z: mandatory for fidelity (matches LAPACK dsteqr compz in-place); saves 8n²; effort: reorder driver.
+
+d) A/Q block reuse: after extracting d,e, A_2f free; but A_2f needed during tridiag while Q needs own space — cannot overlap during tridiag unless right-looking with Q accumulation deferred (then need Vh). Peak either way ~16n². Reuse helps post-tridiag phase but peak is during tridiag: A+Q = 16n² > 24n²·(a-only)? Combined best full-UB: A_2f+Q_2f = 16n² → n ≤ 108.5 → n=108 covers 128? No. So for 128 need e) anyway.
+
+e) GM blocking: cubed engineering; the definitive solution; enables 128 & 512; preserves numeric fidelity (same two-float kernels on blocks); risk = perf & complexity of right-looking panel updates with two-float in GM (two-float pairs contiguous), plus dsteqr needs full T (small: d,e 6n B) + Q (n² two-float streams in GM, rotate columns in k-loop blocks — apply rotation to 2 columns at a time? dsteqr rotation touches columns z[i], z[i+1] rows 0..n — vector rows in GM: stream 2 rows... blocking over rows: rotation applied row-wise pairs → block rows of Q (b rows) loaded to UB, apply all pending rotations sweep, store back — classic blocked QRD-like sweep; O(n²) traffic fine.
+
+For n=512: dsteqr rotations ~ O(n·avg_iter) sweeps... dsteqr total rotations O(n²)? Each eigenvalue deflation ~O(n) rotations per sweep, total sweeps O(n) → O(n²) rotations? No — dsteqr per iteration processes active window; total rotations over whole algorithm ~ O(n²) worst, typical O(n·log n)? Roughly each rotation updates n columns → total O(n³)?? No: dsteqr QL iteration on tridiagonal: each sweep O(n) rotations; total sweeps ~ O(n) (few per eigenvalue, n eigenvalues) → total rotations O(n²), each rotation updates Q columns (len n each → O(n) work with blocking b) → total work O(n³) = 512³ ×(two-float ~×8) — big but three cases exist. It's fine on hardware with TLC optimization — but time budget for kernel? mark risk.
+
+Also note: judge tolerance 5e-3 per-column sign match — sign decided by majority direction presumably.
+
+Now Q1 final recommendation: Phase A: (24,88] covering tc4/tc10 → score from 4/12 to 6/12? (they said four cases pass at n≤24; cases total 12; tc1,tc2,tc4,tc7,tc8,tc10 are 6; maybe 4 + these 6 = 10, plus 2 more?) Regardless: (24,88] unlocks n=50 & 25 cases (tc4/tc10 two points, maybe ×2 if duplicated pairs tc4/tc10 distinct seeds same shape) — if tc4 and tc10 are distinct test points both (50,xx)/(25,xx), then unlocks 2 of the 8. Then Phase B: n=128 & 512 with GM-blocked scheme unlocks 4 more. Also — could we include hybrid: pad/interleave? tc2 n=512: v8 currently computes fine memory-wise (n=512: 2*512²*4 = 2MB? wait 2*n*n*4 = 2·262144·4 = 2MB > 188416 — exceeds! So v8 guard 2*n*n*4+n*4 > UB → n=512 automatically uses... hmm the guard says if condition true then?? n≤153 passes guard. For n=512, v8 formula exceeds UB — so how does v8 handle 512 currently?? Perhaps host tiling splits, or v8 path uses workspace/GM tiling already. Interesting: must exist some blocked mechanism in v8 (Jacobi blocked via GM). So kernel already has GM-blocking infrastructure for v8! That infrastructure (tiling loop, GM buffers) can be reused for two-float blocked path — big lever; mention it: reuse v8's GM tiling skeleton, swap kernels to tf versions, keep tracker updated.
+
+Then maybe scope answer: Phase 1 must-haves: (24,88]. Phase 2: n=128 reusing v8 GM blocked skeleton with tf kernels — moderate. n=512: same skeleton, perf tuning; probably Phase 2.5. Order: 88 → 128 → 512 since skeleton shared.
+
+Hmm, but consideration: each phase = one release tag; risk of regression at n≤24 (must keep pr 1.0). Dynamic-n refactor touches shared code → regression risk! Mitigation: keep n≤24 compile-time specialization if templates exist; run the 4 existing golden cases as regression gate.
+
+Also Q4 formula detail: they want both "run n≤88 in tf" and "n>88 goes v8 without OOM". v8 guard: 8n²+4n ≤ 188416→ n≤153 — but n=128 currently handled by v8?? 8·128²=131072 ≤ 188416 ok fits (n=128 < 153). n=512: 8·512² = 2MB > — so tc2's v8 must already fail/OOM?? "n>24 四 case 仍是 v8 Jacobi 值" — the four >24 cases are tc1(128), tc2(512), tc4(50), tc7? tc1/tc7 both 128: tc2/tc8 both 512: tc4/tc10 (50 or 25): that's tc1,tc2,tc4,tc7,tc8,tc10 = 6 not 4. Unless tc10 = (25,12) counts as n≤24? No, 25>24. Hmm "n>24 四 case" — maybe two of {tc4,tc10} have n=25?? (25,12) is n=25 >24. Confusing; maybe the four >24 cases are tc1(128), tc2(512), tc4(50), tc7? and tc7=(128,1)... I'll not fuss; the mismatch suggests (50,3)/(25,12) ambiguity means some cases might be n=25 → that's n>24 but ≤88 — flag to user: confirm actual n via EIGHPROBE before finalizing scope, since if tc10=(25,12) then n=25 barely over 24 and trivially covered by phase A.
+
+n=512 via v8 exceeding UB: maybe there's blocking already, or such case currently fails entirely — worth probe check.
+
+Q3 more concretely: In their code (vM1D3/linalg_eigh.cpp 907 lines), M1DSolve uses TwoFloat v[24], upd[24]. Generalization: 
+- Replace with LocalTensor<half-ish struct> on UB from a scratch TBuf; struct TwoFloat {float hi, lo;}; pass n via kernel args from TilingData (n, batch, blkNum).
+- Or keep stack but警惕 stack size limit (~1KB?) on AscendC kernels: safer UB.
+- Search all literal 24/`constexpr int NMAX=24` and template instantiations; PORT-NOTES says 10 skeleton fixes — re-apply validation per site.
+- Transformation rule: any `for i in 0..24` → `for i in 0..n`; verify order-sensitive reductions unchanged (two-float sequential sums).
+
+Now, budget: output ≤2000字 (Chinese characters). Must deliver: 范围建议 + 内存方案排序 + 改造要点 + 风险清单, executable, naming functions/variables. Let me draft in Chinese, compact, with headers and bullet lists.
+
+Also must "复核我的计算" — confirm UB math: 24n² ≤ 188416 → n ≤ 88.6 → 88; note margin (24·88²=185856, 余 2560B) is thin — scratch (d/e two-float arrays ~ 4n×4B? d,e = 2 two-float arrays of length n = 16n bytes = 1408B at n=88; plus rotation scalar work) → margin ~1KB; recommend exceeding caution: use n≤87 or measure scratch exactly. Actually let me compute scratch: d (n twofloat = 8n B), e (8n B), maybe tau (8n), plus small. 3×8×88 = 2112B — exceeds 2560? tight. So dynamic cap formula advised.
+
+Let me also verify v8 guard: 2*n*n*4 + n*4: two f32 matrices? A copy + W? = 8n²+4n ≤ 188416 → n² ≤ 23551.5 → n ≤ 153.5 → 153. OK matches.
+
+Compression ranking for n=128 (assuming pure-UB goal initially): needed saving 204800B from 393216B.
+- d+c combined: peak A_2f(131072)+Q_2f(131072)=262144 → still 73KB over. Then extract T (1.5KB) & free A → steqr phase uses Q(131072)+scratch ≈ 133KB OK. Peak still tridiag phase. To cut peak: blocked tridiag (panel in UB, trailing A in GM) → UB = panel b×n two-float + small: e.g., b=8: 8·128·8B = 8KB + WY T(b·b) trivial + Q deferred to GM accumulation: GM holds Q. Alternatively accumulate Q immediately: still n² two-float — in GM. So option e is unavoidable for 128/512. Ranking then:
+  1) e) GM 分块 — must, correct, big engineering.
+  2) c) 就地 compz 直接累积 — needed for fidelity & memory; do simultaneously.
+  3) d) A/T 复用 — free lunch, do.
+  4) b) 下三角 Vh — only if WY blocked needs reflected storage; GM makes size moot; skip.
+  5) a) f32 Vh — reject for numeric risk (must never feed dsteqr); only acceptable as cuối output mirror, and even then unnecessary.
+
+Wait — reconsider (a) more carefully: "Vh 用 f32 存 (假设符号不受影响)". My analysis: Householder reflector v stored f32, used to accumulate Q (back-transform). Eigenvector error contribution: e_vec ≈ (δQ_hh) S λ-part... final V = Q_hh·Z; δV = δQ_hh·Z with ||δQ_hh||_F ~ √n·eps32 ~ 128·6e-8 ≈ 8e-6 relative — column direction perturbation ≤ 8e-6 ≪ needed 0.5 to flip global sign per column. Per-their-metric "逐列符号匹配" = compare sign pattern of the whole column (probably sign of dominant alignment) → safe margin huge. BUT the knife-edge evidence: going 48bit→? They saw even 48bit flips 0.42% in some experiment (f32 32.9%, tf 0.42%). If their two-float pipeline still flips 0.42% at some sizes, materially reduced margin exists — but that was maybe with suboptimal ops. Current n≤24 pr=1.0 — margin unknown. Errors from f32-Vh accumulate only in backtransform — orthogonal-matrix product error ~ √n eps32 ≈ 7e-7·... fine. HOWEVER if Vh f32 is ALSO used to form T (tridiagonalization application), the e/d entries get 1e-7 perturbation entering dsteqr — dsteqr is chaotically sensitive for near-parallel rotations? The convergence & rotation signs robust; eigvec Z matrix angles perturb by cond·1e-7; sign of final columns = product of rotation signs — a perturbation cannot flip a rotation sign except when rotation angle ≈ boundary; still unlikely but this is exactly the class that gave 0.42%. So: permit f32 Vh ONLY post-tridiagonalization usage. Since c) enables no-Vh-at-all, recommend skipping a).
+
+Also flag: two-float trajectory must match LAPACK f64 op order — the blueprint chain_fix.py: verify M1DDsteqr rotation uses dlartg-equivalent two-float with same algorithm (forcement of same sign conventions); already validated n≤24 → keep unchanged.
+
+Q6 risks enumerated:
+ R1 op-order drift in two-float reductions when loops generalize ( associativity!) → occasional sign flips; test golden per case.
+ R2 dsteqr convergence edge cases at larger n: more rotations → higher chance hitting the marginal 0.42%-type column; consider FMA pairing identical to blueprint; also dsteqr's "state" (wantz, iter cap 30n).
+ R3 UB margin: 88 exactly; scratch (d/e/tau two-float arrays + double-buffer) overflow → static_assert + runtime check; else silent corruption.
+ R4 conditional sync bugs: dynamic loops skipping SetFlag/WaitFlag or SyncAll mismatch → deadlock/race; ensure flag pairs unconditional.
+ R5 M1DSolve hardcoded 24 in multiple spots (v[24], upd[24], maybe W[24]) — partial conversion → mixing stale data; grep all 24 literals.
+ R6 batch tail & tiling: TilingData must carry per-problem n (confirm host passes), per-block UB alloc consistent; PRINT probe verify each block's n == 50 (or 25) — a (512,1) case must still route v8 until blocked done.
+ R7 perf: two-float steqr O(n²) rotations scalar-ish; n=88 time may exceed judge limit — measure; consider vectorizing inner column ops (two-float axpy vectorized over rows) while keeping addition order per element unchanged.
+ R8 DataCopy alignment for two-float pairs in GM (16B alignment for vector ops; padding per row stride: n=512 row two-float = 4KB aligned OK; odd n → pad stride to multiple of 8 floats).
+ R9 host tiling guard must switch atomically with kernel (both read same constant), else mismatch probe.
+
+Also Q5 extra pitfalls: 
+- per-block UB is per AIC/AIV instance; but ensure no global scratch assumed per batch element beyond loop; 
+- blkNum vs batch size mapping: batch=3, cores=8 → blocks 3..7 idle — ensure tiling doesn't divide matrices across cores (each block owns whole matrix); 
+- if (25,12): n=25 barely >24 — trivial win, double-check whether tc4/tc10 use n=50 or 25 by PRINT probe before sizing work; 
+- multi-block: ensure workspace in GM not shared without offset per block.
+
+Output constraints: ≤2000字. I'll write compact Chinese with structure. Let me count roughly — aim ~1400-1800 Chinese chars. Use specific names: M1DTridiag, M1DDsteqr, M1DBacktransform, M1DSolve, tf_add/tf_mul (guess names? PORT-NOTES has tf_* arithmetic; I'll reference generically "tf_*"), EIGH_UB_USABLE, linalg_eigh_tiling.h, chain_fix.py, EIGHPROBE.
+
+Careful not to invent too-specific function names beyond given. Use "v8 守卫行" for the guard.
+
+Draft:
+
+---
+
+**复核**:8n²+4n≤188416 ⇒ n≤153 ✔;24n²≤188416 ⇒ n²≤7850.67 ⇒ n≤88 ✔,但 24·88²=185856,余 2560B;dsteqr 需 d/e/tau 三个 two-float 数组 ≈24n≈2.1KB@88,已超余量 ⇒ 实际安全上限是 87,别写死 88(见问题4)。另:v8 守卫在 n=512 时 2·512²·4=2MB>UB,说明 v8 在 tc2/tc8 现在要么走 GM 分块要么失败——先探针确认这两个 case 现状。
+
+**1 范围**:分两棒。第一棒 n∈(25,88](动态化改造,零内存技巧),覆盖 tc4/tc10(若 tc10=(25,12) 则 n=25 更是白送);同时 n≤24 四 case 作回归。理由:该范围只需把硬编码 24 改 n,算法/数值/符号轨迹不动,工程量最小、无新数值风险,能一次验证"动态化+batch"两大机制。第二棒 n=128/512:必须改 GM 分块(方案 e),是另一套子系统(布局、TilingData、同步、带宽),和第一棒解耦,避免把"参数化 bug"和"分块 bug"混在一次失败里。风险:第二棒拖延 tc1/tc7/tc2/tc8(4 分),需排期;两棒共用 tf 核函数,第二棒回归第一棒即可控。
+
+**2 n=128 内存方案排序**(先纠正前提:n>88 后正解是"大矩阵驻留 GM,UB 只放活跃块",此时 a/b/e 大多失去意义):
+1) e) GM 分块(必做,唯一能到 512 的路):三对角化右视 panel(UB 放 b×n two-float 面板+块内 WY 小 T),dsteqr 用"行块扫描"旋转(每次取 2 行对 UB 应用所有激活旋转后回写)。数值与全文 two-float 同构,精度零损失;工程量最大(GM 布局 + 双缓冲 + TilingData)。
+2) c) 就地 compz(M1DDsteqr 直接在 Q 上转,不留独立 Z):不但省 8n²,而且是复现 LAPACK 符号轨迹的忠实形态——dsteqr compz 原生就是 in-place,必做,顺带消灭 M1DBacktransform 的矩阵乘。
+3) d) A/Q 复用:三对角化后抽出 d,e(6n 标量)即可把 A_2f 让给后续,Q_2f 可落 GM。峰值仍在一期(A_2f+Q_2f=16n² ⇒ 纯 UB 最多 n=108,证明 128 必须叠 e)。
+4) b) 下三角 Vh:纯布局改,零数值风险,省 4n(n-1)B;但若走"逐反射器即时累积 Q"(v 算完当拍就用,不落盘)则 Vh 根本不用存,b 更无意义。
+5) a) f32 存 Vh:**建议否决**。风险在用途:f32 只可作"结果侧"镜像(仅反变换用),严禁参与 T 与 dsteqr 输入——dsteqr 处于你实测 0.42% 反号的刀刃区,1e-7 扰动经 n 次旋转放大,会重新引入反号。若 Q 即时累积(见b/a合并),Vh 不存在,a 无必要。结论:纯 UB 时代别用;GM 时代更别用。
+
+**3 M1DSolve 泛化**:用 UB 张量不用栈。做法:TilingData 增加 n(已在探针确认);Init 阶段按 n Alloc,把 `TwoFloat v[24]/upd[24]`(及一切字面 24:步长、unroll、迭代上限 max_iter=30*n 复核)替换为 TBuf 切出的 LocalTensor,偏移用 tiling 里算好的 n 相关 offset。理由:kernel 栈有限,多个 n=88 的数组(704B/个)易溢出且无法 double buffer;UB scratch 已有管理框架,顺延即可。保序要求:two-float 加法不结合,凡是按 0..24 顺序的归约,改成 0..n 后必须保持同序(two-float 逐二元 op 串行,禁止换成树的/向量化归约),否则低位变化→偶发反号;对照 chain_fix.py 逐 op 顺序核对。
+
+**4 保护线**:kernel 与 host tiling 共用同一头文件常量,单一公式:
+`use_tf_full = ((uint64)24*n*n) <= EIGH_UB_USABLE - tf_scratch(n)`,tf_scratch(按 3×n×8B+小常量估);
+`else use_v8 = (8n²+4n) ≤ EIGH_UB_USABLE`(沿用现 v8 行,只覆盖 n≤153);
+`else` 必须 v8 的 GM 分块路径或直接放弃(目前 tc2 需查)。即 tf 优先、v8 兜底、>153 无路——把"无路"显式 PRINT 出来。签名成立后第二棒把公式上移为 e 方案的 GM 判据。另把 EIGHPROBE 打印走到哪个分支,凭实测调 tf_scratch 而非硬编码 88。
+
+**5 batch**:UB 是 per-block per-实例分配,判据确实只看单实例 n;坑在:(i) 确认一个 block 吃整个矩阵(不切分单矩阵跨核),blkNum 只切 batch;(ii) batch < 核数的尾块要跳过初始化/同步(动态 for 里 SetFlag/WaitFlag 必须成对且无条件);(iii) TilingData 的 n/batch 与实际一致,tc4/tc10 到底 n=50 还是 25 用 EIGHPROBE 落实后再定棒边界;(iv) 同一 block 循环处理多个 batch 时 TBuf 复用要清理残留(尤其比较/收敛的状态数组)。
+
+**6 风险清单**(按爆雷概率):
+1. 归约顺序漂移(见问题3)→符号偶发反;两级回归(n=25 起步、旧 4 case)必跑。
+2. dsteqr 边角:n=50 旋转次数与收敛路径变长,30·n 上限、eps 判据、DLARFX/旋转序列与 chain_fix.py 必须逐行同构;留意 scaling 分支(dsteqr 稠密缩放)是否被 two-float 版实现,溢出即 NaN。
+3. UB 余量:88 几乎零余量,scratch 算漏 1KB 就覆写;static_assert(24n²+scratch≤UB) 加 runtime 检查。
+4. 条件同步:动态长度分支里漏 SetFlag/WaitFlag 或双缓冲 InQue/OutQue 不对称 → 偶发死锁/脏数据,且 batch размер不同触发概率不同。
+5. M1DSolve 残留 24:len 之外的 stride/掩码/共享内存 bank 也可能按 24 写死,只 grep 变量名不够,grep 字面 24 全查。
+6. 性能:tf-QL 是 O(n²) 次标量旋转,n=88 时长 ×~13 于 n=24,先在板测 EIGHPROBE 计时,超时再谈向量化(向量化必须不改每元素 op 序)。
+
+---
+
+Now count characters — must be ≤2000字. Chinese chars roughly: my draft is maybe ~1600-1800. Should be fine. Let me trim sentences for executability and make sure function/variable names cited: M1DTridiag? I mention M1DDsteqr, M1DBacktransform, M1DSolve, chain_fix.py, EIGHPROBE, EIGH_UB_USABLE, linalg_eigh_tiling (say "host/kernel 两侧"), TwoFloat arrays v[24]/upd[24], tf_scratch (my proposal), tc ids.
+
+Also mention PORT-NOTES regression? Cite versions/vM1D3 as baseline for regression.
+
+One correction: in Q2 combined a/b assessment, phrase concisely.
+
+Also Q4 formula: for v8 path n≤153; but n∈(88,153] goes v8 — those cases (tc1 n=128) remain failing until phase 2. Fine.
+
+Also note for question 4: "保证 n>88 走 v8 且不 OOM" — v8 itself OOMs for n>153 → need explicit: >153 currently only tc2(512) — flag as "无路可走,需 GM 分块或调用现有 v8 分块机制;先探针确认 tc2 现状". I incorporate.
+
+Formatting: use bold headers, compact. Given the technical density, headers + numbered bullets. Length target ~1800 字. Let me finalize and count mentally; I can tighten by removing redundancy.
+
+I should also double check "tf 立即累积 Q" feasibility with LAPACK fidelity: LAPACK dsteqr(compz='V') applies rotations to the n×n Z matrix which initially holds Q from dorgtr. dorgtr builds Q by applying H's to I. Our accumulation order: after tridiag completes, Q = H_1(H_2(...)) etc. Applying reflectors during tridiag to a separate Q accumulator (each H_k applied to all n columns) is O(n) per step → O(n² n)=O(n³)? Applying full n×n Q update per Householder step is O(n²) per step (rank-1 update across n columns ×n rows) → total O(n³), same as dorgtr. For n=88, O(n³) two-float = 88³·~8flops ≈ 5.4e7·8 ≈ ... fine. But memory: Q_2f n² in UB = 8·7744 = 62KB; A_2f 62KB; total 124KB < 185KB ✓ with ~62KB... wait 24n² figure included Vh_2f 62KB — dropping Vh via immediate accumulation gives 16n² = 124KB at n=88, leaving 64KB scratch — much healthier! Actually that changes my scratch-margin computation: cap becomes sqrt(188416/16)=108.5→108 if Vh never stored. But during tridiag we need A_2f + Q_2f only. scratch d/e/tau tiny. So immediate-accumulation option c) raises pure-UB cap from 88→108 (still not 128 but healthier margin). Worth stating: with c+d (immediate Q accumulation + no Vh), n=24..88 has headroom, and even n≤108 possible; but tc4 n=50 trivially fits. Nice insight — include: "即时累积消掉 Vh_2f 后 16n²,UB 理论上限 108,88→108 余量放大" — but careful: during tridiag the trailing-matrix update is right-looking in-place on A (row/cola), while Q update touches all columns of Q — both alive simultaneously; 16n² correct. At n=108: 16·11664=186,624 ≤ 188,416 ✓ barely. So mention pure-UB could stretch to ~108 but scratch again thin; recommended cap 88~104 safe. Actually let me not over-promise: keep recommendation n≤88 first rod, note headroom analysis.
+
+For the final answer also mention: keep n≤24 fast-path untouched (bitwise) to zero regression risk: e.g., branch `if (n<=24) legacy path (unchanged); else generalized path` — but that doubles maintenance; better: single generalized path + regression suite; OR keep compile-time specialization if templates exist. Recommend: Phase-1 change only parameterization, validate 8 cases (4 old + tc4/tc10 + 2 probes). Since old 4 cases must keep pr=1.0, and dynamic loop over n≤24 should produce identical op order (it will, sequential) — low risk but must verify bit-identical or at least pr=1.0.
+
+Time/perf: judge likely no strict time? unknown — mention measure.
+
+Also mention DataCopy for e): two-float as float2 pairs; GM row stride pad to 32B multiples for vector load; double-buffer ping-pong.
+
+Write final ≤2000字. I'll aim concise. Also the instruction says the answer format: use headers/bullets; markdown ok. Keep to point.
+
+Final structure:
+- 复核与一个关键发现 (2 bullet)
+- 一、范围建议
+- 二、内存方案排序
+- 三、改造要点 (Q3+Q4+Q5 merged as 改造要点: M1DSolve dynamic, guard formula, batch)
+- 四、风险清单
+
+Let me write it.
+[usage] {'prompt_tokens': 1046, 'completion_tokens': 16308, 'total_tokens': 17354, 'prompt_tokens_details': {'audio_tokens': 0, 'cached_tokens': 0, 'cache_write_tokens': 0}, 'completion_tokens_details': {'accepted_prediction_tokens': 0, 'audio_tokens': 0, 'reasoning_tokens': 0, 'rejected_prediction_tokens': 0}}

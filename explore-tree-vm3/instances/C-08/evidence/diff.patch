@@ -1,0 +1,43 @@
+--- /home/wzh/go/cannjudge/lstsq/work/v13-mixguard/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:19:55.733136140 +0800
++++ /tmp/vm3-C-08-lane/variant/code/op_kernel/linalg_lstsq.cpp	2026-10-18 13:37:16.307845066 +0800
+@@ -55,24 +55,31 @@
+         // ★TPipe/UB buffer 必须每个核只创建一次：batch>1 时在 SolveOne 内反复 InitBuffer
+         //   会重复占用 UB（真机实测 → VECTOR_CORE_EXCEPTION 507035）。
+         const uint32_t R = 8u;
++        // C-08: 运行时不可折叠的等价尺寸变量。mMp/mN/mK 来自 tiling 成员，编译器可能把
++        // InitBuffer 的尺寸表达式直接折叠成常量（第二次进入时与首次不一致的 UB 分配风险）。
++        // 这里让取值依赖运行时数据以阻断折叠；语义与 mMp/mN/mK 完全等价
++        // （0x7fffffff 是 tiling 侧不可能出现的哨兵值，仅用于制造数据依赖）。
++        const uint32_t rtA = (mA == 0x7fffffffu) ? 1u : mMp;
++        const uint32_t rtN = (mN == 0x7fffffffu) ? 1u : mN;
++        const uint32_t rtK = (mK == 0x7fffffffu) ? 1u : mK;
+         AscendC::TPipe pipe;
+         AscendC::TBuf<AscendC::TPosition::VECCALC> tRow, tT, tCol, tC, tV, tX, tSol;
+         // tRow 有两个用途：A 转置的 8 行块（8*n 元素）与 B 转置的 8 行块（8*k 元素）。
+         // 原按 8*n 分配，k > n+1 时 B 转置块（8*k）会越过该 buffer。
+-        const uint32_t rowForA = (R * mN + 7u) & ~7u;
+-        const uint32_t rowForB = alignUp8(R) * mK;
++        const uint32_t rowForA = (R * rtN + 7u) & ~7u;
++        const uint32_t rowForB = alignUp8(R) * rtK;
+         const uint32_t rowAlloc = (rowForA > rowForB) ? rowForA : rowForB;
+         pipe.InitBuffer(tRow, rowAlloc * (uint32_t)sizeof(float) + 32u);
+         // tT 与 tRow 同构：A 转置写 8*n 元素，B 转置写 8*k 元素（c*Rt+r 的上界）。
+-        const uint32_t tForA = alignUp8(R) * mN;
+-        const uint32_t tForB = alignUp8(R) * mK;
++        const uint32_t tForA = alignUp8(R) * rtN;
++        const uint32_t tForB = alignUp8(R) * rtK;
+         const uint32_t tAlloc = (tForA > tForB) ? tForA : tForB;
+         pipe.InitBuffer(tT, tAlloc * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tCol, mMp * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tC, mMp * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tV, mMp * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tX, mMp * (uint32_t)sizeof(float) + 32u);
+-        pipe.InitBuffer(tSol, (mN * mK + 7u) / 8u * 32u + 32u);
++        pipe.InitBuffer(tCol, rtA * (uint32_t)sizeof(float) + 32u);
++        pipe.InitBuffer(tC, rtA * (uint32_t)sizeof(float) + 32u);
++        pipe.InitBuffer(tV, rtA * (uint32_t)sizeof(float) + 32u);
++        pipe.InitBuffer(tX, rtA * (uint32_t)sizeof(float) + 32u);
++        pipe.InitBuffer(tSol, (rtN * rtK + 7u) / 8u * 32u + 32u);
+         AscendC::LocalTensor<float> ubRow = tRow.Get<float>();
+         AscendC::LocalTensor<float> ubT = tT.Get<float>();
+         AscendC::LocalTensor<float> ubCol = tCol.Get<float>();

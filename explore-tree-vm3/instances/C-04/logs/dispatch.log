@@ -1,0 +1,26 @@
+===== 2026-10-18T13:36:45+08:00 dispatch C-04 =====
+C-04 验证完成，**verdict = PASS**。
+
+## 结论
+把 batch 循环从 `for (uint32_t b = blk; b < mBatch; b += mUsed)` 改为显式计数器 `while (bCur < mBatch) { ... bCur += mUsed; }`，语义逐条等价（初值/条件/体尾自增与 for 头三段一一对应），两档本地仿真全 PASS，数值与基线**逐位一致**。
+
+## 逐条判据
+| 判据 | 结果 | 证据 |
+|---|---|---|
+| 1 改动落地 | PASS | `diff -u` 仅 1 个 hunk @L90-100，+8/-4（含 2 行注释）；`bCur = blk`(L95) / `while`(L96) / `bCur += mUsed`(L100)；`if (blk >= mUsed)` L90 保留 |
+| 1b PRINTF ≥ 7 | PASS | `grep -c PRINTF` = **7**（基线同为 7，未删）；算法段 `tsum_add`/alpha/beta/回代/residuals 零改动（diff 无其它 hunk） |
+| 2 合规 | PASS | `compliance_check.py $V/code` rc=0，含「提交红线（规则1+规则2）0 违规」 |
+| 3 本地两档 | PASS | `[c04/b4] rc=0 ... => PASS`（sol_worst_rel 2.119e-06）、`[c04/b3] rc=0 ... => PASS`（2.086e-05）；b4 覆盖 b=3,0,2,1，b3 覆盖 b=2,1,0，P1/P9 成对无重复 |
+| 4 CHANGELOG | PASS | `$V/CHANGELOG.md`（3854 B）：diff 行数 / 两档结果 / 真机预期信号 / falsifies 齐全 |
+
+## 关键边界（已写入 falsifies）
+两档都是 **mUsed == batch**（4/4、3/3）⇒ `while` 体每核**只执行 1 轮**，本地 PASS 只证明"单迭代结果与基线等价"，并未执行 `bCur += mUsed` 后的多轮路径。故：若真机 pr 与基线不变，可否定"for 头运行时步长 `b += mUsed` 这一代码形态本身导致缺陷"的假设；但不能排除 `mUsed < batch` 多轮迭代（UB 缓冲复用 / DMA event 跨迭代）的问题。
+
+## 产物
+- `instances/C-04/result.json`（JSON 校验通过）
+- `instances/C-04/notes.md`
+- `instances/C-04/evidence/`：`CHANGELOG.md`、`c04-kernel.diff`、`c04-compliance.log`、`c04-b4.log`、`c04-b3.log`、`c04-lane-stdout.log`
+- 变体：`/tmp/vm3-C-04-lane/variant/`（`code/` + `CHANGELOG.md`）
+
+未做任何平台提交（按纪律留给 `submit/worker.py`），未触碰其它实例目录。
+===== 2026-10-18T13:37:49+08:00 exit rc=0 =====

@@ -1,0 +1,45 @@
+{
+ "vp": "VP-608",
+ "verdict": "PASS",
+ "evidence": [
+  "J1 本地两 shape PASS | var `--m=64 --n=16 --k=1 --batch=1 --cores=1 --seed=7` → `[result] attempt=1 wall_ms=879.6 sol_worst_rel=3.143e-06 margin=0.012 bad_sol=0 res_worst_rel=2.230e-08 margin=0.000 bad_res=0 => PASS`（evidence/06-var_m64n16k1.log）；`--m=64 --n=64 --k=8 ... --seed=7` → `sol_worst_rel=6.451e-05 margin=0.085 bad_sol=0 bad_res=0 => PASS`（evidence/06-var_m64n64k8.log）",
+  "J1 基线对照（同 harness 同参数）| base 64x16x1 `sol_worst_rel=3.143e-06 margin=0.011`（与变体逐位相同）；base 64x64x8 `sol_worst_rel=1.212e-04 margin=0.042` → 变体 6.451e-05（1.88x 改善），bad_sol/bad_res 均为 0（evidence/06-base_*.log）",
+  "J2 invS 改双字 | `tinv2(hi,lo,r,re)`：Dekker TwoProduct + 一步 Newton + Fast2Sum 余项，定义 1 处、调用 2 处（段1b `tinv2(sj, sjLo…)`、段4 `tinv2(si, siLo…)`）；host 单测（从变体源码原样抽取）worst relErr 3.497e-15 vs f32 `1.0f/s` 4.470e-08 = 1.28e7x（evidence/03-host-inv2-test.log，`ALL PASS (fail=0)`）",
+  "J2 位掩码守卫 | `assert txt.count('(cv.u & 0x7F800000U) == 0x7F800000U') == 1`（f32_nonfinite，定义1处/调用2处），非有限分支 `inv = 1.0f` 与 `invS = 1.0f` 各 1 处；全 0 列仍走 `1e30f`；host 单测 nan/±inf → true 且 inv==1.0&&invLo==0，0/-0/1e-38/3.4e38 → false（evidence/03-host-inv2-test.log `[guard]` 段）",
+  "J2 kernel 级守卫非空转 | 仅 /tmp 副本注入 `ubS.SetValue(0, __builtin_nanf(\"\"))`（evidence/04-guard-inject.py）：`[guardtest] injected s0=nan nonfinite=1`、`seg1b c=0 sj=<nan> inv=1000000 invLo=0`、`seg4 c=0 i=0 si=<nan> invS=1000000 invSLo=0`（1e6 定点即 1.0f），整例仍 `=> PASS`（evidence/08-guardtest-inject.log）",
+  "J3 diff 局限两段 | `python3 evidence/05-diff-scope.py <W32-V712>/code <variant>/code` → `[J3] diff 局限两段 = PASS (文件级唯一=True, 违规段 hunk=0, impl=True)`；全树仅 op_kernel/linalg_lstsq.cpp 不同；6 hunk 新行区间 [39,83]=helper、[144,152]=tS 双字分配、[220,229]+[235,245]=段0、[275,300]=段1b、[460,479]=段4；段1/2/3(QR)/5(residuals) 零改动（evidence/05-diff-scope.log、02-diff-vs-W32-V712.patch）",
+  "变体一致性 | `python3 evidence/01-make_variant.py` 两棵树 `diff -rq` 无差异；work 变体 kernel sha256=`012a4fdb17fa93d5bd733cf93fd8f24f5b1d759769802a5d8902e8bf9a454dc5`（evidence/07-work-variant-sha256.txt）",
+  "合规 | `python3 cannjudge/lstsq/tools/compliance_check.py work/W33-VP608-colff2word-invguard/code` → r1/r2/r3 全 0，`✓ 提交红线（规则1+规则2）0 违规，可提交`（evidence/09-compliance.log）",
+  "复现 | `python3 evidence/01-make_variant.py /tmp/vm3-VP-608 && LSTSQ_KERNEL_SRC=/tmp/vm3-VP-608/code/op_kernel/linalg_lstsq.cpp LSTSQ_CPU_SIM_OUT=/tmp/vm3-VP-608-sim bash /home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh --m=64 --n=64 --k=8 --batch=1 --cores=1 --seed=7`"
+ ],
+ "artifacts": [
+  "instances/VP-608/evidence/10-summary.md",
+  "instances/VP-608/evidence/01-make_variant.py",
+  "instances/VP-608/evidence/02-diff-vs-W32-V712.patch",
+  "instances/VP-608/evidence/03-host-inv2-test.cpp",
+  "instances/VP-608/evidence/03-extract-and-test.py",
+  "instances/VP-608/evidence/03-host-inv2-test.log",
+  "instances/VP-608/evidence/04-guard-inject.py",
+  "instances/VP-608/evidence/05-diff-scope.py",
+  "instances/VP-608/evidence/05-diff-scope.log",
+  "instances/VP-608/evidence/06-base_m64n16k1.log",
+  "instances/VP-608/evidence/06-base_m64n64k8.log",
+  "instances/VP-608/evidence/06-var_m64n16k1.log",
+  "instances/VP-608/evidence/06-var_m64n64k8.log",
+  "instances/VP-608/evidence/07-work-variant-sha256.txt",
+  "instances/VP-608/evidence/08-guardtest-inject.log",
+  "instances/VP-608/evidence/09-compliance.log",
+  "instances/VP-608/notes.md"
+ ],
+ "cost_tokens_est": 62000,
+ "notes": "判据 1/2/3 全满足 ⇒ PASS。基线 W32-V712，唯一改动 op_kernel/linalg_lstsq.cpp：列均衡 ubS 改双字（ubS[0,mN)=hi、ubS[mN,2mN)=lo，同一 LocalTensor 两段索引，避免新增 TBuf 触发 UB 507035）+ invS 双字倒数 tinv2 + 两段共用的位掩码守卫 (bits&0x7F800000U)==0x7F800000U ⇒ 1.0f（全 0 列仍 1e30f）。本地两 shape PASS 且 64x64x8 sol_worst_rel 1.212e-04→6.451e-05（1.88x），64x16x1 逐位不变。真机未测（本实例禁止提交），假设中『invS 非有限是 nk-1 毒源』的平台侧因果仍未闭合：本地只能证明守卫在有限/非有限输入下行为正确（注入 NaN ⇒ inv=1.0、整例仍 PASS），不能证明平台见 NaN 会判整 case 0。单次 f32 缩放的消费者端只有 1/48 样本改善（f32 输出 ulp 限制），收益来自整链传播而非单点舍入。evidence/ 中 2026-10-20 的 count_dma.py / j1-* / j2-* / j5-* 属 W24 eigh 旧验证点，与本次无关。 变体树落 cannjudge/lstsq/work/W33-VP608-colff2word-invguard/code（submit_gate 的 --variant 解析该路径），可由 evidence/01-make_variant.py 逐字节重建（两树 diff -rq 一致）。",
+ "submit_variant": "W33-VP608-colff2word-invguard",
+ "exploration": {
+  "node_id": "lstsq:vp-608-colff-2word-invguard",
+  "parent": "root",
+  "status": "done",
+  "summary": "W32-V712 列均衡 ubS 双字（hi+lo，max 精确 lo=0）+ invS 双字倒数 tinv2（relErr 3.5e-15 vs f32 1/s 4.5e-8）+ 段1b/段4 位掩码守卫 (bits&0x7F800000U)==0x7F800000U⇒1.0f（全0列 1e30f）：两 shape PASS；64x64x8 sol_worst_rel 1.212e-4→6.451e-5(1.88x)，64x16x1 不变；注入 s0=NaN 两段 inv=1.0；diff 6 hunk 仅 helper/tS/段0/段1b/段4，段1/2/3/5 零改动；未上机。",
+  "card": "explore/lstsq/vp-608-colff-2word-invguard.md",
+  "parent_orig": "lstsq:g07-colff"
+ }
+}

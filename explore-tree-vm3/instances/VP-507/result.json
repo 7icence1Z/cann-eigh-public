@@ -1,0 +1,38 @@
+{
+  "vp": "VP-507",
+  "node_id": "g07-colff",
+  "verdict": "FAIL",
+  "evidence": [
+    "J1 OK — 底目录 kernel md5 实测 = 9bc6c9bbe9a8c5cebe7b99206bc5a031（与门槛一致）。先把 V228 的置 0 行 `ubSol.SetValue(mN * mK - 1u, 0.0f);`（底 L337）删掉，`diff -u 底/code/op_kernel/linalg_lstsq.cpp W23-V507-colff/code/op_kernel/linalg_lstsq.cpp` 只命中 1 行（@@ -334,7 +334,6 @@ 内 1 条 '-'，0 条 '+'），见 evidence/diff_J1_only.patch。",
+    "J2 OK — 仅在 QR 3a 段（A 右侧列，底 L256-275 → 变体 L262-291）加 two-float：w 在 i 循环外做 Veltkamp split（kDekkerSplit=4097.0f，`wh = wh - (wh-w)`），每个 i 对 p=v_i*w 用 Dekker two-product 得 (p, pl)，再 `c_new = (cc - p) - pl`。3b 段（B 列）逐字未动；文件级 diff 只有 3a 段 + 1 个常量定义 + 置 0 行删除（evidence/diff_final.patch）。按 J2 给出的 two-sum 简化形式，低位不需要驻留，故未申请 ubCLo；UB 不变，m=192/n=96/k=4/R=8 时 InitBuffer 合计 ≈14.4KB（tRow 3.1K+tT 3.1K+4×0.8K+tSol 1.6K+tS 0.4K），远低于 192KB 上限。",
+    "J3 OK — `bash tools/build_variant.sh .../W23-V507-colff/code VP-507 --build-only` rc=0（evidence/build.log）。仿真（--cores=1）：m=128 n=64 k=4 batch=1 → `margin=0.047 bad_sol=0 => PASS`（evidence/sim_v507_m128.log）；m=192 n=96 k=4 batch=1 → `margin=0.129 bad_sol=0 => PASS`（evidence/sim_v507_m192.log）。",
+    "J4 FAIL — 用打过 --dump 补丁的 harness 副本（evidence/patch_cpu_sim_dump.py，只改 /tmp 副本）跑三版本 × 两 shape，逐元素比对（evidence/sim_three_versions.log、evidence/margin_table.txt、evidence/analyze_dump.py）。m=128 n=64 k=4（cond=100）：nk-1(255) err/lim 0.004255→0.001441（降 66%），但除 nk-1 外 255 个元素 96 更小 / 52 相同 / 107 变大，位同仅 52 → 违反「除 nk-1 外不得变大」。m=192 n=96 k=4（cond=100）：nk-1(383) err/lim 0.003584→0.005333（升 49%，违反「nk-1 margin 必须下降」），其它 383 个元素 167/66/150，位同 66。",
+    "J5 触发 → FAIL — 数值变差可复现：m=192 n=96 cond=1e4，V228-去置0 margin=0.359 PASS → V507 margin=7.158 bad_sol=1 FAIL（evidence/sim_cond_regimes.log、margin_table.txt）；新超标元素 idx=338 (x[84][2]) err 7.547e-05→1.572e-03，ratio 0.344→7.158。同一变体在同 shape cond=1e3 上反向改善（1.343→0.276），说明这是舍入相位重排而非系统性精度提升。另：m=128 n=64 cond=1e4 与 m=192 n=96 cond=1e3 上两版本各有胜负（0.837→0.504、1.343→0.276）。最小可编译版本保留为「V228 仅删置 0 一行」（可用 evidence/diff_J1_only.patch 重建，该中间态两 shape 均 PASS：margin 0.042/0.089）。"
+  ],
+  "artifacts": [
+    "instances/VP-507/result.json",
+    "instances/VP-507/notes.md",
+    "instances/VP-507/evidence/diff_J1_only.patch",
+    "instances/VP-507/evidence/diff_final.patch",
+    "instances/VP-507/evidence/build.log",
+    "instances/VP-507/evidence/sim_v507_m128.log",
+    "instances/VP-507/evidence/sim_v507_m192.log",
+    "instances/VP-507/evidence/sim_three_versions.log",
+    "instances/VP-507/evidence/sim_cond_regimes.log",
+    "instances/VP-507/evidence/margin_table.txt",
+    "instances/VP-507/evidence/analyze_dump.py",
+    "instances/VP-507/evidence/analyze_cond.py",
+    "instances/VP-507/evidence/patch_cpu_sim_dump.py",
+    "instances/VP-507/evidence/dump/",
+    "code: /home/wzh/go/cannjudge/lstsq/work/W23-V507-colff/code"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "verdict=FAIL 的含义是**待验证假设被证伪**（J1/J2/J3 三条工程判据全部满足，J4 数值判据不满足，按 J5 判 FAIL）。核心结论：把 A 列更新的单次乘积改成 two-float 补偿，不能让 nk-1 的误差系统性下降——两个规定 shape 上 nk-1 margin 一降一升（0.0043→0.0014、0.0036→0.0053），且每个 case 都有 100-150 个非 nk-1 元素误差变大；在 cond=1e4 的 192x96 上直接把 PASS(0.359) 变成 FAIL(7.158)。死因分析：(1) 补偿只在单次 `c -= v*w` 内有效，每次 3a 结束仍以 f32 写回 GM、下一列再 f32 读回，跨列累积误差被 f32 存储重新量化（~0.5 ulp(|c|) 与 |p| 同量级），所以理论收益上界本就很低；(2) 反射器 v 本身仍由 f32 的 ubCol/vtv 构造（未触及），VP-502 的 f_Rf64 之所以能降 96.6%，是它把 A 列更新+对角+回代整条链都放 f64，单点补乘积误差不构成那条链。补充观察：任务书引用的 |dx[nk-1]|~4.07e-4 是 VP-502 的 18 个 case 相对误差均值，本 harness 默认 seed/cond=100 下 nk-1 相对误差仅 ~4e-7（x[nk-1]≈53），量级差 3 个数量级，故该前提在这两个 shape 上未被复现；为此额外补跑 cond=1e3/1e4 三个 case 作为对照。未提交平台，未改 submit/code 与其它 work/。",
+  "exploration": {
+    "node_id": "g07-colff",
+    "parent": "n-qr-err",
+    "status": "dead_end",
+    "summary": "只对 A 列更新的单次乘积做 two-float 补偿无效——两个规定 shape 上 nk-1 margin 一降一升（0.0043→0.0014、0.0036→0.0053），且每 case 有 100-150 个非 nk-1 元素变差；cond=1e4 上 PASS→FAIL ｜死因：补偿只在单次 `c-=v*w` 内有效，跨列仍以 f32 写回 GM 再读回，误差被重新量化；反射器 v 本身仍 f32",
+    "card": "explore/lstsq/g07-colff.md"
+  }
+}

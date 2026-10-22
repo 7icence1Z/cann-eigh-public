@@ -1,0 +1,42 @@
+{
+  "vp": "VP-617",
+  "verdict": "INCONCLUSIVE",
+  "evidence": [
+    "J1 sid 定位：grep -rn '6ad6bdb6|6ad6c739|6ad30845' ~/go/cannjudge/eigh + Desktop 01-核心资产/eigh工程/CHANGELOG.md → 6ad30845193e507d8e4b9d80=safe128 6/12 Pass 181s（任务书误当 Fail）、6ad6bdb6193e507d8e832c5a=N200GM2 12/12 Fail 412s（CHANGELOG:975）、6ad6c739193e507d8e87c6a1=N200OPT 12/12 Fail 453s（CHANGELOG:1024-1028）",
+    "J1 原始响应不可得：平台返回字段无 msg/log（Desktop CHANGELOG:281）；eigh 非 git 仓库（git rev-parse → fatal: not a git repository）；json/jsonl 内 testcase_status 命中 0；trial-ledger.jsonl 无 eigh 记录 ⇒ 「三份原始响应逐字比对」无对象，J1=INCONCLUSIVE",
+    "J1 唯一可引用的错误原文（客户端 pipeline，非平台字段）：pipeline_submission.py:268 FileNotFoundError: '<path>/0'（本地 CHANGELOG:853；4 次 Fail 均被 CHANGELOG 描述为同一 profiler 缺失）",
+    "J2 复算：python3 evidence/layout_audit.py → N200OPT n=200 每核切片 646,912 floats（2,587,648 B），ZBT 实际访问上界 1,130,016 floats ⇒ 越界 483,104 floats = 1,932,416 B/核（n=160 1,238,656 B；n=129 806,640 B）",
+    "J2 UB 无越界：N200OPT n=200 UB 实际 59,328 B（守护公式 172,224 B）、safe200 7,424 B，上限 188,416 B；tBkt 6,800 floats 与 tSmall 4,960 floats 为零余量",
+    "J2 safe200 GM 零余量但正确：P=242,504 槽 vs EighGmTfSlots=242,528（余 24 槽）；gmQ 结尾 525,056 = EighGmSliceFloats 525,056（余 0）",
+    "J3 sim（N200OPT 本体，md5 936c99bc）：bash work/dstedc/sim/run.sh 200 1 0 5 → check_sim pr_V=1.000000 mism=0/40000 PASS；seed=1 pr_V=0.995075 mism=197/40000 反号列 1/200（与 CHANGELOG 逐位相同）；两份 dump NaN/Inf 计数 0",
+    "J3 canary 实证（精确切片 2,587,648 B + 3 MB canary）：原版 dirty_bytes=318,870 first_dirty_off=1,612,416 B；预测 2*ZBT*4-wsBytes=1,612,416 B 逐字节吻合",
+    "J3 修复验证：ZBT 由 QB+n*n 改为 P+n*n（槽单位）→ canary dirty_bytes=0，且 check_sim 仍 pr_V=1.000000 mism=0/40000",
+    "J4 整批覆盖对照实验：n>128 快速 return（safe128）→ 6/12 Pass 181s；放开到 n≤200 → 12/12 Fail 331s；整批 wall 随 n>128 工作量单调上升 190→331→412→453s；pipeline_submission.py 本地不存在 ⇒ 平台传播实现不作断言",
+    "N200GM 反例：无 ZBT 分支（n>128 时 qGm=nullptr、ZBT=-1）仍 12/12 Fail 412s ⇒ 越界不能单独解释整批 Fail，时间墙对 N200GM 仍是必要解释"
+  ],
+  "artifacts": [
+    "instances/VP-617/evidence/J1-sids-and-msg.md",
+    "instances/VP-617/evidence/J2-crash-candidates.md",
+    "instances/VP-617/evidence/J3-summary.md",
+    "instances/VP-617/evidence/J4-J5-death-cause-card.md",
+    "instances/VP-617/evidence/layout_audit.py",
+    "instances/VP-617/evidence/layout-audit.json",
+    "instances/VP-617/evidence/layout-audit.log",
+    "instances/VP-617/evidence/sim_canary_main.cpp",
+    "instances/VP-617/evidence/linalg_eigh_zbtfix.cpp",
+    "instances/VP-617/evidence/J3-canary-n200-seed5.log",
+    "instances/VP-617/evidence/J3-zbtfix-n200-seed5.log",
+    "instances/VP-617/evidence/J3-zbtfix-check-seed5.log",
+    "instances/VP-617/evidence/J3-check-n200-seed5.log",
+    "instances/VP-617/evidence/J3-check-n200-seed1.log"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "假设被部分证实、部分否证：UB 越界不成立（59,328 B / 7,424 B << 188,416 B），「不是时间墙」被否证（412/453 s 且随 n>128 工作量单调上升）；但 N200OPT 发现并实证了一处 GM 越界（ZBT 单位错，n>128 触发，1.84 MB/核），一行修复后 canary 0 命中且数值不变。J1 因本地无平台原始响应存档判 INCONCLUSIVE；未提交平台、未改其它实例目录。产物写在 instances/VP-617/ 而非任务书建议的 eigh/work 与 docs/，理由是纪律 §四.2 限定可写路径。",
+  "exploration": {
+    "node_id": "w25-e12-fnf-root",
+    "parent": "root",
+    "status": "uncertain",
+    "summary": "eigh 12/12 Fail：UB 越界不成立（N200OPT 59,328 B、safe200 7,424 B < 188,416 B）。N200OPT n>128 有确证 GM 越界：ZBT=QB+n*n 系 float 单位却按槽单位再×2（TransposeGm/M1DBacktransformGm），n=200 越界 1.93 MB/核；canary 实测 dirty 318,870 B，改 ZBT=P+n*n 后 dirty=0 且 pr_V=1.0。N200GM 无该分支也 12/12 Fail（412 s），整批 190→453 s 随工作量升 ⇒ 时间墙仍必要，缺真机 per-case 时间。",
+    "card": "instances/VP-617/evidence/J4-J5-death-cause-card.md"
+  }
+}

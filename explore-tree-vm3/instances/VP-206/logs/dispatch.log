@@ -1,0 +1,25 @@
+===== 2026-10-19T16:20:51+08:00 dispatch VP-206 =====
+## 结论
+
+**VP-206 = PASS**。假设的前半段（f32 复刻保真）成立，后半段（失配集中在 n-1 或最后回代步骤）**被否证**：在 8 个形状上，误差都由 QR 段主导，回代段单独贡献不超过 7.9e-07，靶点分散且不在 `i=n-1`。因此 **VP-204 的 two-float 回代补偿假设不成立，W17 应转向 QR 段**（重正交 VP-205、列主元 VP-201、列均衡 VP-203）。
+
+## 关键证据（全部写入 `instances/VP-206/evidence/`）
+
+| 判据 | 结果 |
+|---|---|
+| **J1** | 纯 C++ f32 复刻（`tsum_add` + 单位化 `v_hat` Householder + 列右到左回代）与 CPU 仿真 `sol` **逐位一致**：n64/m128 `bit_mismatch=0/256`、n128/m256 `0/512`、n200/m200 `0/800`；QR 后 `BT`（即 C）同样 0 失配；f64 参考与 harness `Xgold` 差 0.0 |
+| **J2** | 主形状 n=64/m=128 `argmax_i=52`（n-1=63）、n=128/m=256 `argmax_i=101`（n-1=127），top-8 落在最后 4 行 0/8。**c11-like（n=200,k=4，n·k=800）cond=1e6 复现 3 个超容差元素**：`i=115/c=3`（rel 1.261e-04）、`i=120/c=2`（2.601e-04）、`i=176/c=2`（2.735e-04），数量与 c11 真机「2400 错 3」同形态 |
+| **J3** | 8/8 形状判 QR 主导。n64/m128：`e_C=3.532e-04`、`e_x=3.199e-04`、QR-only=3.200e-04、**backsub-only=2.922e-07**（ratio 1095）；n128/m256 ratio 440；c11-like ratio 507。R 对角（回代除数）精度仅 9e-8~2.2e-07 |
+| **J4** | seed=20261017，`gen_inputs.cpp` 逐字复刻 harness 的 xorshift64 + MakeMatrix；8 组 A/B 重建后 **sha256 全等、cmp rc=0**；`inputs.json` 75,977 B（≤200KB） |
+| **J5** | 分支 A 不可达（回代最多消掉 2.7e-04 里的 ~0.3%）；分支 B 成立 → 转 QR 段 |
+
+## 产物
+
+- `instances/VP-206/result.json`（PASS，16 条 evidence，23 个 artifacts 校验齐全）
+- `instances/VP-206/evidence/`（41 文件：复刻源码、dump driver、5 个运行脚本、8 份 `targets_*.json`、`inputs.json`、`qr_vs_backsub.txt`、`sim_summary.txt`、16 份原始日志）
+- `instances/VP-206/notes.md`（10 行：方法/坑/复现命令）
+
+## 边界说明
+
+`submit/code` 与 `work/W16-V70-normV` 全程只读（mtime 未变）；未调用任何模型通道、未提交平台，`cost_tokens_est=0`。c11 的真实数据未知，cond=1e6 是为诱发同形态失配的模型设定，**index 是模型预测而非对隐藏 case 的断言**。
+===== 2026-10-19T16:30:25+08:00 exit rc=0 =====

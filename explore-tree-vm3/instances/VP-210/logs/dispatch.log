@@ -1,0 +1,26 @@
+===== 2026-10-19T16:20:55+08:00 dispatch VP-210 =====
+## 结论：PASS（VP-210，零真机额度）
+
+`instances/VP-210/result.json` 已落盘且为合法 JSON；J1–J5 全部满足，未启动 worker、未调用平台提交接口、未改动 `submit/code` 与 `work/`。
+
+### 五条判据结果
+
+**J1 指纹审计（假设成立）**
+- 台账 `trial-ledger.jsonl` 103 行、全部含 12 个 pr，按 `result_fp.fp_of` 去重仅 **21 个唯一指纹**，**82 行与旧指纹同源（79.6%）**。
+- 任务书"34 个基线指纹"实测口径为 **W13 及以前 34 行提交（唯一指纹 8 个）**，差异已在 `fp_audit.json` 标注。
+- **零信息命中**：`VP-207 / W17-V79-probe-sideband` 的 J3 要求 sol 与 V70 逐位相同 ⇒ 预测 pr 必然等于 `W16-V70-normV`，指纹 `7a042418c8154fbf` 已存在（成员 W16-V70、W16-V71）⇒ **risk=1.0**。次高风险 `VP-204`（0.55，c11 距 1.0 仅 4.17e-4）。
+- **dry-run 拒绝测试**：命中 pr → `rc=3`；`--mechanism-family sync`（prune=true）→ `rc=4`；未命中对照 → `rc=2`（缺 payload，未入队）。队列前后 `154/154` 无新增。`fp.db.json` 被 `result_fp` 自动写库后已恢复，md5 与实验前一致。
+
+**J2 排序表** — `reports/W17-submit-order.md`：`206 → 209 → 207 → 208 → 204 → 201 → 202 → 203 → 205 → 预留 4 发`，依赖 `VP-206→VP-209`、`VP-207→VP-208` 均满足；每项给出 EIG、成本、EIG/发、指纹风险、失败转向。
+
+**J3 预算** — 真机首发 6 发 + 预留 4 发 = **10（=上限）**；零额度 4 个实例 0 发；每发按 `C/S/G/N/W/T/P` 给出失败决策树（`evidence/budget.md`）。另记录队列中已有并行实例写入的 `id=154 VP-207 PENDING` 占位条目，本实例未改动。
+
+**J4 回滚点** — `submit/code/op_kernel/linalg_lstsq.cpp` = `ef23678c78bb0d7e0d8643c78b452812`，与期望 **MATCH**；submit/code 只读快照 sha256 `a0967739…`；6 个已存在变体目录 md5 与抓取时刻见 `evidence/rollback.md`。
+
+**J5 合规** — 6 个变体（V73/74/76/77/78/79）`grep '\bdouble\b'` 全为空、f32 计数 57~65；solution 写回路径 `mSolGm.SetGlobalBuffer + ubSol.SetValue + DataCopyPad` 结构未改（V73 仅 perm 索引、V74 仅累加写、V76 仅 `*invS`、V77 仅 `+ubV`；V78/V79 值表达式未动）。VP-206/208/209 为本地分析类、registry 未分配 code 变体目录。
+
+### 关键坑（已写入 notes.md）
+1. `result_fp.py check` 会写 `state/fp.db.json`（已备份→恢复）；
+2. W17 变体目录正被 VP-201/203/205/207 并行写入，V73 的 cpp md5 在 3 分钟内变了 3 次，回滚以 `submit/code`/W16-V70 为准；
+3. `--predicted-pr` 是可选参数，不传即绕过闸门，必须在入队规范中强制。
+===== 2026-10-19T16:24:49+08:00 exit rc=0 =====

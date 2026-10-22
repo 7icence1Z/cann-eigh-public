@@ -1,0 +1,26 @@
+===== 2026-10-18T16:24:34+08:00 dispatch W9-B3 =====
+已完成的验证（`STOP` 不存在所以最终 `ls` 返回 2，这是预期结果，产物齐全）。
+
+## 结论：W9-B3 PASS
+
+**假设「真机 solBase 算式正确（诊断）」成立** —— 仿真侧 P5a 实测数值与 `solBase = b*mN*mK` 完全一致，且差分只含本 VP 规定改动。
+
+### 五条判据
+| # | 判据 | 结果 |
+|---|---|---|
+| 1 | 差异审查 | kernel 仅 3 hunk（`+mSolAddr=(uint64_t)solution`、`+P5a` PRINTF、`+uint64_t mSolAddr`）；host diff 为空 → PASS |
+| 2 | 合规 | `compliance_check.py $V/code` rc=0，规则 1/2/3 全 0 → PASS |
+| 3 | 编译 | `build_and_check.sh $V w9b3`：b4 rc=0、b3 rc=0，两日志均含 `[3/3] 运行`，无 `error:`/`undefined reference` → PASS |
+| 4 | PRINTF 条数 | 8 ≥ 1（新增 kernel:292 `P5a b=... solBase=%d addr=%d nk=%d`）→ PASS |
+| 5 | 落盘 | result.json（`"variant": "W9-B3-addr-echo"`，evidence 7 条）+ notes.md + evidence/ 7 件 → PASS |
+
+### 关键数值（元素偏移，非字节）
+- **b4**（m=16 n=8 k=4，nk=32）：b=0/1/2/3 → solBase=0/32/64/96，addr 恒 1190505984
+- **b3**（m=32 n=16 k=4，nk=64）：b=0/1/2 → solBase=0/64/128，addr 恒 1361997056
+- 对应代码 kernel:122 算式 `(uint64_t)b * mN * mK`，由 kernel:286 `mSolGm[solBase]` 以元素索引写入；golden 侧按 `batch*n*k` 全 buffer 逐元素比较（cpu_sim_main.cpp:272-287），`bad_sol=0` 反证写入位置正确。
+
+### 局限（写进 notes/result.json）
+仿真 `addr` 是 host 指针经 `&0x7fffffff` 掩码，**不等于真机 GM 地址**；真机 PRINTF 回读尚未取得，所以本 VP 证明的是「算式正确 + 打印通道就绪」，不是真机地址取值。本地对拍（b4 sol_worst_rel=2.119e-06、b3 2.086e-05，均 bad_sol=0）按判据只记录不作门槛。
+
+产物：`instances/W9-B3/{result.json, notes.md, evidence/*}`（含 kernel/host diff、compliance.txt、build-summary.txt、两份 w9b3-*.log）。未调用任何平台提交接口。
+===== 2026-10-18T16:25:44+08:00 exit rc=0 =====

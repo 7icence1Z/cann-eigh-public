@@ -1,0 +1,36 @@
+{
+  "vp": "VP-606",
+  "verdict": "FAIL",
+  "evidence": [
+    "J1: audit base = submit/code/op_kernel/linalg_eigh.cpp md5 936c99bc07bfcf0d9e929e7e260d529c (sim instantiate.cpp default include); only deflation const deviation is M1DDsteqr L561 EPS_F=1.1102230246251565e-16 (2^-53) vs dsteqr.f L213 DLAMCH('E')=2.220446049250313e-16 (2^-52), and L562 EPS2F=1.2325951644078309e-32 (2^-106) vs EPS2=4.930380657631324e-32 (2^-104) => strictly 2x / 4x; dlaed2 L1828 eps=2^-52 with TOL=8*eps*max(dlaed2.f L315-316) OK; dlaed4 L1057 eps*erretm x4 OK; dlaed6 L727 4*eps*erretm OK; dlaev2 no eps; dlasq chain absent (grep dlasq|Dstedc|Dlasd = 0 hits, path is dlaed0->dsteqr); dsteqr ISCALE/DLASCL scaling block missing",
+    "J2: local n=50 batch=3, 10 normal combos (SIM_A_DIST=lcg/randn/pairs/widespec x seed 1-3) all pr_V=1.000000, full-flip columns 0/50, element-level mismatch 0 -> 0% sign flips, cannot reproduce >=1% (evidence/J2_summary.txt); nearmerge(gap=1e-7)/clustered produce lambda=nan + pr=0 (NaN blowup, not the 2% phenomenon)",
+    "J3: 3 variants changing only 2 lines each (EPS_F/EPS2F): varA 2^-52/2^-104 (LAPACK raw), varB 2^-48/2^-96 (two-float reachable precision), varC 1e-6/1e-12 (diagnostic, 10 orders); all give pr_V=1.000000 and 0/50 flip columns on seeds 1,2,3 (varC seed1) -> flip rate change 0% (evidence/J3_变体汇总.txt, J3_diff_varA.txt, J3_diff_varB.txt)",
+    "J4: flip-rate change 0.000% -> 0.000% = 0% decrease < 50% => FAIL, no submittable dir produced; root cause: base local flip rate already 0 (CPU two-float != real f32), and the only deviating consts never fire in two-float (EPS_F 1.11e-16 << reachable 3.55e-15=2^-48) even when relaxed 10 orders to 1e-6 (CHANGELOG round-13 C3 now adjudicated)",
+    "J5: tc4/tc10 = (50,3) 7500 elems (KB eigh:tc4-tc10-n25-refuted); expected pr change for every variant = none (0.9801/0.9804 stay), consistent with platform 6acf58cbaad397b6d9c542f9 (DLAMCH_E 2.22e-16 -> 1e-8, pr bitwise unchanged)",
+    "compile gate: bash submit/check_build.sh -> kernel syntax OK, host syntax OK (evidence/J0_check_build.txt)"
+  ],
+  "artifacts": [
+    "instances/VP-606/result.json",
+    "instances/VP-606/notes.md",
+    "instances/VP-606/evidence/J1_const_audit.md",
+    "instances/VP-606/evidence/J2_summary.txt",
+    "instances/VP-606/evidence/J2_base_s1.txt",
+    "instances/VP-606/evidence/J3_变体汇总.txt",
+    "instances/VP-606/evidence/J3_diff_varA.txt",
+    "instances/VP-606/evidence/J3_diff_varB.txt",
+    "instances/VP-606/evidence/J3_varB_lcg_s1.txt",
+    "instances/VP-606/evidence/J3_varC_diag_lcg_s1.txt",
+    "instances/VP-606/evidence/J0_check_build.txt",
+    "cannjudge/eigh/docs/W24-VP606-eps.md",
+    "cannjudge/eigh/work/W24-V606-eps/README.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "FAIL: hypothesis (align deflation/EPS thresholds to LAPACK raw values -> pr 1.0) refuted. The only deviating deflation consts are dsteqr EPS_F/EPS2F (2x/4x strict), but they are dormant in two-float arithmetic (threshold 32x below reachable precision) so they cannot change any trajectory; all other eps constants already equal DLAMCH_E. Local CPU sim shows 0/7500 flips, so the real-machine 2% is not reachable locally. Variants staged under /tmp/vm3-VP-606-eps/ only; submit/code untouched, nothing submitted.",
+  "exploration": {
+    "node_id": "eigh:vp-606-deflation-eps",
+    "parent": "eigh:cpu-sim-vs-real-eps-threshold",
+    "status": "dead_end",
+    "summary": "eigh n=50,b=3 的 2% 反号与 deflation 阈值无关：审计 submit/code kernel 仅 dsteqr EPS_F=2^-53/EPS2F=2^-106 偏离 LAPACK(2^-52/2^-104，严格2×/4×)，dlaed2/4/6/dlaev2 均已是 2^-52，无 dlasq 链。本地 two-float n=50 b=3 多分布多 seed pr=1.000000、反号 0/50；变体 EPS_F→2^-52、→2^-48、→1e-6 反号率均 0.000%（下降 0%<50%）⇒ 判据在 two-float 下永不触发，非杠杆，tc4/tc10 pr 预期不变。",
+    "card": "explore/eigh/vp-606-deflation-eps.md"
+  }
+}

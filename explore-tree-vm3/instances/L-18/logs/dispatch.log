@@ -1,0 +1,44 @@
+===== 2026-10-18T09:20:44+08:00 dispatch L-18 =====
+===== 2026-10-18T10:17:02+08:00 dispatch L-18 =====
+===== 2026-10-18T10:21:31+08:00 exit rc=1 =====
+===== 2026-10-18T10:21:38+08:00 dispatch L-18 =====
+===== 2026-10-18T10:26:07+08:00 exit rc=1 =====
+===== 2026-10-18T10:26:08+08:00 dispatch L-18 =====
+===== 2026-10-18T10:30:37+08:00 exit rc=1 =====
+===== 2026-10-18T11:45:27+08:00 dispatch L-18 =====
+## 结论先行
+
+**L-18 判 INCONCLUSIVE**：三条判据全部给出了可复现数值，但假设的核心参数「每次 DataCopyPad ~1µs」无本机实测，且与 eigh 的 3.64ns/步 真机标定给出**相反量级**。
+
+## 关键数值
+
+| 项 | 值 | 来源 |
+|---|---|---|
+| G3a 参数 | m=768, n=384, k=4, **batch=1** | `local/numpy_ref.py:37`、`manifest.json:69-73` |
+| 精确 DMA 次数/batch | **228,685** | 18 处 DataCopyPad 站点逐循环计数 |
+| 分项 | A转置 73,824 + B转置 864 + QR 150,912 + 回代 1,541 + residuals 1,544 | `evidence/dma_count.txt` |
+| ×1µs | **228.685 ms = 0.229 s** | 判据 1 |
+| 对 best 316µs | **723.7×**（对 2.8ms 目标 81.7×） | 判据 2 |
+| 3.64ns/步 标定 | 832.4 µs（仅 2.63× best，**低于** 2.8ms） | `eigh/CHANGELOG.md:89` |
+| 列批量 G=8/16/32/48 | 降 7.6×/14.0×/24.6×/**32.8×**，1µs 模型 30.3/16.3/9.3/**7.0 ms** | 判据 3 |
+| 达标门槛 | 1µs/次 下需 **≤316 次/batch**；G=48 仍 6,973 次（22.1× 超） | 判据 3 |
+
+## 三点判定理由
+
+1. `1µs/次` 是任务书给定输入，不是实测——本机 `npu-smi` 不存在、且纪律禁止平台提交，无真机标定手段。
+2. 字面“秒级”被定量否定：batch=1 下是 **0.229 s（百毫秒级）**，要到 1s 需 batch≥5。
+3. 两套标定结论相反：1µs → 724× best；3.64ns/步 → 2.63× best，假设不成立。必须做真机 microbenchmark（同一 kernel 内空跑 K 次 DataCopyPad 差分反算 ns/次）才能裁决。
+
+## 批量化修法要点（判据 3）
+
+- 用 2D `DataCopyExtParams(blockCount=G, blockLen=m*4, srcStride, dstStride)` 一次搬 G 列；UB 可用 163,840B、单列 3,072B ⇒ **G_max=53**，可行最优 G=48。
+- 收益上限 32.8×（229ms → 7.0ms），**单靠列批量进不了 316µs**；必须叠加分块 QR / 整 tile 批量（WY 表示 + GEMM）把次数压到 `O((m/bm)*(n/bn))` 级。
+
+## 产物
+
+- `instances/L-18/result.json`（JSON 校验通过）
+- `instances/L-18/notes.md`（10 行）
+- `instances/L-18/evidence/`：`dma_count_model.py`、`dma_count.json`、`dma_count.txt`、`g3a_params.txt`、`calibration_3.64ns.txt`、`l17_reattribution.txt`
+
+未提交平台；`STOP` 不存在；源码 md5 两侧一致（`a6e586e9…`），未改动任何提交源。
+===== 2026-10-18T11:49:44+08:00 exit rc=0 =====

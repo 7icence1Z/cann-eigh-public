@@ -1,0 +1,44 @@
+===== 2026-10-18T09:20:24+08:00 dispatch L-08 =====
+===== 2026-10-18T10:03:11+08:00 dispatch L-08 =====
+===== 2026-10-18T10:07:40+08:00 exit rc=1 =====
+===== 2026-10-18T10:07:47+08:00 dispatch L-08 =====
+===== 2026-10-18T10:12:16+08:00 exit rc=1 =====
+===== 2026-10-18T10:12:17+08:00 dispatch L-08 =====
+===== 2026-10-18T10:16:46+08:00 exit rc=1 =====
+===== 2026-10-18T11:36:20+08:00 dispatch L-08 =====
+## 结论：L-08 假设被证伪 ⇒ `verdict = FAIL`（本假设不是 507035 的根因）
+
+`/home/wzh/go/verimode3/instances/L-08/result.json` 已写入并通过 `python3 -m json.tool` 校验（`JSON_OK`）。
+
+### 判据 1：ubC 每段首次写前是否有初始化 —— **有**
+| 段 | 段内首访问 | 初始化 | 依据 |
+|---|---|---|---|
+| S1/S2/S4 | 无 ubC 读写 | — | 只用 ubRow/ubT/ubX/ubCol/ubSol |
+| S3 QR | **L197 `DataCopyPad(ubC, mWs[colC], cpCol, pad0)`（写）** | ✅ | 整列 DMA 写，长度 `cpCol=colBytes=mMp*4` ⇒ 覆盖 `[0,mMp)` ⊇ 读集 `[j,mA)` |
+| S5 residuals | **L292 `ubC.SetValue(i, 0.0f)`（写）** | ✅ | 清零下界 `i=mN`，与读点区间 `[mN,mA)` 同界；L296 每列再清一次 |
+
+### 判据 2：所有 i<n 的读点是否依赖上一段值 —— **否**（8 个读访问逐条判定）
+- `L202/L206/L225/L229`（`i∈[j,mA)`）：同段更早的 L197/L220 整列 DMA 写覆盖全部下标 ⇒ 值来自本段 GM 载入；
+- `L210/L233`：整列回写，不产生标量读；
+- `L305/L314`（`i∈[mN,mA)`）：residuals 段**读下界就是 n**，与 QR 段遗留的 `i<n` 脏值区间不相交，且其前 L292/L296 已清同区间。
+
+### 判据 3：污染不成立；用真 kernel CPU 仿真给因果证据（G1 = 32,16,4,1）
+| 变体 | 差异 | sol_worst_rel | res_worst_rel | bad_res | 结果 |
+|---|---|---|---|---|---|
+| base（= 提交源码） | 无 | 3.298e-06 | **1.718e-07** | 0 | **PASS** |
+| noclear（= 假设声称状态） | 删 L292-293 + L295-297 | 3.298e-06 | **1.038e+01** | 4/4 | **FAIL** |
+| dirty1e3 | 删清零 + 段 5 前 ubC 全填 1e3 | 3.298e-06 | 1.071e+07 | 4/4 | **FAIL** |
+
+三变体 `sol` 完全相同 ⇒ 该复用即便污染也只会造成 residuals 数值错误，**不解释 507035（VECTOR_CORE_EXCEPTION）这类运行时异常**。
+
+### 产物
+- `instances/L-08/result.json`（12 条证据、14 个 artifact 路径）
+- `instances/L-08/evidence/`：`dataflow.md`、`patch.diff`、`dataflow_check.json`、`dataflow_raw.json`、`dataflow_table.txt`、`check_ubC_dataflow.py`、3 份仿真 log、变体源码
+- `instances/L-08/notes.md`（含 3 个坑：`ubC`/`ubCol` 前缀误匹配、同一行 GET+SET 被单标签吞掉、harness 对 NaN 比较恒 false 导致 1e30 注入假 PASS）
+
+未调用任何平台提交接口，未改其它实例目录；`STOP` 文件不存在（本轮三次检查均 absent）。
+===== 2026-10-18T11:39:39+08:00 exit rc=0 =====
+[dispatch] 清理转储 4.5M  /tmp/vm3-L-08/build-dirty1e3-G1/npuchk
+[dispatch] 清理转储 4.5M  /tmp/vm3-L-08/build-base-G1/npuchk
+[dispatch] 清理转储 4.5M  /tmp/vm3-L-08/build-noclear-G1/npuchk
+[dispatch] 清理转储 4.5M  /tmp/vm3-L-08/build-dirty-G1/npuchk

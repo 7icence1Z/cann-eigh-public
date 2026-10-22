@@ -1,0 +1,32 @@
+{
+  "vp": "W8-A9",
+  "variant": "W8-A9-mirror-b1",
+  "verdict": "PASS",
+  "evidence": [
+    "变体目录：/home/wzh/go/cannjudge/lstsq/work/W8-A9-mirror-b1（任务书字面路径 work/W8-a9 不存在；该目录名与 variant 名一致，code/ 完整）",
+    "判据0 规定改动：diff 仅 2 处 —— L281 `{` -> `if (b == 1u) {`（solution 写入块外层），L293 `if (mA > mN)` -> `if (mA > mN && b == 1u)`（residuals 条件）",
+    "判据1 差异审查：`diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp` rc=1，输出 20 行、2 个 @@ hunk，无额外 hunk（evidence/diff-vs-submit.txt）",
+    "判据2 合规：`/home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code` rc=0，规则1/2/3 违规均为 0（evidence/compliance.txt）",
+    "判据3 编译：`bash /tmp/vm3-lane/build_and_check.sh $V w8a9` rc=0；b4 日志 L3 `[3/3] 运行（cwd=/tmp/vm3-lane/w8a9/build-b4）`，b3 日志 L3 同为 `[3/3] 运行`；两日志 `grep -E 'error:|undefined reference'` 均 0 命中",
+    "判据3 附记（不作判据）：b4 4 次 attempt 均 `bad_sol=96 bad_res=12 => FAIL`；b3 4 次 attempt 均 `bad_sol=128 bad_res=8 => FAIL`（探针按设计缺 3/4、2/3 输出）",
+    "判据4 PRINTF：`grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp` = 7 (>=1)；运行期 P1 solve 行 b4=16（b=0/1/2/3 各 4 次）、b3=12（b=0/1/2 各 4 次），证明每个 batch 都执行了解算",
+    "同构证据A（切片算术）：b4 总 solution = batch*n*k = 4*8*4 = 128，bad_sol=96 = 128-32，恰为“仅一个 batch 的 32 个元素正确”；b3 总 = 3*16*4 = 192，bad_sol=128 = 192-64，同理",
+    "同构证据B（残差算术）：b4 残差总 = batch*k = 16，bad_res=12 = 16-4；b3 总 = 3*4 = 12，bad_res=8 = 12-4，恰为一个 batch 的 k 列正确",
+    "同构证据C（切片定位）：日志 `[sol dbg] got[0..3] = 0 0 0 0` 而 want 非零，说明 batch0 切片未被写；代码 L121 `solBase = b*mN*mK`、L285 `DataCopyPad(mSolGm[solBase], ...)`，被执行的唯一写入 b==1 落位 offset=n*k，故正确的正是 b=1 自身切片，不存在索引/切片错位",
+    "可复现性：同一变体在 14:54（tag W8A9）与 15:01（tag w8a9）两次独立构建运行，bad_sol/bad_res 数值完全一致（evidence/rerun-1454-b4.log、rerun-1454-b3.log）",
+    "内核 sha256=4b5f6ac09185eca87bd25821d1c956b3e0e156652c3e2f118ece7a51f3d53ca4；基线 submit sha256=fb3e64da6425492254b91aa7c2479eea73b54523b5d64ded7701dd0e13086605"
+  ],
+  "artifacts": [
+    "instances/W8-A9/result.json",
+    "instances/W8-A9/notes.md",
+    "instances/W8-A9/evidence/diff-vs-submit.txt",
+    "instances/W8-A9/evidence/compliance.txt",
+    "instances/W8-A9/evidence/build-b4.log",
+    "instances/W8-A9/evidence/build-b3.log",
+    "instances/W8-A9/evidence/driver.log",
+    "instances/W8-A9/evidence/rerun-1454-b4.log",
+    "instances/W8-A9/evidence/rerun-1454-b3.log"
+  ],
+  "cost_tokens_est": 12000,
+  "notes": "假设“batch 1 写路径与其它 batch 同构”成立：唯一写入 b==1 经 solBase=b*n*k 正确落在自身切片，bad_sol/bad_res 恰为“总量减去一个 batch 份额”，batch0 切片保持全 0；0 分根因不在 batch 索引/切片。全部 5 条判据满足故 PASS；本地对拍 FAIL 是探针设计使然，按任务书不作判据。未做任何平台提交。"
+}

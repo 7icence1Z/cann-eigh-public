@@ -1,0 +1,389 @@
+{
+  "prior": {
+    "H1_K3_C_last": {
+      "desc": "K3: 毒值 = C[n-1][k-1]（x=C/R 数据通路）",
+      "p": 0.6
+    },
+    "H2_R_nn": {
+      "desc": "K1/K2: 回代分母 R[n-1][n-1] 固定 1e-2 参与",
+      "p": 0.1
+    },
+    "H3_writeback": {
+      "desc": "写回/组装路径污染（ubSol/DataCopyPad/UB 越界）",
+      "p": 0.1
+    },
+    "H4_tolerance": {
+      "desc": "平台容差/比较逻辑（数值对但 pr 判 0）",
+      "p": 0.1
+    },
+    "H5_shape_split": {
+      "desc": "毒值机制随 shape 分叉（部分 case）",
+      "p": 0.05
+    },
+    "H6_multibatch": {
+      "desc": "多 batch 循环/代码生成缺陷（W6 遗留）",
+      "p": 0.05
+    }
+  },
+  "H_prior_bits": 1.871,
+  "experiments": [
+    {
+      "experiment": "E1 n-c-zero-shot (VP-211, 1 发)",
+      "desc": "C[n-1][k-1] 置 0（仅 b3）：confirmation 判据 = c6/c8 pr 0->>=0.98 且 c0 1.0->0.984375（V61 指纹）",
+      "EIG_bits_weighted": 1.1884,
+      "EIG_bits_uniform": 1.2516,
+      "n_outcomes": 3,
+      "observations": [
+        {
+          "outcome": "confirm",
+          "p": 0.6,
+          "posterior": {
+            "H1_K3_C_last": 1.0
+          },
+          "H_post_bits": -0.0
+        },
+        {
+          "outcome": "partial",
+          "p": 0.05,
+          "posterior": {
+            "H5_shape_split": 1.0
+          },
+          "H_post_bits": -0.0
+        },
+        {
+          "outcome": "flat",
+          "p": 0.35,
+          "posterior": {
+            "H2_R_nn": 0.2857,
+            "H3_writeback": 0.2857,
+            "H4_tolerance": 0.2857,
+            "H6_multibatch": 0.1429
+          },
+          "H_post_bits": 1.9502
+        }
+      ]
+    },
+    {
+      "experiment": "E2 n-r-one-shot (VP-212, 1 发)",
+      "desc": "R[n-1][n-1] 置 1.0（仅 b3）",
+      "EIG_bits_weighted": 0.7476,
+      "EIG_bits_uniform": 1.2516,
+      "n_outcomes": 3,
+      "observations": [
+        {
+          "outcome": "confirm",
+          "p": 0.1,
+          "posterior": {
+            "H2_R_nn": 1.0
+          },
+          "H_post_bits": -0.0
+        },
+        {
+          "outcome": "partial",
+          "p": 0.05,
+          "posterior": {
+            "H5_shape_split": 1.0
+          },
+          "H_post_bits": -0.0
+        },
+        {
+          "outcome": "flat",
+          "p": 0.85,
+          "posterior": {
+            "H1_K3_C_last": 0.7059,
+            "H3_writeback": 0.1176,
+            "H4_tolerance": 0.1176,
+            "H6_multibatch": 0.0588
+          },
+          "H_post_bits": 1.3216
+        }
+      ]
+    },
+    {
+      "experiment": "E3 n-writeback-probe (VP-213, 1 发)",
+      "desc": "写回前 ubSol 最后元素置哨兵（不改 C/R），邻域 4 元素 bits",
+      "EIG_bits_weighted": 0.7476,
+      "EIG_bits_uniform": 1.2516,
+      "n_outcomes": 3,
+      "observations": [
+        {
+          "outcome": "confirm",
+          "p": 0.1,
+          "posterior": {
+            "H3_writeback": 1.0
+          },
+          "H_post_bits": -0.0
+        },
+        {
+          "outcome": "partial",
+          "p": 0.05,
+          "posterior": {
+            "H5_shape_split": 1.0
+          },
+          "H_post_bits": -0.0
+        },
+        {
+          "outcome": "flat",
+          "p": 0.85,
+          "posterior": {
+            "H1_K3_C_last": 0.7059,
+            "H2_R_nn": 0.1176,
+            "H4_tolerance": 0.1176,
+            "H6_multibatch": 0.0588
+          },
+          "H_post_bits": 1.3216
+        }
+      ]
+    },
+    {
+      "experiment": "E4 n01-c-bits (VP-301, 1 发)",
+      "desc": "纯 PRINTF 读 C bits（不改数值；pr 必然与 V70 逐位相同）",
+      "EIG_bits_weighted": 0.0206,
+      "EIG_bits_uniform": 0.0268,
+      "n_outcomes": 3,
+      "observations": [
+        {
+          "outcome": "bits_normal",
+          "p": 0.9175,
+          "posterior": {
+            "H1_K3_C_last": 0.5886,
+            "H2_R_nn": 0.1035,
+            "H3_writeback": 0.1035,
+            "H4_tolerance": 0.1035,
+            "H5_shape_split": 0.049,
+            "H6_multibatch": 0.0518
+          },
+          "H_post_bits": 1.9009
+        },
+        {
+          "outcome": "bits_abnormal",
+          "p": 0.0325,
+          "posterior": {
+            "H1_K3_C_last": 0.9231,
+            "H5_shape_split": 0.0769
+          },
+          "H_post_bits": 0.3912
+        },
+        {
+          "outcome": "no_output",
+          "p": 0.05,
+          "posterior": {
+            "H1_K3_C_last": 0.6,
+            "H2_R_nn": 0.1,
+            "H3_writeback": 0.1,
+            "H4_tolerance": 0.1,
+            "H5_shape_split": 0.05,
+            "H6_multibatch": 0.05
+          },
+          "H_post_bits": 1.871
+        }
+      ]
+    },
+    {
+      "experiment": "E5 n03-c-compensate (VP-303, 1 发)",
+      "desc": "QR RHS 投影 two-float 补偿（只改 1e-7 级舍入）",
+      "EIG_bits_weighted": 0.2921,
+      "EIG_bits_uniform": 0.6538,
+      "n_outcomes": 4,
+      "observations": [
+        {
+          "outcome": "same",
+          "p": 0.8725,
+          "posterior": {
+            "H1_K3_C_last": 0.6189,
+            "H2_R_nn": 0.1089,
+            "H3_writeback": 0.1089,
+            "H4_tolerance": 0.1089,
+            "H6_multibatch": 0.0544
+          },
+          "H_post_bits": 1.702
+        },
+        {
+          "outcome": "improve",
+          "p": 0.0775,
+          "posterior": {
+            "H1_K3_C_last": 0.7742,
+            "H2_R_nn": 0.0645,
+            "H3_writeback": 0.0645,
+            "H4_tolerance": 0.0645,
+            "H6_multibatch": 0.0323
+          },
+          "H_post_bits": 1.211
+        },
+        {
+          "outcome": "partial",
+          "p": 0.025,
+          "posterior": {
+            "H5_shape_split": 1.0
+          },
+          "H_post_bits": -0.0
+        },
+        {
+          "outcome": "flat",
+          "p": 0.025,
+          "posterior": {
+            "H5_shape_split": 1.0
+          },
+          "H_post_bits": -0.0
+        }
+      ]
+    },
+    {
+      "experiment": "E6 n06-colscale-probe (VP-306, 1 发)",
+      "desc": "列均衡 + C bits 探针（改变列尺度）",
+      "EIG_bits_weighted": 0.4594,
+      "EIG_bits_uniform": 0.7793,
+      "n_outcomes": 4,
+      "observations": [
+        {
+          "outcome": "bits_change",
+          "p": 0.3175,
+          "posterior": {
+            "H1_K3_C_last": 0.9449,
+            "H2_R_nn": 0.0157,
+            "H3_writeback": 0.0157,
+            "H4_tolerance": 0.0157,
+            "H6_multibatch": 0.0079
+          },
+          "H_post_bits": 0.4152
+        },
+        {
+          "outcome": "same",
+          "p": 0.6325,
+          "posterior": {
+            "H1_K3_C_last": 0.4743,
+            "H2_R_nn": 0.1502,
+            "H3_writeback": 0.1502,
+            "H4_tolerance": 0.1502,
+            "H6_multibatch": 0.0751
+          },
+          "H_post_bits": 2.0233
+        },
+        {
+          "outcome": "partial",
+          "p": 0.025,
+          "posterior": {
+            "H5_shape_split": 1.0
+          },
+          "H_post_bits": -0.0
+        },
+        {
+          "outcome": "flat",
+          "p": 0.025,
+          "posterior": {
+            "H5_shape_split": 1.0
+          },
+          "H_post_bits": -0.0
+        }
+      ]
+    },
+    {
+      "experiment": "E7 n04-mgs2 (VP-304, 1 发)",
+      "desc": "MGS2 替换 Householder（重写 QR 数据通路）",
+      "EIG_bits_weighted": 0.3264,
+      "EIG_bits_uniform": 0.6773,
+      "n_outcomes": 4,
+      "observations": [
+        {
+          "outcome": "improve",
+          "p": 0.215,
+          "posterior": {
+            "H1_K3_C_last": 0.8372,
+            "H2_R_nn": 0.0465,
+            "H3_writeback": 0.0465,
+            "H4_tolerance": 0.0465,
+            "H6_multibatch": 0.0233
+          },
+          "H_post_bits": 0.9584
+        },
+        {
+          "outcome": "same_worse",
+          "p": 0.735,
+          "posterior": {
+            "H1_K3_C_last": 0.5714,
+            "H2_R_nn": 0.1224,
+            "H3_writeback": 0.1224,
+            "H4_tolerance": 0.1224,
+            "H6_multibatch": 0.0612
+          },
+          "H_post_bits": 1.821
+        },
+        {
+          "outcome": "partial",
+          "p": 0.025,
+          "posterior": {
+            "H5_shape_split": 1.0
+          },
+          "H_post_bits": -0.0
+        },
+        {
+          "outcome": "flat",
+          "p": 0.025,
+          "posterior": {
+            "H5_shape_split": 1.0
+          },
+          "H_post_bits": -0.0
+        }
+      ]
+    }
+  ],
+  "sequence": {
+    "E1": {
+      "EIG_bits": 1.1884,
+      "terminate_prob": 0.65,
+      "terminate_note": "P(H1)+P(H5)=0.65：一次定案或转 per-case 分支"
+    },
+    "E2_given_E1_flat": {
+      "conditional_EIG_bits": 0.8631,
+      "weight_P(E1 flat)": 0.35,
+      "weighted_contribution_bits": 0.3021
+    },
+    "E3_given_E1E2_flat": {
+      "conditional_EIG_bits": 0.971,
+      "weight_P(E1&E2 flat)": 0.3,
+      "weighted_contribution_bits": 0.2913
+    },
+    "cumulative_weighted_bits": 1.7818,
+    "H_prior_bits": 1.871,
+    "chain_check": "累计 <= H(prior)（链式法则）"
+  },
+  "sensitivity": {
+    "P_H1_cases": [
+      {
+        "P_H1": 0.4,
+        "E1_EIG_bits": 1.1428
+      },
+      {
+        "P_H1": 0.5,
+        "E1_EIG_bits": 1.1432
+      },
+      {
+        "P_H1": 0.6,
+        "E1_EIG_bits": 1.0855
+      },
+      {
+        "P_H1": 0.7,
+        "E1_EIG_bits": 0.9672
+      },
+      {
+        "P_H1": 0.8,
+        "E1_EIG_bits": 0.7792
+      }
+    ],
+    "printf_visibility": [
+      {
+        "p_visible": 0.0,
+        "E4_EIG_bits": 0.0
+      },
+      {
+        "p_visible": 0.5,
+        "E4_EIG_bits": 0.0108
+      },
+      {
+        "p_visible": 1.0,
+        "E4_EIG_bits": 0.0217
+      }
+    ]
+  },
+  "ranking_rule": "排序键 = EIG_bits_weighted desc（每发成本相同 => EIG 即每发效率）；同 EIG 时按终止概率与依赖关系排。"
+}

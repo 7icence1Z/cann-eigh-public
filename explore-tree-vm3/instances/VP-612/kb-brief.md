@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`wave:W24:VP-606` eigh n=50,b=3 的 2% 反号与 deflation 阈值无关：审计 submit/code kernel 仅 dsteqr EPS_F=2^-53〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`eigh:judge-spec-and-todo` eigh 判分口径 n ∈ [1, 512]、batch ∈ [1, 64]，保证 A_eff 特征值互异（最小间隔 ≥ 1e-4·‖A_eff‖₂），无重根问〔Desktop/CANNJudge-总库/02-资料/交接与快报/cannjudge-eigh-交接-20261010.md〕；`eigh:eval-metric-and-sim-baseline` eigh 平台判分口径为 rtol=atol=5e-3（THRESH=1e-4）下逐列符号匹配率 precision_ratio，12 个测试点全 Pass 为〔Desktop/CANNJudge-总库/01-核心资产/eigh工程/discussion/brief-n24-port.md〕
+- **已排除（24h 内不要再试）**：`wave:W25:VP-612` n=50 b=3 uplo=0 本地 117 次 sim（12 族×3seed+22 配置+36 次 log 谱 seed）：真整列反号最多 1/150=0.6〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W25:lstsq:w25-e7-n50-repro` 裁决=驳回（info_gain=high）：117 次扫描真整列反号 ≤0.67% 且全伴 NaN；无 NaN 族恒 0 ⇒ 平台 tc4 不可本地复现；下一步〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W25.json〕；`wave:W24:VP-607` n=64 pairs(gap=1e-7) 12 seeds：er=7.53%(对应tc1/tc7的6.6%)，反号仅4/768=0.52%，失配元素100%落在〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **未测**：（无命中）
+- 库规模：224 卡 / 100 边

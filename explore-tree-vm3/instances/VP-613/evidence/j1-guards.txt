@@ -1,0 +1,31 @@
+# J1 · 守卫与分配点定位（代码基: eigh/work/W24-V608-nlargen/，行号为该版本）
+
+[G1] kernrel 硬封顶（放开对象）: op_kernel/linalg_eigh.cpp:2904
+     if (n > 200) { return; }
+     注释 2902-2903：显式封顶，与 host workspace 申请条件一致；n>200 落 Jacobi 回退需整块 tA=n²，本版 tA 已降为分块 ⇒ 必须挡掉。
+
+[G2] ubFloats 核算守卫（任务书 271424B 那条）: op_kernel/linalg_eigh.cpp:2894-2901
+     const int64_t ubFloats = (n <= 50) ? (2*n*n + n + m1Floats + iFloats)
+         : (n <= 128) ? (n*n + aRows*n + n + m1Floats + iFloats)
+         : (aRows*n + tBktFloats + smallFloats + n + m1Floats + 16 + iFloats);
+     if (ubFloats * 4 > (int64_t)EIGH_UB_USABLE) { return; }
+
+[G3] 分支门（决定 n=256 走哪条数值路径）: op_kernel/linalg_eigh.cpp:3084
+     } else if (n <= 200) {  // GM dstedc 路径；n>200 会落 else（Jacobi 整块 UB 回退）
+     落 else 分支(3138起) 用整块 tA=n²/tQ=n²，但 InitBuffer 只给 aRows*n 与 16 floats ⇒ 越界。
+
+[G4] host workspace 门: op_host/linalg_eigh.cpp:62
+     const bool needGmWs = (tiling->n > 50 && tiling->n <= 200);
+     perCore = 2*(8*n² + 16n + 256)*4 B（n=256 ⇒ 4.03 MB/核 × num_cores_aiv）
+
+[ALLOC] 实际 UB 分配点: op_kernel/linalg_eigh.cpp:2936-2946
+     tA=aRows*n, tQ=(n<=128? n²:16), tw=n, tM1=m1Floats, tI=iFloats(int32), tBkt=tBktFloats, tSmall=smallFloats
+     EIGH_UB_USABLE = 188416 (op_kernel/linalg_eigh_tiling.h:7)
+
+[核算] n=256 三列对照（详见 evidence/j1-ub-budget.txt，脚本 /tmp/vm3-VP-613-budget.py）
+  A 旧式守卫 (n²+aRows*n+n+m1+i, aRows=8, i=8)  = 67856 floats = 271424 B  > 188416  ⇒ return（OVER 83008 B）
+  B W24 现状 (R=32, i=8 for n>200)              = 43456 floats = 173824 B  ≤ 188416  ⇒ 已过核算，仅被 G1/G3/G4 挡
+  C 本变体  (R=48, i=6(n+8)=1584)               = 45032 floats = 180128 B  ≤ 188416  （余 8288 B）
+  D 降级 n=192 (R=48, i=1200)                   = 46120 floats = 184480 B  ≤ 188416
+结论：任务书假设中的 "ubFloats 271424B" 属**旧式核算虚报**（把已在 GM 的 Q 计成 n²）；W24 代码基的实际 InitBuffer 核算在 n=256 已达标。
+n=256 真正的三重闸门是 G1(n>200 return) + G3(n<=200 分支) + G4(host needGmWs n<=200)，三处必须同时放开才「能进」。

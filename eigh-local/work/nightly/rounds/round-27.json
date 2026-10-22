@@ -1,0 +1,113 @@
+{
+ "round": 27,
+ "ts": "2026-10-16T00:11:29",
+ "dry": false,
+ "p0_platform_truth": {
+  "sid": "6ad0a87faad397b6d9f626b4",
+  "avg": 0.6565532986111111,
+  "plat_status": "Wrong Answer"
+ },
+ "ctx_ok": true,
+ "ctx_sizes": {
+  "kernel": 20000,
+  "brief": 20731,
+  "changelog": 10000,
+  "ledger": 2451,
+  "prior_report": 0
+ },
+ "fp": "f9f7e25f",
+ "family": "slaed4-delta-secular-precision-fix",
+ "plan": {
+  "family": "slaed4-delta-secular-precision-fix",
+  "direction": "【纠偏：草案严重违反硬性约束，企图修改 n>128 路径、workspace 布局与 UB 驻留模型，且引用了虚构的 L2586 守卫。本方案彻底废除草案，严格锁定 n=64/128 的数值精度根因修复，冻结 Process() 中的 wsSlots / iFloats / else if (n <= 128) 及 A/Q UB 驻留模型】核心修复分三步：① 修复 `Slaed4` 与 `Slaed3` 中的特征值差商灾难性抵消（Catastrophic Cancellation）：在 `Slaed4` 求解第 `i` 个特征值更新量时，禁止先算出 `dlam = d[i] + tau` 再在 `Slaed3` 中算 `d[j] - dlam`；改为显式维护全数组位移向量 `delta[j] = (d[j] - d[i]) - tau`（对 `j == i` 严格赋 `delta[i] = -tau`），其中 `d[j] - d[i]` 与 `-tau` 必须分步在寄存器求值（声明 `volatile float diff_ji = d[j] - d[i]; delta[j] = diff_ji - tau;`，防止 `-ffast-math` 重结合回 `d[j] - (d[i] + tau)`）。② 修复 `Slaed3` 中 Löwner 重构公式（Secular Vector Reconstruction）的连乘下溢/上溢与差商精度：`w_hat[j] = sqrt( |prod_k (delta_k[j]) / prod_{k!=j} (d[j] - d[k])| )` 改在对数域或分步缩放累加计算：内层循环对每个 `k` 同步计算比值 `(delta_k[j] / (d[j] - d[k]))`（`k != j`）并累乘，乘积外单独乘上 `delta_j[j]`，避免分子分母独立连乘在 `n=64/128`（K=32..128）时超出 FP32 指数范围（`1e-38` ~ `1e38`）导致 `NaN`/`0` 进而引发特征向量方向坍缩。③ 修复 `Slaed2` 紧缩（Deflation）Givens 旋转判据与 `rho` 归一化一致性：在 `Slaed2` 检查近简并特征值 `|d[j] - d[i]| <= tol` 及小耦合项 `|z[i]| <= tol` 时，将 `tol = 8.0f * eps * max(|d[i]|, |d[j]|)` 的 `eps` 显式锁定为 `1.1920929e-7f`（FLT_EPSILON），且对紧缩对 `(i, j)` 施以 Givens 旋转 `c = z[i]/r, s = z[j]/r, r = hypotf(z[i], z[j])` 时，用 `max(|z[i]|, |z[j]|)` 缩放后再开方以防下溢；同时保留 R12 已验证的紧凑步长 `n` 列归一化（`mgs-normalize-only`）不动，不引入任何跨列正交化。",
+  "file": "submit/code/op_kernel/linalg_eigh.cpp（仅修改 Slaed2 / Slaed3 / Slaed4 内部标量与 UB 局部向量计算逻辑；严禁触碰 Process() 内的 wsSlots / iFloats / else if (n <= 128) 及 op_host/linalg_eigh.cpp）",
+  "target_tc": "tc1/tc7（n=64/128，当前 pr≈0.9336/0.9453），同时守住 n=25(1.0) / n=50(0.9997)",
+  "expected": "通过消除 Slaed4/Slaed3 在 n=64/128 分治合并层（K>32）时的 delta[j] 有效数字丢失与 Löwner 连乘上/下溢，彻底修复近简并特征向量的子空间角度偏移与整列反号问题，使 tc1/tc7（n=64/128）的 pr 从 0.9336/0.9453 推向 0.99~1.0；n=25 维持 1.0，n=50 维持 ≥0.9997；n>128 行为逐位不变。",
+  "acceptance": "本地机器验收（uplo=0，命令可复现）：① 编译与领域门禁：`bash submit/check_build.sh` EXIT=0 且 `bash work/nightly/tools/check_domain.sh` PASS；② 核心目标验证（n=64 / n=128）：运行 `OUT=/tmp/sim64 bash work/dstedc/sim/run.sh 64 4 0 42 && PYTHONPATH=/home/wzh/go/pylibs python3 work/dstedc/sim/check_sim.py /tmp/sim64/sim_out.txt` 与 `OUT=/tmp/sim128 bash work/dstedc/sim/run.sh 128 2 0 42 && PYTHONPATH=/home/wzh/go/pylibs python3 work/dstedc/sim/check_sim.py /tmp/sim128/sim_out.txt`，判据：n=64 和 n=128 的 λ_relmax < 5e-5，正交残差 ||V^T V - I||_max < 1e-4，且针对 tc1/tc7 同分布种子的 pr_V 从 0.9336/0.9453 提升至 ≥ 0.985（目标 1.0）；③ 回归门禁：依次运行 n=16, 25, 50, 100 的 `work/dstedc/sim/run.sh` 与 `check_sim.py`，判据：n=25 pr=1.0、n=50 pr≥0.9997、n=100 pr≥0.990100 绝不回退；④ 夜间验证脚本：`SKIP_BUILD=0 python3 work/nightly/verify.py` 全部门禁通过。",
+  "risk": "低-中。主要技术陷阱与防范：(1) 毕昇编译器（ccec）默认开启激进浮点优化，会把 `(d[j] - d[i]) - tau` 优化回 `d[j] - (d[i] + tau)` 导致修复失效，必须将中间差值声明为 `volatile float diff_ji = d[j] - d[i];` 强制落寄存器/栈断链；(2) `Slaed3` 改用同序比值累乘 `prod *= (delta_k[j] / (d[j] - d[k]))` 时，必须严格跳过 `k == j` 并在循环外单独乘 `delta_j[j]`，防止除零产生 `NaN` 污染整个特征向量列；(3) 严禁在 `Slaed3`/`Slaed4` 中新申请 `pipe.InitBuffer`，必须复用既有的 `tW` / `ws` 槽位以保持 UB 分配字节数 100% 不变。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "为 n>128 实现真正的 GM dstedc 路径，替代当前占位/提前 return：① kernel 端把 A/Q 工作矩阵从 UB 迁出到 GM workspace（n>128 时不再 `pipe.InitBuffer(tA, n*n*4)` / `tQ` 的 n² 缓冲，改用既有 `TfCtx` GM 后端读写），并把 `else if (n <= 128)`（L2721）放宽到 `else if (n <= 256)`，使 n=129..256 走完整 dstedc 分治链而非落进占位尾分支；② kernel 端 `iFloats = (n<=128)?6*(n+8):8`（L262",
+  "_ms": 122752,
+  "_attempt": 2
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- `volatile` 只阻止重结合，不消除 `(d[j]-d[i])-tau` 本身的舍入/灾难性抵消；近简并时仍需补偿减法或双精度，单靠分步 volatile 可能修复无效。\n- 步骤①维护的是一维 `delta[j]`，步骤②却按 `delta_k[j]` 使用二维位移矩阵，未定义存储槽位/生命周期；若真存 n×n，与“复用既有 tW/ws、UB 字节 100% 不变”冲突，可能再次触碰冻结模型。\n- Löwner 改比值累乘仍可能因 `d[j]-d[k]` 近零产生 NaN/Inf，只跳过 `k==j` 不足，近简并 k 也需保护。\n- 验收仅本地仿真，平台 bf16 + 24 核并行更严苛；目标仅本地 pr≥0.985，未给平台真机门禁，收益不可控。\n\n结论：核心修复有效性未证明，且引入未定义的 delta 存储/索引，不值得执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷（要点）**\n\n1. **根因未经证实。** 方案直接假设 n=64/128 的 pr 下降来自 `d[j]-(d[i]+tau)` 的抵消，但没有先做诊断（如对比 delta 误差、Löwner 分量与参考值），三处改动同时进行，无法判断哪一处有效。\n2. **符号丢失。** Slaed3 的 `w_hat = sqrt(|∏…|)` 取绝对值后，特征向量的符号信息丢失。方案自己提到“整列反号”，却没有给符号的恢复方案，修复不完整。\n3. **比值累乘仍会溢出/下溢。** 逐项比值 `delta_k/(d_j-d_k)` 的连乘同样可能超出 FP32 范围，方案没有证明它比原来更稳。`d_j==d_k`（近简并）时分母为零，只说“跳过 k==j”，未处理其他近简并对。\n4. **接口与存储自相矛盾。** 声称“只改 Slaed2/3/4 内部标量”，却要为每个 i 维护全数组 `delta[j]`，即 n×n 量。n=128 时约 64KB，方案未说明放在哪里、是否动到已冻结的 UB 布局。\n5. **`volatile` 不是可靠的防重结合手段。** 它只约束该变量的读写，并不能保证整体表达式的求值顺序；把它当作编译器行为的保证依据并不充分。\n6. **Slaed2 描述混乱。** `c=z[i]/r` 与“用 max 缩放后再开方”互相矛盾；`hypotf` 本身已防溢出，这里的改动意义不明。\n7. **验收门槛有缺口。** 本地 pr≥0.985 与平台 2~4 倍严苛度之间没有余量设计，也没有消融实验来归因。\n\n**是否值得执行：** 不值得按现方案直接执行。它是多点同时修改、缺少诊断与消融、且含内部矛盾的组合方案。建议先做单点诊断（只改 Slaed4 的 delta 计算，对比 pr 与误差），确认根因后再逐项加入。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷要点**\n\n1. **根因未证实**：方案断言 tc1/tc7 的 pr≈0.93 源于 Slaed4/Slaed3 的差商灾难性抵消与 Löwner 连乘溢出，但未给出任何诊断证据（如中间量 dump、误差定位）。三处修改（delta 数组、对数域累乘、Slaed2 判据锁 eps）是“猜测式三连修”，若真实根因在 bf16 中间精度或 24 核切片，本地 FP32 仿真全绿也推不动平台 pr。\n2. **平台严苛度错配**：本地仿真为 FP32，真机为 bf16 中间精度且严苛 2~4 倍；`volatile float` 断链在向量化的 ccec 库算子上能否生效也未验证——风险 (1) 仅靠 volatile 是薄弱防线。\n3. **收益面窄**：仅押 tc1/tc7（0.93→0.985），而 tc2/5/8/11 是 0 分大头，且方案主动冻结了 n>128 决策点（这正是解锁 0 分项的路径），属“修小头放零大头”。\n4. **验收判据口径含混**：pr≥0.985 与 λ_relmax<5e-5 的映射未论证；n=100 pr≥0.990100 这类精确到 6 位的阈值来源不明，可能误判回退。\n\n**判断**：净化后方向合法（未触碰冻结点、未引用虚构守卫、不碰已否证族），修改面小且可本地验证，即便不达预期也低回归风险（Slaed2/3/4 内部改动，n≤128 小 pr 未远离 1.0 有回归门禁）。作为一次低成本数值精度迭代值得执行，但应要求首轮附中间量诊断以避免无效消耗提交次数。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- 方案声称避免 Löwner 连乘溢出，却具体改成直接累乘比值；比值本身及其连乘仍可能上溢/下溢，且跳过 `k==j` 不能避免其他 `d[j]-d[k]` 为零。关键风险并未被消除。\n- 验收仅覆盖固定种子的本地仿真，不能支撑其对平台精度问题的修复预期。\n\n因此不值得按当前方案执行；应先落实有界缩放的乘积算法并处理零分母情形。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 3,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "PASS",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "只能在真实存在的 TwoFloat 分治链函数（`M1DDlartg` @ L394、`M1DDlaed2` @ L1805、`M1DDlaed1` @ L2048、`M1DBacktransform` @ L2370）中定位并修复 `n=100` 第 99 列整体反号的符号生成点；严禁修改 `wsSlots` (L2609)、`iFloats` (L2623)、`else if (n <= 128)` (L2721) 及 `pipe.InitBuffer` 的既有槽位布局与字节数；验收必须以主控指定的 `n=100 batch=1 uplo=0 seed=12345` 达到 `pr_V=1.000000`、`反号列=0/100`、`mism=0/10000` 为硬门禁",
+  "reason": "gemini REJECT: 方案完全偏离本轮唯一硬验收目标（`n=100` 第 99 列整列反号修复，甚至将 `n=100 pr≥0.990100` 保持现状列为不回退即可），且虚构了当前 `TwoFloat` 代码库（`M1DDlaed1`/`M1DDlaed2`）中根本不存在的 FP32 `Slaed2`/`Slaed3`/`Slaed4` 函数与未定义存储空间的 `n×n` 二维数组 `delta_k[j]`。",
+  "advisory": true,
+  "block_reason": "方案完全偏离本轮唯一硬验收目标（`n=100` 第 99 列整列反号修复，甚至将 `n=100 pr≥0.990100` 保持现状列为不回退即可），且虚构了当前 `TwoFloat` 代码库（`M1DDlaed1`/`M1DDlaed2`）中根本不存在的 FP32 `Slaed2`/`Slaed3`/`Slaed4` 函数与未定义存储空间的 `n×n` 二维数组 `delta_k[j]`。"
+ },
+ "blocked_by": null,
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-27-pre",
+ "exec": {
+  "sid": "session-cf51a6ef-292a-4639-817d-cefddd64e256",
+  "settled": true,
+  "waited_s": 122,
+  "report": "① **改动**：未修改文件。已确认实际实现使用 `M1DDlaed2/3/4` 与 TwoFloat 算术；任务书建议的差商、二维 `delta_k[j]` 和有界乘积问题未被定位到具体错误赋值。  \n② **验收**：运行指定 n=100 基准命令，得到 `pr_V=0.990100`、`mism=99/10000`、反号列 `1/100`、`λ_relmax=2.816e-07`，未满足硬门禁。  \n③ **是否成功**：未修复；按任务书要求，在根因未经证实且审核意见未被反证时停止。  \n④ **原因**：现有诊断显示第 99 列是正确特征向量的整体反号，而本轮提议的差商与 Löwner 连乘修正既未由该基准定位支撑，也无法据此解释纯符号错误；同时任务书本身指出位移向量定义与存储、近零分母处理仍有未解决风险。需要更强定位手段后再决定是否修改。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ],
+   [
+    64,
+    true
+   ],
+   [
+    128,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

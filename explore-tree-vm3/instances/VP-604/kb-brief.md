@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`lstsq:p0b-dekker-twoproduct-effective` Dekker/Veltkamp TwoProduct（SPLIT=2^12+1，拆 a*b 为 p+e，不依赖 Fast2Sum 减法抵消）接入 4 处乘法累加〔/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md〕；`lstsq:p0a-nk1-is-zeropad-only` V707（置 0）在本地 CPU sim 的失配只有人为置 0 的 solution[n*k-1]：m=64 n=16 k=1 唯一失配 i=15 want=-〔/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md〕；`lstsq:w8-zero-score-probes` W8真机0分根因探针12发已判：A1 pr=1/batch，A4/A5/A6/A7/A8/A10与基线逐位相同，A2 Fail(NA)，A3 TLE；B2测8K〔Desktop/CANNJudge-总库/00-规范与钩子/10agent-并行工作流-INDEX.md〕
+- **已排除（24h 内不要再试）**：`wave:W23:VP-507` A 列更新单点 two-float 补偿否证：两 shape 上 nk-1 margin 一降一升（0.0043→0.0014、0.0036→0.0053），每〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`lstsq:refuted-18-subs-and-20-probes` 已排除：平台按 batch 调 kernel、读写路径、核数、UB 容量/累积、清零、屏障、DataCopy、dtype/bf16 等（18 发与基线逐位相同）〔Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-交接-20261018-晚.md〕；`lstsq:refuted-micro-variants` 已排除：W17-V77-backsub、V216-lastslot-div（two-float 除法舍入）及 W15-V48-split（4 KB 分块）等变体〔Desktop/CANNJudge-总库/02-资料/桌面归档-20261020/交接与快照/lstsq-W17-10agent并行-准备与结果-20261019.md〕
+- **未测**：（无命中）
+- 库规模：309 卡 / 106 边

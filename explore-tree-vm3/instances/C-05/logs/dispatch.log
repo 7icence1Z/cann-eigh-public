@@ -1,0 +1,21 @@
+===== 2026-10-18T13:36:47+08:00 dispatch C-05 =====
+## C-05 结论：PASS
+
+**改动**：在 `/tmp/vm3-C-05-lane/variant/code/op_kernel/linalg_lstsq.cpp` 的 `Process()` 中、`blk >= mUsed` 早退之后与 batch 循环之前（第 90~96 行区间）插入 volatile 往返，**+3/-0 行**，PRINTF 全保留（`grep -c "PRINTF"` = 7），数值算法一行未动。
+
+**判据逐条结果**
+
+| 判据 | 结果 |
+|---|---|
+| 1) 改动要求 | ✅ diff 仅 1 行注释 + 2 行 `nudge0..4` 声明/回写；位置在 InitBuffer 之后、batch 循环之前 |
+| 1b) PRINTF ≥ 7 且不动算法 | ✅ 计数 7；`tsum_add`/alpha/beta/回代/residuals 零改动 |
+| 2) 合规检查 | ✅ exit 0，`✓ 提交红线（规则1+规则2）0 违规，可提交。` |
+| 3) 本地两档 | ✅ b4 `=> PASS`（sol 2.119e-06）、b3 `=> PASS`（sol 2.086e-05），数值与基线**逐位一致** |
+| 4) CHANGELOG.md | ✅ 已写 `/tmp/vm3-C-05-lane/variant/CHANGELOG.md`（含 +3/-0、两档、真机信号、falsifies） |
+
+**关键判断**：本地两档 PASS 且数值与基线逐位一致，证明 volatile `+0u` 往返**语义等价、无回归**，可安全作为真机 A/B/C 对照的变体。但 PRINTF 必要性的**因果**（删 PRINTF + volatile 是否能消除 RE）属真机指令布局/UB 异常范畴，CPU 仿真不建模——须由 `submit/worker.py` 串行提交验证。若真机该变体仍 RE，即 falsify 布局副作用假设。
+
+**产物**：`instances/C-05/result.json`（合法 JSON，verdict=PASS）、`evidence/`（4 份原始日志/diff）、`notes.md`。未提交任何平台接口，未越界写其它目录。
+
+**过程中两个坑**：① `cp -r $SRC/code $V/code` 前必须 `mkdir -p $V`；② 注释里含 “PRINTF” 会把 grep 计数从 7 抬到 8，已改为“P0 打印”保持证据纯净。
+===== 2026-10-18T13:37:52+08:00 exit rc=0 =====

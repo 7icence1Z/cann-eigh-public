@@ -1,0 +1,22 @@
+--- /home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code/op_kernel/linalg_lstsq.cpp	2026-10-22 08:04:15.938133876 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W34-VP-702-de-2f-add-only/code/op_kernel/linalg_lstsq.cpp	2026-10-22 08:04:18.060253785 +0800
+@@ -26,8 +26,17 @@
+ //   `t1 - p` 若被编译器融合成 FMA(ah,bh,-p)，结果反而更精确（FMA 下该项就是精确残差），
+ //   所以这里不需要 volatile 阻断。
+ __aicore__ inline void tsum_mul(float &sum, float &comp, float a, float b) {
+-    sum += a * b;
+-    comp = 0.0f;
++    const float p = a * b;
++    constexpr float SPLIT = 4097.0f;      // 2^12 + 1
++    const float ca = SPLIT * a;
++    const float ah = ca - (ca - a);
++    const float al = a - ah;
++    const float cb = SPLIT * b;
++    const float bh = cb - (cb - b);
++    const float bl = b - bh;
++    const float e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
++    tsum_add(sum, comp, p);
++    comp += e;
+ }
+ 
+ // [W29-V707] LAPACK dlapy2：sqrt(x^2+y^2) 的安全缩放版（与 snrm2/dlapy2 的舍入对齐）

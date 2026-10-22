@@ -1,0 +1,33 @@
+===== 2026-10-18T09:20:14+08:00 dispatch L-03 =====
+===== 2026-10-18T10:03:01+08:00 dispatch L-03 =====
+===== 2026-10-18T10:07:30+08:00 exit rc=1 =====
+===== 2026-10-18T10:07:32+08:00 dispatch L-03 =====
+===== 2026-10-18T10:12:01+08:00 exit rc=1 =====
+===== 2026-10-18T10:12:02+08:00 dispatch L-03 =====
+===== 2026-10-18T10:16:31+08:00 exit rc=1 =====
+===== 2026-10-18T11:36:10+08:00 dispatch L-03 =====
+## 结论
+
+**假设被证伪（verdict=FAIL）**：在 mN=384、mK=64、mMp=768 时，7 个 `InitBuffer` 合计 **135392 B（132.22 KiB）**，平台 UB 为 **196608 B（192 KiB）**，**余量 61216 B = 31.136%**，未超限。因此 507035 不能由“UB 总和超限导致 InitBuffer 失败”解释。
+
+## 三条判据的证据
+
+1. **公式与源码逐项对齐**（`submit/code/op_kernel/linalg_lstsq.cpp:58-64`，共 7 个 InitBuffer，无第 8 个）：
+   - tRow=12320、tT=12320
+   - tCol/tC/tV/tX 各 3104（4×=12416）
+   - tSol=98336
+   - `all_7_match_formula_terms=true`、`extra_initbuffer_beyond_7=[]`
+2. **代入**：`total_bytes = 135392`（`total_from_formula_bytes` 同值，公式=逐 buffer 求和）。
+3. **容量与比较**：host `linalg_lstsq.cpp:13-14` 调 `GetCoreMemSize(CoreMemType::UB, ub_size)`；数据源为 CANN `platform_config/Ascend910B1.ini:55 ub_size=196608`（`libplatform.so` 含 `ub_size` 字段名）。`135392 < 196608`，`margin_pct=31.136%`，`conclusion=NOT_EXCEEDED`。
+   - 鲁棒性：泛化 `Ascend910B.ini=262144` 时余量 48.352%，同样不超；910B1/B2/B3/B4 均 196608。
+   - 4 个尺寸均为 32B 整数倍（`all_sizes_32B_aligned=true`），无对齐再膨胀。
+   - evidence 中 `formula_calc.txt` 是更早一次独立计算，同样得 135392 / usage 68.86% / over_capacity=False。
+
+## 产物
+
+- `instances/L-03/result.json`（已自检：`verify_result.py` ⇒ `SELFCHECK PASS`，problems NONE）
+- `instances/L-03/evidence/`：`calc_ub_budget.py`、`ub_budget.json`、`calc_ub_budget.log`、`ub_budget.md`、host/kernel/ini 片段、`verify_result.*`
+- `instances/L-03/notes.md`、`instances/L-03/ub_budget.md`
+
+坑：host 代码取了 `ub_size` 但**未打印**，故用同一 API 的数据源 ini 字段并做两档容量敏感性分析；另尝试写 C++ 探针直调 `GetCoreMemSize`，因本机缺 driver 库（`libdrv*/libhal*`）链接失败，不影响数值结论（已记入 notes）。
+===== 2026-10-18T11:38:30+08:00 exit rc=0 =====

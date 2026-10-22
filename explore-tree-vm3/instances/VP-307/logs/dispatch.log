@@ -1,0 +1,21 @@
+===== 2026-10-19T17:11:08+08:00 dispatch VP-307 =====
+**结论：PASS —— 原假设被否证。** 误差并非在某个 Householder 步被一次放大，而是**每一步 RHS 更新舍入的均匀累积**；单步保护不可行。
+
+## 判据结果（逐条）
+
+| 判据 | 结论 | 关键证据 |
+|---|---|---|
+| J1 | ✅ | 改后的 f32 路径仍**逐位等于** CPU-sim `sol.f32`：0/256（n=64）、0/512（n=128）、0/256（n=64 cond=1e6）；逐步记录 j=0..n-1 的 f32/f64/long-double 三轨 |
+| J2 | ✅ | 列范数误差近似线性：n=64 `3.735e-08→3.346e-07`（8.96x，**R²=0.9695**）；n=128 `2.710e-08→3.693e-07`（13.63x，**R²=0.9606**）。最大跃变 n=64 在 **j=0（边界伪影，e_before=0）**，n=128 在 j=76（ratio 11.85）；`max|Δ|/mean|Δ|` 仅 5.3/7.1/5.7，无数量级跳变 |
+| J3 | ✅ | `vrest_frac≈0.70` **每步恒定**（m/n=2 的结构性结果），`V_j` 恒为 O(1)（0.71/-0.75），`w/‖C_col‖`=0.02~0.33，`‖C_col‖`=3.6~6.7。每步注入 `d_upd_err` 均值 3.2-3.8e-08；**行误差与该行定型步注入量的相关系数 0.665/0.723/0.753**。n=64 的 j=63 有 40x 跳变（`d_upd_err=1.44e-07`，残余行耦合上界 6.07e-07），但 n=128 的 j=127 仅 1.3x ⇒ 非普遍放大 |
+| J4 | ✅ | 明确判定：**误差均匀累积（无跃变）→ 单步保护不可行**。单步注入 max/sum = 0.051/0.025/0.067；单步保护中位降幅 11.7%/**-26.4%**/0%，最优 j 漂移 0→49→1，n=128 还出现比 baseline 差 5.5x |
+| J5 | ✅ | 1 发建议改为**全程 two-float（hi/lo）存 C 并补偿更新**（V/AT 保持 f32、保留 `tsum_add`）；预测 3.3e-07→≤1e-08，验收 `‖C32-C64‖_col ≤1e-7`、`C[n-1] rel ≤1e-6`、n·k=800 不新增 hard target、耗时 ≤1.5x。**不推荐**单步 two-float（j* 不可识别） |
+
+## 产物
+- `instances/VP-307/result.json`（合法 JSON，17 条可复现 evidence，`cost_tokens_est=0`，含 `exploration` 段）
+- `instances/VP-307/evidence/`：`error_curve.json`(382KB，三形状完整 steps+单步注入/保护+机制相关)、`dump_curve.cpp`、`run.sh`、原始曲线 txt/json、`j3.json`/`summary.*`
+- `instances/VP-307/notes.md`（10 行，含 2 个坑：`vrest_frac` 双重归一化、`RunF32` 传值导致回代失配）
+- `explore/lstsq/n07-c-pollution.md`（探索卡，status=done，含候选子女方向）
+
+`bash instances/VP-307/evidence/run.sh` 已验证可完整复现（run_rc=0，数值一致）；全程只写 `instances/VP-307/`、`explore/lstsq/`、`/tmp/vm3-VP-307-work`，未提交平台、未用模型通道。
+===== 2026-10-19T17:17:24+08:00 exit rc=0 =====

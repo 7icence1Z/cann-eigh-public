@@ -1,0 +1,24 @@
+{
+  "vp": "L-10",
+  "verdict": "PASS",
+  "evidence": [
+    "判据1 静态定位：/home/wzh/go/cannjudge/lstsq/submit/code/op_host/linalg_lstsq.cpp:33 `GetStorageShape()`；:34 dn；:35 mm=dim(dn-2)；:36 nn=dim(dn-1)；:38 `for(i=0;i<dn-2;++i) bb*=dim(i)`；:41 kk=dim(db-1)；:42 写 tiling m/n/k/batch（submit 与 work/v11-sync/code 的 md5 同为 eb40d9bb4a59c174cbe70e95f37d1930，确认为真机被测版本）",
+    "判据1 逐字复刻运行：g++ -std=c++17 -O2 /tmp/vm3-L-10/probe/shape_probe.cpp -o /tmp/vm3-L-10/probe/shape_probe && /tmp/vm3-L-10/probe/shape_probe  ⇒ (m,n)=A[512,256]/B[512,8] → m=512 n=256 k=8 batch=1； (b,m,n)=A[3,512,256]/B[3,512,8] → m=512 n=256 k=8 batch=3； (m,n,1)=A[512,256,1]/B[512,8,1] → m=256 n=1 k=1 batch=512； 附 (1,b,m,n)=A[1,3,512,256] → batch=3（前置维乘积累乘）",
+    "判据2 题面语义：/home/wzh/go/cannjudge/lstsq/notes/goal-card.md:10-15（摘录见 instances/L-10/evidence/doc-semantics.txt）给出 A `[..., m, n]`、B `[..., m, k]`、solution `[..., n, k]`、batch∈[1,32]；故 (m,n,1) 的 doc 分解 = batch=dim0=512、m=dim1=256、n=dim2=1，与现实现输出 (batch=512,m=256,n=1) 完全一致，且 batch=512>32 已超出题面约束 ⇒ 该形态不可能是实机 testcase",
+    "判据2 错误组合（唯一错位链）：仅当 rank>2 的末维 1 是“人为追加维”而非 batch 时，(m,n,1)/(m,k,1) 会把 m→batch、n→m、k→n（实得 batch=512,m=256,n=1,k=1，期望 batch=1,m=512,n=256,k=8）；(b,m,n) 与 (b,m,1)(n=1 真边界，A=[3,64,1]→m=64,n=1,batch=3) 均非错误组合 ⇒ 假设“3D 输入把 batch 维算错”不成立",
+    "判据2 kernel 侧交叉复核：/home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp:38-40 SetGlobalBuffer 长度 m*n*batch / m*k*batch / n*k*batch（:38-41）；:78 b∈[0,mBatch) 按 GetBlockIdx 步进；:103-105 偏移 aInBase=b*mA*mN、bInBase=b*mA*mK、solBase=b*mN*mK —— 与 host 推出的 batch 自洽，batch 维无二次错算",
+    "判据3 修法+对照：/tmp/vm3-L-10/probe/shape_probe2.cpp 实现 host_fixed：dn<2 → 失败；dn==2 → batch=1；dn>=3 → batch=prod(dim(0..dn-3))（uint64 累乘，校验∈[1,32]）；逻辑 m/n 取 GetOriginShape()；物理 batch 取 storage 除末两维之积，row stride/batch stride 取 storage；并校验 B rank==A rank、行数一致",
+    "判据3 对照输出：g++ -std=c++17 -O2 /tmp/vm3-L-10/probe/shape_probe2.cpp -o /tmp/vm3-L-10/probe/shape_probe2 && ./shape_probe2 ⇒ C1/C2/C4/C5 fixed=ok 且与原实现同值；C3 (m,n,1) fixed=ERR \"batch out of [1,32]\"（拒绝而非静默错分）；C6 storage n 被 pad 到 264 时原实现得 n=264（错）而 fixed 保 n=256、rowStride=264；C7 storage 多一维 [3,512,256,8] 时原实现得 m=256,n=8,batch=1536（这才是“batch 被算错”的真实触发条件），fixed=ERR \"origin/storage batch mismatch\"",
+    "复现入口（照任务书）：S=/tmp/vm3-L-10/lstsq; mkdir -p $S && cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/; sed -n '28,56p' $S/submit/code/op_host/linalg_lstsq.cpp（输出见 instances/L-10/evidence/host-tiling-28-56.txt）"
+  ],
+  "artifacts": [
+    "instances/L-10/evidence/shape_probe.out",
+    "instances/L-10/evidence/shape_probe2.out",
+    "instances/L-10/evidence/host-tiling-28-56.txt",
+    "instances/L-10/evidence/doc-semantics.txt",
+    "instances/L-10/evidence/kernel-batch-offsets.txt",
+    "instances/L-10/evidence/fix-host-parsing.cpp"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "verdict=PASS 表示三条判据（推演/语义比对/修法）全部满足；待验证假设本身是否证的：3D 的 (b,m,n) 由 dim(dn-2)/dim(dn-1)+前置维乘积累乘正确得到 m/n/batch，(m,n,1) 按题面 `[..., m, n]` 语义也与代码一致（batch=512 超界说明该形态不存在），故 host shape 解析不是 507035 根因。真实隐患只在 GetStorageShape()：若 storage 比 origin 多出 pad 维（C7）才会把 batch 算成 1536，FORMAT_ND 下不发生；修法见 fix-host-parsing.cpp。"
+}

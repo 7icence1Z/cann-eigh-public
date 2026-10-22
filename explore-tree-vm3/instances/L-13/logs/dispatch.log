@@ -1,0 +1,35 @@
+===== 2026-10-18T09:20:34+08:00 dispatch L-13 =====
+===== 2026-10-18T10:16:52+08:00 dispatch L-13 =====
+===== 2026-10-18T10:21:21+08:00 exit rc=1 =====
+===== 2026-10-18T10:21:23+08:00 dispatch L-13 =====
+===== 2026-10-18T10:25:52+08:00 exit rc=1 =====
+===== 2026-10-18T10:25:53+08:00 dispatch L-13 =====
+===== 2026-10-18T10:30:22+08:00 exit rc=1 =====
+===== 2026-10-18T11:45:17+08:00 dispatch L-13 =====
+## 结论
+
+**假设成立（PASS）**：平台按**平方和**判 `residuals`（与 `numpy.linalg.lstsq` 一致），而不是按范数。
+
+三条独立证据链：
+
+| 证据 | 内容 | 位置 |
+|---|---|---|
+| ① 官方题面原文 | `GET /api/problems/6ab0ff69b0477ec41e3515bc` → HTTP 200，desc 明确写 `residuals[:, j] = ‖A X[:, j] − B[:, j]‖₂²`；规格表“残差**平方和** `‖AX−B‖₂²`”；禁止事项“**对残差开方**” | `evidence/platform_scrape.txt:30,39,59` |
+| ② 本地 ref | `np.linalg.lstsq(...)` + `# numpy 返回 sum of squared residuals` / `res = residuals`（L70-76） | `evidence/numpy_ref_grep.txt` |
+| ③ 平台实测 | 提交 `6ad33972`（v10-print，residuals 写 `ss + ssC` **未开方**，`linalg_lstsq.cpp:306`）→ **c0 `pr=1, status=Pass`**；G1 档（best 8.29µs，m>n）说明 residuals 参与判分且全通过 ⇒ 平台 golden 即平方和。反证：c11 `pr=0.99875`，失败率 0.00125 **<** 1/(n+1) ≥ 1/513=0.00195（题面 n≤512），若按范数判，residuals 必全错，矛盾 | `evidence/v10_print_case_table.txt`、`history_submissions.txt` |
+
+判据 2 的量化（`evidence/resid_probe.json` / `pr_impact.json`）：
+- 10 个 m>n case、105 个 residuals 元素，`r²∈[19.53, 277.47]`、`√r²∈[4.42, 16.66]`
+- 口径反了时超阈倍数 **15274× ~ 182202×**，105/105 元素失败
+- pr 影响：合并元素口径 `pr=n/(n+1)∈[0.5, 0.9974]`，per-output 平均口径 `0.5`；m=n 的 case 不受影响
+
+残余前提已写入 notes：c0/c11 的 `m>n` 由 goal-card 时间分档 + best_time（8.29/7.86/8.17/7.90µs ↔ G1；239.18µs ↔ G3b）交叉标定，平台 testcase 端点 403 不直接给 shape。单发闭合方案（如需第三方复核）：只把 residuals 改为 `sqrt(ss+ssC)` 提交一次，看 m>n 各 case 的 `precision_ratio` 是否从高位跌到 0。
+
+## 产物（全部齐备，JSON 已校验）
+
+- `instances/L-13/result.json`（verdict=PASS，8 条 evidence，11 个 artifacts）
+- `instances/L-13/evidence/`（11 个原始输出文件）
+- `instances/L-13/notes.md`（测法、坑、复现命令）
+
+纪律：**未做任何提交**，平台访问仅为只读 `GET /api/problems`、`GET /api/submissions`；写入仅限 `instances/L-13/` 与 `/tmp/vm3-L-13-*`。
+===== 2026-10-18T11:50:36+08:00 exit rc=0 =====

@@ -1,0 +1,31 @@
+{
+  "vp": "C-04",
+  "verdict": "PASS",
+  "evidence": [
+    "改动：$V=/tmp/vm3-C-04-lane/variant，基线 $SRC/work/v13-mixguard/code；`diff -u orig.cpp $V/code/op_kernel/linalg_lstsq.cpp` 仅 1 个 hunk @L90-100，+8/-4（含 2 行注释）→ evidence/c04-kernel.diff",
+    "判据1 改动落地：L95 `uint32_t bCur = blk;` L96 `while (bCur < mBatch) {` L97 PRINTF(P1,bCur) L98 SolveOne(bCur,...) L99 PRINTF(P9,bCur) L100 `bCur += mUsed;`；`grep -n \"blk >= mUsed\"` → L90 保留",
+    "判据1b PRINTF：`grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp` = 7（>=7，基线同为 7，未删）",
+    "判据1b 算法未动：diff 只有上述 1 个 hunk，tsum_add/alpha/beta/回代/residuals 段落零改动（`diff -u` 无其它输出）",
+    "判据2 合规：`cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code` rc=0，输出含「✓ 提交红线（规则1+规则2）0 违规，可提交。」→ evidence/c04-compliance.log",
+    "判据3 b4：`bash /tmp/vm3-lane/build_and_check.sh $V c04` → `[c04/b4] rc=0 [result] attempt=1 wall_ms=195.1 sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0 res_worst_rel=2.408e-07 margin=0.001 bad_res=0 => PASS`；[summary] PASS → evidence/c04-b4.log",
+    "判据3 b3：`[c04/b3] rc=0 [result] attempt=1 wall_ms=396.6 sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0 res_worst_rel=1.718e-07 margin=0.001 bad_res=0 => PASS`；[summary] PASS → evidence/c04-b3.log",
+    "批次覆盖：b4 档 `grep -c 'P1 solve'`=4 / `grep -c 'P9 done'`=4（b=3,0,2,1 各一次）；b3 档=3/3（b=2,1,0），P1/P9 严格成对，无重复无遗漏",
+    "判据4 CHANGELOG：$V/CHANGELOG.md 已写入（含 +8/-4 diff 行数、两档结果、真机预期信号、falsifies），副本 evidence/CHANGELOG.md",
+    "数值等价：两档 sol_worst_rel/res_worst_rel 与基线 v13-mixguard 逐位一致（2.119e-06 / 2.086e-05；2.408e-07 / 1.718e-07）",
+    "覆盖边界：两档 mUsed==batch（4/4、3/3）⇒ while 体每核仅执行 1 次，本地未覆盖 bCur+=mUsed 的多轮迭代路径"
+  ],
+  "artifacts": [
+    "instances/C-04/result.json",
+    "instances/C-04/notes.md",
+    "instances/C-04/evidence/CHANGELOG.md",
+    "instances/C-04/evidence/c04-kernel.diff",
+    "instances/C-04/evidence/c04-compliance.log",
+    "instances/C-04/evidence/c04-b4.log",
+    "instances/C-04/evidence/c04-b3.log",
+    "instances/C-04/evidence/c04-lane-stdout.log",
+    "/tmp/vm3-C-04-lane/variant/CHANGELOG.md",
+    "/tmp/vm3-C-04-lane/variant/code/op_kernel/linalg_lstsq.cpp"
+  ],
+  "cost_tokens_est": 12000,
+  "notes": "verdict=PASS：判据1/1b/2/3/4 全部满足。改动语义等价（for 三段 ↔ bCur 初值/条件/体尾自增），数值与基线逐位一致。重要边界：本地两档 mUsed==batch，每核只跑 1 轮，故本地 PASS 只证明单迭代等价，不等价于多轮迭代路径已验证；若平台 pr 不变，可否定『for 头运行时步长 b+=mUsed 这一代码形态本身』的假设，但不能排除 mUsed<batch 多轮路径问题。未做平台提交（按纪律由 submit/worker.py 串行执行）。"
+}

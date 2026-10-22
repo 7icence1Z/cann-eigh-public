@@ -1,0 +1,16 @@
+diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp /home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-localize/code/op_kernel/linalg_lstsq.cpp
+--- /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W34-VP-705-c2-localize/code/op_kernel/linalg_lstsq.cpp	2026-10-22 08:18:54.413348551 +0800
+@@ -351,8 +351,11 @@
+                     AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                     AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+                     float w = 0.0f, wC = 0.0f;
++                    // [W34-VP-705] 单变量改动：3b（QᵀB 落地列）的内积由「f32 普通乘 + 补偿累加」
++                    //   改为与 3a（A 右侧列）一致的 Dekker TwoProduct 精确乘（tsum_mul）。
++                    //   目的：让 A 侧与 B 侧的施加精度对齐，量化「乘积项精度」对尾部元素的影响。
+                     for (uint32_t i = j; i < mA; ++i) {
+-                        tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
++                        tsum_mul(w, wC, ubV.GetValue(i), ubC.GetValue(i));
+                     }
+                     w = tau * (w + wC);
+                     // W24-V603: 向量化 c -= v*w（Axpy，Level-2；自 W21-V240 移植），替代逐元素标量循环

@@ -1,0 +1,47 @@
+VP-201 · V73-colpivot 实验汇总（全部原始日志见本目录）
+==================================================
+
+J1 单变量
+  diff -ru submit/code work/W17-V73-colpivot/code  → 只命中 op_kernel/linalg_lstsq.cpp（19_j1_diff.patch）
+  diff -ru work/W16-V70-normV/code work/W17-V73-colpivot/code → 69 行增删（20_vs_v70_diff.patch），内容仅：
+    · tPerm buffer（perm 表）+ SolveOne 参数
+    · 3p) 列主元选择（[j,m) 平方和，tsum_add）
+    · 3q) AT 整列交换（pj!=j 时两读两写）
+    · 3r) 回代后 x[perm[j]]=x_perm[j] 反置换
+    · κ(R) 对角比 + nswap 诊断打印（J4/J5 要求的输出）
+  QR 的 Householder 更新、回代、残差段数值逻辑未改。
+
+J2 编译
+  bash tools/build_variant.sh .../W17-V73-colpivot/code VP-201 --build-only → rc=0
+
+J3 数值（CPU 仿真）
+  --m=32 --n=16 --k=4 --batch=4 --cores=4
+  [result] sol_worst_rel=3.408e-05 bad_sol=0 res_worst_rel=2.402e-07 bad_res=0 => PASS
+  V70 同命令基线同为 sol_worst_rel=3.408e-05（03_base_32x16_b4.log）
+
+J4 精度（batch=1，两档形状）
+  形状             V73 变体        V70 同形状基线    κ(R) 对角比估计   nswap
+  128x64  k=4      3.199e-04       3.199e-04         100             0
+  256x128 k=4      2.021e-04       2.021e-04         100.01          0
+  硬门槛：<= 8.238e-06（任务书给定）→ 不达标（两档均差约 2 个数量级）
+  且与同形状 V70 基线逐位相同 ⇒ 零改善。
+  ★ 口径核对：8.238e-06 实为 V70 在 32x16/batch=1 的 sol_worst_rel（04_base_32x16_b1.log），
+    不是 128x64 / 256x128 的基线 → J4 的数字门槛与所列形状口径错位。
+    V73 在 32x16/batch=1 上同样是 8.238e-06（05_v73_32x16_b1.log，nswap=0），零改善。
+  κ 数值来自 kernel PRINTF：kRmax_milli/kRmin_micro（128x64：1000/10000；256x128：1000/9999）
+  V70 基线日志：01_base_128x64.log、02_base_256x128.log
+
+J5 判读（三分支）
+  (a) c11 pr=1.0 ⇒ 近奇异 R 是根因：**本地无 c11 通道**（c11 是真机评测 case，CPU 仿真
+      harness 只产出 sol_worst_rel/bad_sol/bad_res），无法观测 c11；本地可测口径下假设未获支持。
+  (b) pivoting 只对部分形状有效：本地更弱——**pivoting 完全退化为恒等**：所有形状/cond
+      nswap=0（32x16 cond=100：14_j3b；128x64 cond=100：17_j4b；256x128 cond=100：18_j4b；
+      128x64 cond=1e6：15_cond1e6；32x16 cond=1e6 seed=7：16_seed7），解与 V70 逐位相同。
+      结构性原因：harness 的 MakeMatrix A=(Q1·diag(s))·Q2^T 使列范数天然单调递减，
+      第 j 列恒为剩余列中范数最大者 ⇒ xGEQP3 式选列恒选 pj=j。
+  (c) c0/c1/c6/c8 仍全 0：本地无这些真机靶点的观测通道，不能判定。
+
+结论：FAIL。J4 硬门槛不达标（3.199e-04 / 2.021e-04 ≫ 8.238e-06），且相对 V70 零改善；
+假设「列主元把 sol_worst_rel 再降一个量级」在本地可测范围内被证伪。
+附注：任务书所给 V70 基线 8.238e-06 在本地无法复现（同形状实测 3.199e-04 / 2.021e-04），
+     疑为另一 harness 版本/形状/seed；c11 是否可被 pivoting 打到 1.0 必须真机验证。

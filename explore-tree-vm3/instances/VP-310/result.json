@@ -1,0 +1,39 @@
+{
+  "vp": "VP-310",
+  "verdict": "PASS",
+  "evidence": [
+    "J1: python3 instances/VP-310/evidence/regen_snapshot.py -> status_counts={alive:14, dead:3, open:1, settled:5}, nodes=23; 快照 instances/VP-310/evidence/tree_snapshot.json (JSON valid) 含 W17 VP-201..210 done、W18 VP-211..213 unstarted、W19 VP-301..309 running、VP-310 settled",
+    "J1: W18 未启动的硬证据 = `ls instances/VP-211` -> 'No such file or directory'（VP-212/213 同）；W19 节点 = instances/VP-30x 目录存在但无 result.json（快照 generated_at=2026-10-19T17:12:49+0800）",
+    "J2: 三发序列 = n-c-zero-shot(VP-211, C[n-1][k-1] 置 0) -> 若 flat n-r-one-shot(VP-212, R_nn=1.0) -> 若仍 flat n-writeback-probe(VP-213, ubSol 哨兵)；每发四分支 confirm/flat/partial/build-fail 与下一发已写死（reports/W19-trial-budget.md §2）",
+    "J2 判读基准: python3 instances/VP-310/evidence/regen_fingerprints.py -> V61(b3lastzero) pr=[0.984375,0.998047,0.751302,0,0,0,0.984375,0.998047,0.999674,0,0,0.99875] (ledger line 92)；V70 baseline pr=[1,0,0.750977,0,0,0,0,0,0,0,0,0.999583] (line 101)；V61 与 V62(b3lastone) 指纹完全相同 (line 93)",
+    "J3: python3 instances/VP-310/evidence/regen_eig.py -> H(prior)=1.871 bit; EIG(weighted): E1=1.1884, E2=0.7476, E3=0.7476, E6=0.4594, E7=0.3264, E5=0.2921, E4(VP-301 pure PRINTF)=0.0206；排序 E1 > E2=E3 > E6 > E7 > E5 > E4",
+    "J3 链式校验: E1 1.1884 + P(E1 flat)=0.35 * E2条件EIG 0.8631 + P(E1&E2 flat)=0.30 * E3条件EIG 0.9710 = 1.7818 <= H(prior)=1.871（regen_eig.py 输出 sequence.chain_check）",
+    "J3 敏感性: P(H1) in {0.4,0.5,0.6,0.7,0.8} -> E1 EIG in {1.1428,1.1432,1.0855,0.9672,0.7792}，E1 恒排第 1；PRINTF 可见性 p in {0,0.5,1} -> E4 EIG = {0,0.0108,0.0217}，不改变排序",
+    "J4 不发清单: n-reorth(V78/VP-205, H^2=I 第二遍撤销第一遍, FAIL)、n-iterrefine(V74/VP-202, n64 恶化 4.41x, FAIL)、n-backsub-win(V77/VP-204, 1.0004x 且最坏误差不在末行, FAIL)、n01-c-bits(VP-301 纯探针 EIG=0.02)、n03/n04/n06(修复候选, 诊断期不发)、n05(本地 nswap=0 无判别力)；证据 instances/VP-20{2,4,5}/result.json",
+    "J5 停止条件: 零信息 = (i) 12 维 pr 向量逐位相同 (ii) case 状态全同 (iii) 无新 stdout/sideband（time 在基线 ±8.07us 内）；连续 2 发零信息 => 停真机试错，转本地复刻(VP-302/307)或换路线(H4 容差/比较)；附加护栏：剩余额度<5 发停、单发>30min 未判读落 INCONCLUSIVE",
+    "额度硬事实: config/verimode3.env:8 '50/日配额'；trial-ledger.jsonl:101-103 quota before 3 -> after 0 (2026-10-19T07:40:06)；line 104 (09:02) quota=null 共享 cookie 通道；ledger 104 行 md5=b45306625f01fd9283f5d5eeff9c1f82；任务书口径共享账号约 47 发，本波计划 3 发 = 6.4%",
+    "关键修正: W19 无干预式 K3 判决节点（VP-301 只读 bits、不改数值 => pr 必与 V70 逐位相同），第一发必须用 W18 的 VP-211（VP-301 骨架 + 一行 SetValue）；VP-301 的 J5 判据 '|C| in [0.2,1.0] => K3 确认' 在 H2/H3/H4 下同样成立，不可判定，应改为 '置 0 后 12 维 pr 指纹'",
+    "合规: 零真机提交、未启动 worker、未调用提交接口；未改 submit/code 与其它实例目录；只写 instances/VP-310/、reports/W19-trial-budget.md、canjudge/lstsq/explore/lstsq/n10-budget.md"
+  ],
+  "artifacts": [
+    "instances/VP-310/result.json",
+    "instances/VP-310/notes.md",
+    "instances/VP-310/evidence/tree_snapshot.json",
+    "instances/VP-310/evidence/eig_table.json",
+    "instances/VP-310/evidence/ledger_fingerprints.json",
+    "instances/VP-310/evidence/regen_snapshot.py",
+    "instances/VP-310/evidence/regen_fingerprints.py",
+    "instances/VP-310/evidence/regen_eig.py",
+    "reports/W19-trial-budget.md",
+    "/home/wzh/go/cannjudge/lstsq/explore/lstsq/n10-budget.md"
+  ],
+  "exploration": {
+    "node_id": "n10-budget",
+    "parent": "root",
+    "status": "done",
+    "card": "explore/lstsq/n10-budget.md",
+    "summary": "23 节点快照(存活14/死路3/未决1/已结算5)；3 发序列 E1(VP-211 C置0, EIG 1.188)>E2(VP-212)>E3(VP-213)；纯探针 VP-301 EIG 0.021 不发；连续 2 发零信息即停。"
+  },
+  "cost_tokens_est": 0,
+  "notes": "零真机额度。J1-J5 全满足 => PASS。核心结论：W19 十节点缺干预式 K3 判决实验，第一发应改用 W18 的 VP-211（VP-301 骨架 + 一行 SetValue）；判读基准 V61 指纹（ledger line 92）与 V70（line 101）逐位可比。限制：EIG 先验 0.60 来自 VP-209 本地自洽性（非真机），敏感性 P(H1) 0.4-0.8 下排序不变；PRINTF 真机可见性未证实，三发判读不依赖 stdout。"
+}

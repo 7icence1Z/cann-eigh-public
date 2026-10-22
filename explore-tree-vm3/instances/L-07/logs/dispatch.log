@@ -1,0 +1,39 @@
+===== 2026-10-18T09:20:22+08:00 dispatch L-07 =====
+===== 2026-10-18T10:03:09+08:00 dispatch L-07 =====
+===== 2026-10-18T10:07:38+08:00 exit rc=1 =====
+[dispatch] 清理转储 4.5M  /tmp/vm3-L-07/build/npuchk
+===== 2026-10-18T10:07:47+08:00 dispatch L-07 =====
+===== 2026-10-18T10:12:16+08:00 exit rc=1 =====
+===== 2026-10-18T10:12:17+08:00 dispatch L-07 =====
+===== 2026-10-18T10:16:46+08:00 exit rc=1 =====
+===== 2026-10-18T11:36:18+08:00 dispatch L-07 =====
+**结论先行：假设不成立（回代并不读入尾部脏数据）。三条判据全部执行且全部满足（3/3），但结论是否决该根因 ⇒ `verdict=FAIL`（按 L-01 的「PASS=假设成立/CONFIRMED」口径），并在 JSON 里用附加键 `criteria_met:"3/3"`、`hypothesis_confirmed:false` 标明机器可读状态。**
+
+## 关键证据
+
+| 判据 | 结论 | 证据 |
+|---|---|---|
+| 1) 追 ubX.GetValue/SetValue 索引范围 | 只有 `jj`、`i` 两种下标 | 回代段（`linalg_lstsq.cpp:252-273`）共 7 个访问点：264 `ubX/ubCol.GetValue(jj)`、265 `ubX.SetValue(jj)`、267 `ubX.SetValue(i)/ubX.GetValue(i)/ubCol.GetValue(i)`、271 `ubX.GetValue(i)` |
+| 2) 循环边界只访问前 n 个 | `jj∈[0,n-1]`、`i∈[0,jj-1]`、`i∈[0,n-1]`，无一循环以 `mMp`/`mA` 为上界 | 循环头仅 4 个（253/259/266/270）；布局算术：m=33 ⇒ mMp=40，尾部 `[33,40)` 7 floats 落在**本列槽** `[j*40,(j+1)*40)` 内，与回代下标 `[0,15]` 无交集 |
+| 3) m=33 对拍误差与 m=32 一致 | 3 seed × 2 配置全部 PASS，无系统性劣化 | 3.298e-06 vs 5.223e-06；1.945e-06 vs 1.265e-05；3.393e-05 vs 4.061e-06（最大误差出现在 m=32，容差余量 ≤2%） |
+
+**动态守卫**（/tmp 副本插桩，7 个访问点全部套上 `idx>=n` 计数）：
+```
+m=32: [L07DBG] maxXIdx=16 maxColIdx=16 violX=0 violCol=0 nlane=544
+m=33: [L07DBG] maxXIdx=16 maxColIdx=16 violX=0 violCol=0 nlane=544   # mMp=40 但访问集合不变
+```
+
+**决定性反证（workspace 毒化）**：整块 workspace 预填 `0` / `NaN(0x7fc00000)` / `1e30f` 三种初值，m=33 的 solution+residuals 数据行**逐字节相同**（`data_sha256=4a29df12…`，各 68 行），NaN 版输出 nan/inf 出现 0 次 —— 尾部若参与计算必然被污染。
+
+**真实但无害的观察**（写进 evidence 第 9 条）：transpose 只写到第 `m-1` 行，padding `[m,mMp)` 从未初始化，却被 `colBytes=mMp*4` 的整列 DMA 搬入 UB 并整列回写（166/244/256/261/207/229 行等）。它不影响任何 `0..n-1` 的结果（毒化已证），属可选洁癖修复，与 507035 无关。
+
+## 产物
+- `instances/L-07/result.json`（合法 JSON，`python3 -m json.tool` 等价校验通过：6041 B，9 条 evidence，17 个 artifact 全部存在）
+- `instances/L-07/evidence/`：`01_index_trace.log`、`01_index_bounds.json`、`02_dyn_index_guard.log`、`03_ws_poison.log`、`03_dump_m33_ws{0,NaN}.txt`、`04_pair_3seeds.log`、`05_layout_table.{log,json}` + 全部可复现脚本（`inst_index_trace.py`/`layout_arith.py`/`run_dyn.sh`/`run_poison.sh`/`cmp_poison.sh`/`run_pair3.sh`/两个 patch 脚本）
+- `instances/L-07/notes.md`（8 行：测法、坑、复现命令）
+
+边界纪律：只写 `instances/L-07/` 与 `/tmp/vm3-L-07*`；项目树未改（kernel 与 harness 的 md5/mtime 仍是 10-17 原值 `a6e586e9…`）；未调用任何提交接口；`STOP` 检查两次均不存在。
+===== 2026-10-18T11:39:50+08:00 exit rc=0 =====
+[dispatch] 清理转储 4.5M  /tmp/vm3-L-07/buildD/npuchk
+[dispatch] 清理转储 4.5M  /tmp/vm3-L-07/buildA/npuchk
+[dispatch] 清理转储 4.7M  /tmp/vm3-L-07/buildP/npuchk

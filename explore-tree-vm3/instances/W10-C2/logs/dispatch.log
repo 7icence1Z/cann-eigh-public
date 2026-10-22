@@ -1,0 +1,28 @@
+===== 2026-10-18T16:56:43+08:00 dispatch W10-C2 =====
+## 结论
+
+**W10-C2 判定：PASS**（5 条判据全部满足；`result.json` 已落盘且为合法 JSON）。
+
+## 判据逐条证据
+
+| # | 判据 | 结果 |
+|---|---|---|
+| 1 | 差异审查 | 单一 hunk，仅新增 1 行 `AscendC::PipeBarrier<PIPE_ALL>();`（`work/W10-C2-barrier-batch/code/op_kernel/linalg_lstsq.cpp:291`，P5 sol 写之后/residuals 之前），无删除、无夹带 |
+| 2 | 合规 | `compliance_check.py` 退出码 **0**，规则 1/2/3 违规均 0，输出“可提交” |
+| 3 | 编译 | `build_and_check.sh ... w10c2`：b4 `rc=0`、b3 `rc=0`；两份日志各含 1 处 `[3/3] 运行`，`error:`/`undefined reference` 命中 **0** |
+| 4 | 禁项 | `grep -c "SyncAll"` = **0**（无第二 TPipe、无条件 InitBuffer） |
+| 5 | 落盘 | `instances/W10-C2/result.json`（JSON 校验 rc=0）+ `notes.md` + `evidence/` 6 个原始文件 |
+
+本地对拍（仅记录）：
+- b4：`sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0`，`res_worst_rel=2.408e-07` → PASS
+- b3：`sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0`，`res_worst_rel=1.718e-07` → PASS
+
+## 关键发现（已写入 notes/result）
+
+1. **路径不一致**：任务书 `$V=work/C2-barrier-batch` 不存在，实际目录是 `work/W10-C2-barrier-batch`（registry `variant: C2-barrier-batch`）。全部判据按实际目录执行，未改任何文件。
+2. **旧日志是失败版本**：`/tmp/vm3-lane/W10C2-*.log`（16:54）报 `'PIPE_ALL' is not a member of 'AscendC'`；16:56 变体已修正为无限定的 `PipeBarrier<PIPE_ALL>()`，本次用 tag `w10c2` 独立重跑。
+3. **位置语义**：barrier 在 `SolveOne` 内 P5 之后，而非 `for (b...)` 循环末尾——每 batch 仍执行一次，但 residuals 段之后到下一 batch 的间隙未被屏障覆盖；与 C3（sol 写前）位置不同、不重复。
+4. **假设证据强度**：本地 CPU 仿真是顺序执行，各变体对拍数值一致，对“跨 batch 流水线竞争是根因”**无区分度**；PASS 只表示变体合规且对拍通过，根因是否成立需 W10 平台侧多轮稳定性数据汇总，不能据此推断为已证实。
+
+产物：`/home/wzh/go/verimode3/instances/W10-C2/{result.json,notes.md,evidence/}`；STOP 文件不存在，未越界写入其它实例目录，未调用任何提交脚本。
+===== 2026-10-18T16:58:12+08:00 exit rc=0 =====

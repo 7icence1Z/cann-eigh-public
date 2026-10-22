@@ -1,0 +1,29 @@
+{
+  "vp": "C-07",
+  "verdict": "PASS",
+  "evidence": [
+    "改动落盘: /tmp/vm3-C-07-lane/variant/code/op_kernel/linalg_lstsq.cpp 由基线 351 行变 405 行, 新增 PhaseTranspose(103行)/PhaseQr(176行)/PhaseBackSub(279行), SolveOne(373行)只剩3行顺序调用; 见 evidence/solveone-split.diff",
+    "diff 规模: diff -u 基线 vs 变体 = 119 行(+62/-10); 删除项仅为原 SolveOne 签名 8 行 + PhaseTranspose 用不到的 solBase/colBytes 2 行, 无任何数值算法行被删改 (grep '^-' evidence/solveone-split.diff)",
+    "基准地址重算: PhaseTranspose 内重算 atBase/at0Base/btBase/bt0Base/aInBase/bInBase, PhaseQr 内重算 atBase/btBase, PhaseBackSub 内重算 atBase/at0Base/btBase/bt0Base/solBase, 公式与基线逐字符相同(grep -n 'Base =' 变体文件), 无跨函数局部变量",
+    "判据1b: grep -c PRINTF /tmp/vm3-C-07-lane/variant/code/op_kernel/linalg_lstsq.cpp => 7 (基线同为 7); P2/P3/P4/P5 位置原样保留在对应阶段函数内",
+    "算法未改: tsum_add/alpha=(a0>=0?-nrm:nrm)/beta=2.0f/vtv/回代 xj=ubX[jj]/ubCol[jj]/residuals r=ubCol[i]-ubC[i] 全部在 diff 的 + 侧逐字保留, - 侧无对应行",
+    "判据2合规: cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py /tmp/vm3-C-07-lane/variant/code => rc=0, 输出 '✓ 提交红线（规则1+规则2）0 违规，可提交。' (evidence/compliance.log)",
+    "判据3 b4: bash /tmp/vm3-lane/build_and_check.sh /tmp/vm3-C-07-lane/variant c07 => '[c07/b4] rc=0 [result] attempt=1 wall_ms=211.2 sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0 res_worst_rel=2.408e-07 margin=0.001 bad_res=0 => PASS' (evidence/build_stage.log, evidence/c07-b4.log)",
+    "判据3 b3: 同命令 => '[c07/b3] rc=0 [result] attempt=1 wall_ms=398.2 sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0 res_worst_rel=1.718e-07 margin=0.001 bad_res=0 => PASS' (evidence/build_stage.log, evidence/c07-b3.log)",
+    "判据4 CHANGELOG: /tmp/vm3-C-07-lane/variant/CHANGELOG.md 含 改动摘要(119 行 diff, +62/-10)/两档结果表/真机预期信号/falsifies 四段, 副本 evidence/CHANGELOG.md",
+    "数值中性旁证: 同批 /tmp/vm3-lane/c01-b4.log 与 c01-b3.log 的四个误差值与本次逐位相同 (2.119e-06 / 2.408e-07 / 2.086e-05 / 1.718e-07), 说明拆分未改变数值行为 (C-01 为循环展开变体, 非本实例产物, 仅作参照)"
+  ],
+  "artifacts": [
+    "instances/C-07/result.json",
+    "instances/C-07/notes.md",
+    "instances/C-07/evidence/build_stage.log",
+    "instances/C-07/evidence/c07-b4.log",
+    "instances/C-07/evidence/c07-b3.log",
+    "instances/C-07/evidence/compliance.log",
+    "instances/C-07/evidence/solveone-split.diff",
+    "instances/C-07/evidence/linalg_lstsq.split.cpp",
+    "instances/C-07/evidence/CHANGELOG.md"
+  ],
+  "cost_tokens_est": 18000,
+  "notes": "判据 1/1b/2/3/4 全满足 => PASS。本实例只验证'拆分能否编译并通过本地两档数值门'；'单函数体过大导致寄存器/栈分配在循环二次进入时失效'这一真机侧因果，本地 CPU 仿真无法直接证实，需真机看 b>=blk+mUsed 批次是否恢复正确 (见 CHANGELOG 真机预期信号/falsifies)。变体源码位于 /tmp/vm3-C-07-lane/variant，未做任何平台提交。"
+}

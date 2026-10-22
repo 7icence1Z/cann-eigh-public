@@ -1,0 +1,29 @@
+===== 2026-10-18T13:36:53+08:00 dispatch C-08 =====
+## 结论
+
+**C-08 验证完成，verdict = PASS**。五条判据全部满足，`result.json` 已写入并通过校验。
+
+### 判据逐条结果
+
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| 1 改动 | ✅ | `Process()` 内 L62-64 新增 `rtA/rtN/rtK`（恒假哨兵分支），L69/70/74/75/78-82 全部替换尺寸来源；`tRow/tT` 的 `max` 逻辑原样保留；diff 共 +17/-10 行 |
+| 1b 硬性 | ✅ | `grep -c "PRINTF"` = **7**（P0/P1/P9/P2/P3/P4/P5 一行未删）；`tsum_add/alpha/beta/回代/residuals` 零改动 |
+| 2 合规 | ✅ | `compliance_check.py` EXIT=0，`✓ 提交红线（规则1+规则2）0 违规，可提交。` |
+| 3 本地两档 | ✅ | `[c08/b4] ... sol_worst_rel=2.119e-06 bad_sol=0 => PASS`；`[c08/b3] ... sol_worst_rel=2.086e-05 bad_sol=0 => PASS` |
+| 4 CHANGELOG | ✅ | `$V/CHANGELOG.md` 含改动摘要+diff 行数、两档数值、真机预期信号、falsifies |
+
+### 必须说明的诚实边界（已写入 notes/evidence）
+
+- 本地 CPU 仿真每个核只跑一次 `Process()`，**无法复现“第二次进入”的失效路径**，本次只证了「可编译 + 语义等价 + 两档不回归」。
+- 额外做了 `g++ -O2 -S` 折叠探针：基线 `mMp*4+32`、`(n*k+7)/8*32+32` 本来就是 `leal/imull` 运行时计算（tiling 是函数入参，无可折叠常量），变体只多出 3 条 `cmp/cmov`。**“折叠被阻断带来收益”这一因果在通用编译器上未获证据**，需真机/IR 侧信号确认——但这不影响判据的机械判定。
+
+### 产物
+
+- `instances/C-08/result.json`（JSON 校验通过，15 个 artifact 全部存在）
+- `instances/C-08/evidence/`：`diff.patch`、`compliance.log`、`build_and_check.log`、`c08-b3.log`、`c08-b4.log`、`CHANGELOG.md`、`fold_probe*.{cpp,s,asm}`
+- `instances/C-08/notes.md`（含 3 个坑：PRINTF 计数、diff 退出码 1、折叠机制未证）
+- variant：`/tmp/vm3-C-08-lane/variant/`（代码 + CHANGELOG.md）
+
+未调用任何提交脚本，未越界写其它实例目录，STOP 文件不存在。
+===== 2026-10-18T13:39:01+08:00 exit rc=0 =====

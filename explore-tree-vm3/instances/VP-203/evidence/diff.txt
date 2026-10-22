@@ -1,0 +1,123 @@
+--- /home/wzh/go/cannjudge/lstsq/work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp	2026-10-19 15:33:05.464395187 +0800
++++ /home/wzh/go/cannjudge/lstsq/work/W17-V76-colscale/code/op_kernel/linalg_lstsq.cpp	2026-10-19 16:21:58.115802805 +0800
+@@ -57,6 +57,8 @@
+         const uint32_t R = 8u;
+         AscendC::TPipe pipe;
+         AscendC::TBuf<AscendC::TPosition::VECCALC> tRow, tT, tCol, tC, tV, tX, tSol;
++        // W17-V76: 列 inf-范数 s_j（QR 前缩放用，回代反缩放用；n<=256）
++        AscendC::TBuf<AscendC::TPosition::VECCALC> tS;
+         // tRow 有两个用途：A 转置的 8 行块（8*n 元素）与 B 转置的 8 行块（8*k 元素）。
+         // 原按 8*n 分配，k > n+1 时 B 转置块（8*k）会越过该 buffer。
+         const uint32_t rowForA = (R * mN + 7u) & ~7u;
+@@ -73,6 +75,7 @@
+         pipe.InitBuffer(tV, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tX, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tSol, (mN * mK + 7u) / 8u * 32u + 32u);
++        pipe.InitBuffer(tS, ((mN + 7u) & ~7u) * (uint32_t)sizeof(float) + 32u);
+         AscendC::LocalTensor<float> ubRow = tRow.Get<float>();
+         AscendC::LocalTensor<float> ubT = tT.Get<float>();
+         AscendC::LocalTensor<float> ubCol = tCol.Get<float>();
+@@ -80,6 +83,7 @@
+         AscendC::LocalTensor<float> ubV = tV.Get<float>();
+         AscendC::LocalTensor<float> ubX = tX.Get<float>();
+         AscendC::LocalTensor<float> ubSol = tSol.Get<float>();
++        AscendC::LocalTensor<float> ubS = tS.Get<float>();
+ 
+         AscendC::PRINTF("P0 m=%d n=%d k=%d batch=%d blk=%d blkNum=%d mp=%d\n",
+                         (int32_t)mA, (int32_t)mN, (int32_t)mK, (int32_t)mBatch,
+@@ -92,7 +96,7 @@
+         }
+         for (uint32_t b = blk; b < mBatch; b += mUsed) {
+             AscendC::PRINTF("P1 solve b=%d\n", (int32_t)b);
+-            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
++            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol, ubS);
+             AscendC::PRINTF("P9 done b=%d\n", (int32_t)b);
+         }
+     }
+@@ -105,7 +109,8 @@
+                                     AscendC::LocalTensor<float> ubC,
+                                     AscendC::LocalTensor<float> ubV,
+                                     AscendC::LocalTensor<float> ubX,
+-                                    AscendC::LocalTensor<float> ubSol) {
++                                    AscendC::LocalTensor<float> ubSol,
++                                    AscendC::LocalTensor<float> ubS) {
+         const uint32_t R = 8u;   // 转置行块
+         const event_t evR = EVENT_ID0;
+         const event_t evW = EVENT_ID1;
+@@ -121,6 +126,26 @@
+         const uint64_t solBase = (uint64_t)b * (uint64_t)mN * (uint64_t)mK;
+         const uint32_t colBytes = mMp * (uint32_t)sizeof(float);
+ 
++        // ---------- 0) W17-V76: A 每列 inf-范数 s_j = max_i |A_ij| ----------
++        //   转置按 8 行块读入，故先完整扫一遍 A 再把 s_j 用于写回缩放。
++        for (uint32_t c = 0; c < mN; ++c) {
++            ubS.SetValue(c, 0.0f);
++        }
++        for (uint32_t i0 = 0; i0 < mA; i0 += R) {
++            const uint32_t Re = ((mA - i0) < R) ? (mA - i0) : R;
++            AscendC::DataCopyExtParams cpIn(1, Re * mN * (uint32_t)sizeof(float), 0, 0, 0);
++            AscendC::DataCopyPad(ubRow, mAinGm[aInBase + (uint64_t)i0 * mN], cpIn, pad0);
++            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++            for (uint32_t r = 0; r < Re; ++r) {
++                for (uint32_t c = 0; c < mN; ++c) {
++                    float av = ubRow.GetValue((uint64_t)r * mN + c);
++                    if (av < 0.0f) av = -av;
++                    if (av > ubS.GetValue(c)) ubS.SetValue(c, av);
++                }
++            }
++        }
++
+         // ---------- 1) 转置 A -> AT ----------
+         for (uint32_t i0 = 0; i0 < mA; i0 += R) {
+             const uint32_t Re = ((mA - i0) < R) ? (mA - i0) : R;
+@@ -146,6 +171,27 @@
+         }
+ 
+         AscendC::PRINTF("P2 TA ok b=%d\n", (int32_t)b);
++
++        // ---------- 1b) W17-V76: 按列 inf-范数缩放 AT（AT0 保持原始值，供残差用） ----------
++        //   A_s = A * D^{-1}, D = diag(s_j)；s_j 下限 1e-30f ⇒ 全 0 列 inv=1e30，0*1e30=0 不产生 NaN。
++        const AscendC::DataCopyExtParams cpColSc(1, colBytes, 0, 0, 0);
++        for (uint32_t c = 0; c < mN; ++c) {
++            const float sj = ubS.GetValue(c);
++            const float inv = (sj > 1e-30f) ? (1.0f / sj) : 1e30f;
++            const uint64_t colA = atBase + (uint64_t)c * mMp;
++            AscendC::DataCopyPad(ubCol, mWs[colA], cpColSc, pad0);
++            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
++            for (uint32_t i = 0; i < mA; ++i) {
++                ubCol.SetValue(i, ubCol.GetValue(i) * inv);
++            }
++            AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::DataCopyPad(mWs[colA], ubCol, cpColSc);
++            AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++        }
++
+         // ---------- 2) 转置 B -> BT ----------
+         for (uint32_t i0 = 0; i0 < mA; i0 += R) {
+             const uint32_t Re = ((mA - i0) < R) ? (mA - i0) : R;
+@@ -271,14 +317,19 @@
+                 AscendC::DataCopyPad(ubCol, mWs[colR], cpCol, pad0);
+                 AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+-                const float xj = ubX.GetValue((uint32_t)jj) / ubCol.GetValue((uint32_t)jj);
++                // W17-V76: 除零守卫（全 0 列 ⇒ R_jj=0），避免 0/0 = NaN
++                const float djj = ubCol.GetValue((uint32_t)jj);
++                const float xj = (djj != 0.0f) ? (ubX.GetValue((uint32_t)jj) / djj) : 0.0f;
+                 ubX.SetValue((uint32_t)jj, xj);
+                 for (uint32_t i = 0; i < (uint32_t)jj; ++i) {
+                     ubX.SetValue(i, ubX.GetValue(i) - ubCol.GetValue(i) * xj);
+                 }
+             }
+             for (uint32_t i = 0; i < mN; ++i) {
+-                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i));
++                // W17-V76: 反缩放 x_j = y_j / s_j（s_j 下限 1e-30f）
++                const float si = ubS.GetValue(i);
++                const float invS = (si > 1e-30f) ? (1.0f / si) : 1e30f;
++                ubSol.SetValue((uint64_t)i * mK + c, ubX.GetValue(i) * invS);
+             }
+         }
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）

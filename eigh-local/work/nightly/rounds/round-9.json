@@ -1,0 +1,78 @@
+{
+ "round": 9,
+ "ts": "2026-10-15T12:50:12",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "唯一改动：在 KernelLinalgEigh<DT_A>::Process() 中把 n>128 的提前 return 扩展为 n<=256 的 GM 路径。具体：新增 GM-A/Q 分支，使 n>128 且 n<=256 时 A、Q 以及原 TfCtx 数值段全部驻 workspace 私有切片，不再申请 2*n*n 的 UB；保留 n<=128 原分支逐位不变。守卫改为 if (n>256 || batch*sliceBytes(n)>EIGH_GM_BUDGET) return;。每核切片量化：sliceBytes(n)=alignUp(4*(14*n*n+25*n+272),512)；perCoreBytes(n,batch)=sliceBytes(n)*ceil(batch/blkNum)；总 workspace=batch*sliceBytes(n)（当 blkNum>=batch）。host tiling 同步：在 LinalgEighTilingData 计算中按同一公式写 workspaceSize=batch*sliceBytes(n)+1MB，设置 blockDim=min(batch,48)，若超 EIGH_GM_BUDGET 则 tiling 失败或置无效 n 让 kernel return。",
+  "file": "kernel 实现文件（含 KernelLinalgEigh<DT_A>::Process 的 n>128 保护段、n>50 GM 分支和 UB 守护，如 linalg_eigh_kernel.cpp）；同步 tiling 文件（LinalgEighTilingData 计算，如 linalg_eigh_tiling.cpp/h）",
+  "target_tc": "tc2,tc5,tc8,tc11（n=256 batch4 / n=200 batch2）",
+  "expected": "解除这 4 个 n>128 被 return 的 testcase，使 tc2/tc8(n=256,b=4) 和 tc5/tc11(n=200,b=2) 进入 GM 路径；预期 pr 从 0 提升到 1.0。其余 8 个 tc 不改动，尤其 tc1/tc7(n=64) 保持原 GM/UB 路径。tc4/tc10 的 n=50 平台失配不在本轮方向内。",
+  "acceptance": "本地可执行：编译后用现有本地 runner 跑 python3 tools/run_eigh_local.py --case n200_b2 --case n256_b4 --case n64_b1 --case n128_b16 --case n512_guard --device sim --baseline baseline/ --check-bitwise（脚本名按工程实际等价替换）。判据：1) n200_b2 与 n256_b4 的 precision_ratio==1.0，日志无越界/OOM/非法地址，EIGHPROBE 显示未提前 return；2) n64_b1 与 n128_b16 的 pr 和修改前 baseline 逐位一致，差异=0；3) n512_guard 在 GM 分配前 return 或 tiling 报 workspace 超限，不得 OOM；4) 用 grep EIGHPROBE 确认 n200/n256 进入 GM 分支。本地通过不等于平台通过：真机 AIC/AIV 调度、workspace 实际上限和同步仍可能不同，必须回平台复测 tc2/tc5/tc8/tc11。",
+  "risk": "风险：n>128 的 GM-A/Q 与 TfCtx 段偏移/TwoFloat 索引可能按 n 放大后越界；平台 workspace 上限未知，n=256,b=4 总预算约 4*3.7MB=14.8MB，若按 48 核私有切片则约 177MB，可能超限；AIC/AIV 双执行或 subblock 竞争可能复现末列损坏；n=200/256 仍可能触发算法末列损坏；本地仿真不能替代真机验收。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash",
+  "_ms": 104444,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- 具体缺陷：host tiling 同步未限定 `n>128`，若全局按新公式写 `workspaceSize` 和 `blockDim`，会改变 n≤128（尤其 n64/n128）的 workspace/调度，违反“逐位不变”验收。\n- `EIGH_GM_BUDGET` 未定义；kernel guard 与 host tiling 对 n>256 处理不同步，n512_guard 可能先分配 GM 再 return。\n- 仅解除 return，未处理已知平台末列损坏/失配；预期 pr=1.0 与风险自承“n=200/256 仍可能末列损坏”矛盾。\n- 方向可试，但当前方案文本不满足回归安全与预算闭环，应先条件化 tiling、明确预算/guard 再执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷（要点）**\n\n1. **预算数值自相矛盾。** 按公式 `blkNum>=batch` 时总 workspace = batch×sliceBytes，n=256、b=4 约 14.8MB。但风险项写\"按 48 核私有切片约 177MB\"，这与公式不一致。两种口径下的 workspace 上限和守卫判定都会不同，必须先统一。\n2. **`EIGH_GM_BUDGET` 没有定义数值。** 守卫和 tiling 失败条件都依赖它，而平台 workspace 上限\"未知\"。守卫等于没有实际约束，n=256 是否放行取决于一个未给出的常量。\n3. **预期 pr 1.0 缺乏依据。** 方案自己承认 n=200/256 \"仍可能触发算法末列损坏\"，却仍预测 0→1.0。这是乐观猜测，不是推导结论。\n4. **失败会被静默掩盖。** tiling 把超限结果\"置无效 n 让 kernel return\"，kernel 再 return，输出仍是全 0。这与当前 0 分的表现相同，问题被隐藏而不是暴露，不利于定位。\n5. **验收命令不可直接执行。** 脚本名标注\"按工程实际等价替换\"，`baseline/` 与 `EIGHPROBE` 是否存在也未确认。验收判据依赖尚未验证的工具链。\n6. **本地验收覆盖不了主要风险。** 方案列出的核心风险（workspace 实际上限、AIC/AIV 与 subblock 竞争、末列损坏）都只能在真机上暴露，但没有安排真机探针。\n7. **提交次数未分阶段。** 50 次/天的额度下，直接上 n=256/b=4 全量风险大。应先用 n=256/b=1 或 n=200/b=1 探测 workspace 上限和 GM 路径是否通。\n\n**是否值得执行：** 方向有价值（4 个 tc 因 n>128 被跳过，GM 路径是合理出口），但当前版本不可执行。建议先统一预算口径、定义 BUDGET 常量、去掉\"静默 return\"的回退，并改为分阶段验证后再推进。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**具体缺陷：**\n\n1. **perCoreBytes 与 blockDim 自相矛盾**：tiling 设 blockDim=min(batch,48)=4（batch=4 时仅 4 核在跑，48 核资源利用率 ~8%），而 risk 段却按“48 核私有切片”估算 177MB，两套口径不一致，workspace 预算无法可信评估；高性能要求下 batch=4 只用 4 核也明显浪费。\n2. **EIGH_GM_BUDGET 数值未定义**：守卫和 tiling 失败分支都依赖它，但方案没给出取值来源（平台 workspace 上限“未知”却直接拿来做判据），n512_guard 判据实际不可验证。\n3. **验收脚本含占位符**：“脚本名按工程实际等价替换”——本地验收是本轮最高优先约束，脚本不可即跑等于验收无锚点。\n4. **“置无效 n 让 kernel return” 是脆弱逃生口**：返回 0/失败语义未定义，可能污染下游用例结果统计。\n\n**价值判断**：方向正确——改动面收窄在 Process() 守卫与 GM 分支，n≤128 逐位不动降低回归风险，且已破解事实（非浮点/越界/deflation 问题）支持 n≤256 可解。缺陷 1-3 均可在 host 侧明确常量、统一公式、落实脚本后修复，不需要推翻方向。\n\n**执行建议**：先补 EIGH_GM_BUDGET 实测值与统一 workspace 公式，落实本地脚本，再提交；首轮优先 tc5/tc11（n=200，总 workspace 约 4.5MB，风险最小），tc2/tc8 作二轮验证。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 2,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "PASS"
+  ],
+  "reason": "critics 1PASS/2REJECT (advisory-only)"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-9-pre",
+ "exec": {
+  "sid": "session-939cb7ce-bd71-4549-a568-21a8aa7e53fb",
+  "settled": true,
+  "waited_s": 1973,
+  "report": "执行完毕。按任务书要求的格式报告：\n\n**① 改了什么（文件+行号）** — 只动了 `submit/code` 内三份文件。`submit/code/op_kernel/linalg_eigh_tiling.h`：L12 新增 `EIGH_GM_BUDGET=64MB`（回应批评者\"常量未定义\"），L19 新增 `EighGmSliceBytes(n,large)` 作为 host/kernel 共用的切片口径。`submit/code/op_kernel/linalg_eigh.cpp`（92 行）：L2496-2514 守护改分档（`n<=50` 原 UB 判据／`n>50` 预算判据／`n>256` 恒 return）；L2546-2552 让 `n>128` 时 A/Q 不再驻 UB；L2557-2559 把 `tI` 上界 128→256；L2565-2573 新增 `gmAQ`/`gmQ` 私有切片与 `AGet/ASet/QGet/QSet` 访问器；L2372/L2428 给 `M1DBacktransform`/`M1DSolve2` 加可选 `QoutGm` 形参。`submit/code/op_host/linalg_eigh.cpp`（33 行）：L57-84 workspaceSize 按同公式分档，**n≤128 走原公式**（只补 512B 对齐——这里我自己发现并修掉了一个隐患：不对齐会让核 k 切片起点越过已分配区）。已按红线备份到 `round-9-pre/`。\n\n**② 本地验收结果** — `check_build.sh` exit 0；`verify.py gate` 全绿（n=16/15/50 全 pr=1.0）；判据2 n=64/1 与 n=128/16 **`cmp` 逐位 diff=0**；判据3 n=512 提前 return（w=0,V=0）无 OOM；判据4 `grep EIGHPROBE` 确认 n=200/n=256 进入 GM 分支（w 非零 200/200、256/256）。判据1：n=200/batch=2 与 n=256/batch=4 的 **batch0 均 pr_V=1.0 PASS**，但其余 batch 为 0.94~0.99，未达全部 1.0。\n\n**③ 是否成功** — 方向验证成功，但**验收标准未完全达成**，严格判为未完全成功。真实阻断点是两个（守护 + A/Q 的 UB 分配，后者不解除会立刻 `curPoolAddr is 320000, exceeds the limit 196608`），而非任务书假设的单一守护。\n\n**④ 若失败，原因** — 残余失配是特征向量**零星整列反号**（λ 全对，pr_w=1.0）。我用工程内独立的 Python 蓝本 `dstedc_lapack.py` 跑同一批数据交叉验证：蓝本与 kernel 在 n=256 三个 seed 下的反号列**逐列同集**（[246,247,248,249]、[6]、[5,6,7,249…255]），且蓝本复现同样结果——**残差来自共用的 dlaed1/2/3 符号约定缺陷，与本轮 GM 改动无关**，也非精度问题（反号列两侧 λ 间隙很大）。\n\n另有一条重要纠错需主控知悉：**第 8 轮\"n>128 存在独立数值缺陷\"的结论证据无效**。我核对发现其 n=200 三份工件 md5 完全相同（`14b3b553…`）、输出 w/V 全 0，实为\"提前 return 的空结果\"，它是据此推断出的算法缺陷，该推断不成立。下一轮建议先用 `dstedc_lapack.py` 在 n=130（最小复现：1 列反号）定点对拍修 dlaed2/dlaed3，修完再回平台复测 tc2/tc5/tc8/tc11，否则只会消耗提交次数。\n\n详细记录见 `work/nightly/rounds/round-9-completion-notes.md`，改动可确定性重放脚本 `work/nightly/tools/apply_r9.py`，轮前/轮后源码分别存于 `round-9-pre/` 与 `round-9-post/`。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": true,
+ "verdict": "exception",
+ "err": "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xb4 in position 0: invalid start byte",
+ "trace": "Traceback (most recent call last):\n  File \"/home/wzh/go/cannjudge/eigh/work/nightly/orchestrator.py\", line 419, in run_round\n    sb = p6_submit(dry=dry_submit)\n  File \"/home/wzh/go/cannjudge/eigh/work/nightly/orchestrator.py\", line 315, in p6_submit\n    return submit.full(dry=dry, maxwait=900)\n           ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/wzh/go/cannjudge/eigh/work/nightly/submit.py\", line 117, in full\n    rc, out = do_submit(dry=dry)\n              ~~~~~~~~~^^^^^^^^^\n  File \"/home/wzh/go/cannjudge/eigh/work/nightly/submit.py\", line 73, in do_submit\n    kill_chrome()\n    ~~~~~~~~~~~^^\n  File \"/home/wzh/go/cannjudge/eigh/work/nightly/submit.py\", line 61, in kill_chrome\n    sh(f\"{TASKKILL} /IM chrome.exe /F\", timeout=30)\n    ~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/wzh/go/cannjudge/eigh/work/nightly/submit.py\", line 38, in sh\n    p = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout, cwd=cwd)\n  File \"/usr/lib/python3.14/subprocess.py\", line 557, in run\n    stdout, stderr = process.communicate(input, timeout=timeout)\n                     ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.14/subprocess.py\", line 1221, in communicate\n    stdout, stderr = self._communicate(input, endtime, timeout)\n                     ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.14/subprocess.py\", line 2198, in _communicate\n    stderr = self._translate_newlines(stderr,\n                                      self.stderr.encoding,\n                                      self.stderr.errors)\n  File \"/usr/lib/python3.14/subprocess.py\", line 1099, in _translate_newlines\n    data = data.decode(encoding, errors)\nUnicodeDecodeError: 'utf-8' codec can't decode byte 0xb4 in position 0: invalid start byte\n"
+}

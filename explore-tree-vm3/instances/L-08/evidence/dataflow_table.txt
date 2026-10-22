@@ -1,0 +1,32 @@
+== 判据1：ubC 每段首次写前是否有初始化 ==
+seg  desc                     首访问      首访问语句                        初始化OK
+S1   转置 A -> AT               -        -                            True
+S2   转置 B -> BT               -        -                            True
+S3   Householder QR           L197/DMA_IN AscendC::DataCopyPad(ubC, mW True
+S4   回代（按列，右到左）：解 R X = C     -        -                            True
+S5   residuals（仅 m>n）：Σ_{i=n} L292/SET ubC.SetValue(i, 0.0f);       True
+judge1_pass = True
+
+== 判据2：ubC 全部读点 & 是否依赖上一段 ==
+line   seg  index_range    may_i<n    dep_prev     prior_dma
+L202   S3   [j,mA]         True       False        [197]
+L206   S3   [j,mA]         True       False        [197]
+L210   S3   [j,mA]         True       False        [197]
+L225   S3   [j,mA]         True       False        [197, 220]
+L229   S3   [j,mA]         True       False        [197, 220]
+L233   S3   [j,mA]         True       False        [197, 220]
+L305   S5   [mN,mA]        False      False        []
+L314   S5   [mN,mA]        False      False        []
+judge2_pass = True
+
+conclusion = {"ubC_initialized_before_each_segment_first_read": true, "any_read_depends_on_prev_segment": false, "contamination_by_dirty_reuse": false}
+
+== 读点理由（逐条）==
+L202  tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i)); | i∈[j,mA)：同段更早 L[197] 整列 DMA 写覆盖 [0,mMp) ⊇ 本读集 ⇒ 值来自本段 GM 载入，与上一段无关
+L206  ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w); | i∈[j,mA)：同段更早 L[197] 整列 DMA 写覆盖 [0,mMp) ⊇ 本读集 ⇒ 值来自本段 GM 载入，与上一段无关
+L210  AscendC::DataCopyPad(mWs[colC], ubC, cpCol); | 整列回写，不产生标量读；段内更早已整列 DMA 写 L[197]
+L225  tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i)); | i∈[j,mA)：同段更早 L[197, 220] 整列 DMA 写覆盖 [0,mMp) ⊇ 本读集 ⇒ 值来自本段 GM 载入，与上一段无关
+L229  ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w); | i∈[j,mA)：同段更早 L[197, 220] 整列 DMA 写覆盖 [0,mMp) ⊇ 本读集 ⇒ 值来自本段 GM 载入，与上一段无关
+L233  AscendC::DataCopyPad(mWs[colC], ubC, cpCol); | 整列回写，不产生标量读；段内更早已整列 DMA 写 L[197, 220]
+L305  ubC.SetValue(i, ubC.GetValue(i) + ubCol.GetValue(i) * xj); | i∈[mN,mA)：同段更早标量清零 L[292, 296]（i∈[mN,mA)）⊇ 本读集 ⇒ 不依赖上一段
+L314  const float r = ubCol.GetValue(i) - ubC.GetValue(i); | i∈[mN,mA)：同段更早标量清零 L[292, 296]（i∈[mN,mA)）⊇ 本读集 ⇒ 不依赖上一段

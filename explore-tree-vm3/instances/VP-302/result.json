@@ -1,0 +1,43 @@
+{
+  "vp": "VP-302",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 replica reuse: cp instances/VP-209/evidence/cand_dump.cpp -> /tmp/vm3-VP-302-work/cand_dump_ref.cpp (原文件未修改)；c_zero.cpp 保持同一算术序（kernel L175-282 Householder 单位化 v_hat + tsum 补偿累加 + 逐列回代 L263-282）",
+    "J1 bit-fidelity: c0/c1/c6 每个 batch 的复刻解与 harness sol.f32 逐位一致（sim_mismatch_elems=0, all_bits_eq_sim=true）；c0 b3 x[n-1][k-1]=-76.6981277 bits=0xc2996571 与 VP-207 CPU-sim 记录一致",
+    "J1 c8: 无 CPU-sim dump（sim_available=false），gold 用 hcc-venv numpy 2.5.3 f64 lstsq 生成；生成器在 c0 上与既有 Xgold.f64 最大差 1.49e-13（已验证）",
+    "J2 c0=(32,16,4,4) batch=4: 置 0 前后变化元素 per batch 3/1/6/6（合计 16），rel_delta_norm 0.178997/0.027283/0.417609/0.523961；x[n-1][k-1] before->after 31.5801353->0, 4.69065332->0, -70.5702057->0, -76.6981277->0；vs gold rel_err_2norm 3.185e-07->1.790e-01 (b0)",
+    "J2 c1=(192,96,4,4): 变化元素 27/6/35/26（合计 94），rel_err_2norm before 3.774e-07/4.326e-07/3.770e-07/3.679e-07 -> after 1.576e-01/4.678e-02/2.524e-01/1.499e-01",
+    "J2 c6=(32,16,4,4): 变化元素 1/6/12/8（合计 27），rel_err_2norm 2.312e-07->1.052e-02 (b0), 3.473e-07->4.602e-01 (b1)；c8=(768,384,4,4): 变化元素 68/13/142/61（合计 284），rel_err_2norm 6.737e-07->5.089e-02 (b0)",
+    "J2 结构: 置 0 不只改 1 个元素——回代 L276-278 `X[i] -= R[i][n-1]*xj` 令整列 k-1 上方元素都变；但每 case 仅 4 个元素掉出 1e-4+1e-4|gold| 容差（每 batch 1 个），故匹配数 c0 256->252, c1 1536->1532, c6 256->252, c8 6144->6140",
+    "J3 平台口径: pr=匹配元素/总元素, |x-gold|<=1e-4+1e-4*|gold|, 分母=n*k*batch（W14-P0A §3 由 H1/H2 精确分数反解）；replica 口径 pr_before->pr_after: c0 1.0->0.984375, c1 1.0->0.997396, c6 1.0->0.984375, c8 1.0->0.999349",
+    "J3 以平台实测 baseline 为锚的 Δ 口径: c0 1.0-4/256=0.984375（与 replica 完全一致）；baseline=0 的 9 个 case 因置 0 只能减匹配，解析预测 pr_after=0.0（c1/c3/c4/c5/c6/c7/c8/c9/c10）；c2/c11 只能给上界 0.750977/0.999583（无输入，不猜）",
+    "J4 12 case 表: instances/VP-302/evidence/pred_table.json `twelve_case_table`（4 个 KNOWN 形状给数值；6 个 shape-free 解析 0；c2/c11 标 UNKNOWN+上界；所有形状未实测的 case 均标 shape_status=UNKNOWN）",
+    "J4 对照实测: cannjudge/lstsq/trial-ledger.jsonl L101 W16-V70 baseline pr=[1,0,0.750977,0,0,0,0,0,0,0,0,0.999583]；L92 W15-V61-b3lastzero（b==3 时 ubSol.SetValue(total-1,0)，含 scalar touch）pr=[0.984375,0.998047,0.751302,0,0,0,0.984375,0.998047,0.999674,0,0,0.99875]",
+    "J5 判读: 若真机 c6/c8 pr 跳到 >=0.98 ⇒ K3 确认（任务书给定规则）；但本实例元素级预测对 c6/c8 为 0（纯数值不可能产生该跃升），故 >=0.98 只能归因于 V61 同款 scalar touch/写回修复，K3 单独确认需加「只 touch 不置 C」对照（V62 型）",
+    "J5 否证组合: (A) c6/c8 仍 0 且 c0=0.984375 ⇒ K3 的 0->0.98 预测被否证（写回未修）；(B) c6/c8 仍 0 且 c0=1.0 ⇒ 置 0 未生效，实验无效；(C) 12 个 pr 与 baseline 逐位相同 ⇒ 无效；(D) c0<0.98 或非最后列元素变化 ⇒ K3 局部性否证；(E) c2 变化而 c8 不变（同 code 同 shape 不同数据）⇒ 数据相关写回而非 K3"
+  ],
+  "artifacts": [
+    "instances/VP-302/evidence/pred_table.json",
+    "instances/VP-302/evidence/c0.json",
+    "instances/VP-302/evidence/c1.json",
+    "instances/VP-302/evidence/c6.json",
+    "instances/VP-302/evidence/c8.json",
+    "instances/VP-302/evidence/c_zero.cpp",
+    "instances/VP-302/evidence/gen_gold.py",
+    "instances/VP-302/evidence/build_pred_table.py",
+    "instances/VP-302/evidence/explore-card.md",
+    "instances/VP-302/notes.md",
+    "instances/VP-302/result.json",
+    "cannjudge/lstsq/explore/lstsq/n02-c-zero-predict.md",
+    "/home/wzh/go/cannjudge/lstsq/explore/lstsq/n02-c-zero-predict.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "J1-J5 全部满足 => PASS。关键结论：置 0 C[n-1][k-1] 的纯数值效应是每 case 只减少 4 个匹配元素（c0 1.0->0.984375 与 V61 实测逐位一致），对 pr=0 的 c6/c8 预测仍为 0，不可能抬到 >=0.98；台账 L92 的 V61（ubSol scalar touch）确实让 c6/c8 0->0.984/0.9997，说明该跃升由写回/scalar-touch 修复驱动，K3 归因需「只 touch 不置 C」对照。限制：c2/c3/c4/c5/c7/c9/c10/c11 的输入数据不在本地（形状未实测确认），只给 shape-free 上界/解析 0，不猜具体值；c8 无 CPU-sim dump，gold 为 numpy f64 重算（生成器已在 c0 验证到 1.49e-13）。零真机额度，未调用任何平台提交脚本/接口；写操作限于 instances/VP-302/、/tmp/vm3-VP-302-*，外加探索树协议要求的 explore/lstsq/n02-c-zero-predict.md（实际绝对路径 /home/wzh/go/cannjudge/lstsq/explore/lstsq/n02-c-zero-predict.md，副本 instances/VP-302/evidence/explore-card.md，sha256=49ef1881...）。",
+  "exploration": {
+    "node_id": "n02-c-zero-predict",
+    "parent": "n-k3-c-last",
+    "status": "done",
+    "card": "explore/lstsq/n02-c-zero-predict.md",
+    "summary": "纯 C[n-1][k-1] 置 0 在元素口径下每个 case 只减 4 个匹配（c0 1.0->0.984375），对 pr=0 的 c6/c8 预测仍为 0；V61 的 0->0.98 跃升来自 ubSol scalar touch/写回修复，K3 需加只-touch 对照才能确认。"
+  }
+}

@@ -1,0 +1,155 @@
+{
+ "query": "VP-609 VP-609 对照 · 全标量 + 全双字（无向量路径基准） 若全标量路径能 12/12，则向量化分支应整体废弃 本地两 shape PASS；源码中不存在任何 AscendC::Mul/ReduceSum 调用；wall_ms 预期 +100%~200%\n 基线 W32-V712；关闭 64..256 门控且删除向量实现，全部走标量 tsum_mul。\n",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "shared:gathermask-and-v-mte3-sync",
+   "claim": "向量化与同步经验：GatherMask 压缩列需列压缩/广播模式，Jacobi 批量旋转可借鉴；一旦向量化必须加显式 V→MTE3 完成边（V240 已加，全标量时暂无 V 边）。",
+   "campaign": "shared",
+   "kind": "method",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/外部账号-复用经验-20261019.md",
+     "line": 62
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/外部账号-复用经验-20261019.md",
+     "line": 63
+    }
+   ],
+   "score": 0.1143,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W27:VP-652",
+   "claim": "分 case 门控（64<=mA<256 向量化，mA>=256 标量）：time 555,140→403,970µs（-27.3%，c1/c7 -59.8%、c5/c11 -79.3%），pr 0.991901→0.991727，唯一副作用 c11 多 5 个元素失配（1/2400→6/2400）；c11 本非 Pass ⇒ 不影响 Pass 状态。**采纳为 latest**。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 61
+    }
+   ],
+   "score": 0.106,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W27:lstsq:w27-l2-casegate",
+   "claim": "裁决=采信（info_gain=high）：分 case 门控 time -27.3%、pr 0.991901→0.991727（仅 c11 多 5 元素），不影响 Pass 状态；下一步：采纳为 latest；下一步可试 n=200 也走标量换取 c11 零退化",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W27.json",
+     "line": null
+    }
+   ],
+   "score": 0.0932,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W24:VP-603",
+   "claim": "V240 Axpy 向量化（+ubV[0,j) 清零）移植到 V228：编译 rc=0，solution+residuals dump 与 V228 逐位相同（1040B md5 1db025a3…，差异 0；另 2 组亦 0），diff 30 行。对齐：offset=0、512B 通过 CheckTensorAlignment，ubC[1] 负向对照 SIGABRT(addr 4708)。V228 同参数本地本就 FAIL（bad_sol=1 源自 lastslot 置 nk-1=0，去掉即 PASS），非移植回归；本地 wall_ms 反为基线 2 倍，time 与真机 pr 待真机。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 42
+    }
+   ],
+   "score": 0.0799,
+   "transfer": null
+  },
+  {
+   "node_id": "eigh:scalar-getvalue-setvalue-hotloop",
+   "claim": "已排除：在热循环中继续使用标量GetValue/SetValue处理O(sweeps·n³)行/列更新而不向量化的方案。",
+   "campaign": "eigh",
+   "kind": "method",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/03-性能设计/性能设计方法集.md",
+     "line": 75
+    }
+   ],
+   "score": 0.0678,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:refuted-18-subs-and-20-probes",
+   "claim": "已排除：平台按 batch 调 kernel、读写路径、核数、UB 容量/累积、清零、屏障、DataCopy、dtype/bf16 等（18 发与基线逐位相同）；确认单次调用且 pr=1/batch。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-交接-20261018-晚.md",
+     "line": 98
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-试错交接-20261018.md",
+     "line": 16
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-试错交接-20261018.md",
+     "line": 45
+    }
+   ],
+   "score": 0.0662,
+   "transfer": null
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W24:VP-608",
+   "claim": "eigh n>128：N200OPT tridiag DMA 59,697+bkt 398=60,147/batch(n=200)；真机 412->453s 表明逐行 DMA 仅 +18%，主因是工作集 2.59MB/核 vs UB 188,416B 与 dlaed4 11.2M 次 GM 标量。AB 全驻边界 n<=151（非152/153）。R=80 使 DMA 降 40.6x 至 1,482、UB 179,328B；编译 rc=0，仿真 seed5 pr_V=1.0、seed1 0.995075 同基线。预期整批 405-420s(墙181-412s) 仍超，分块不足，无真机。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 47
+    }
+   ],
+   "score": 0.0681,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "shared:gathermask-and-v-mte3-sync",
+   "to": "shared:gathermask-and-explicit-v-mte3",
+   "kind": "supports",
+   "reason": "v115中GatherMask压缩向量与显式V→MTE3完成边的实证，支撑了向Jacobi和V240迁移的同步规范"
+  }
+ ],
+ "kb": {
+  "cards": 309,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 7,
+  "refuted": 4,
+  "untested": 1,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

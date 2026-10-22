@@ -1,0 +1,190 @@
+{
+ "wave": "W28",
+ "by": "master-agent (manual, session 20261020-夜·A2 通道验证)",
+ "ts": "2026-10-20T23:07:11+08:00",
+ "kb_brief": {
+  "used": true,
+  "reason": "开波前用 entry.sh 对照 lstsq/eigh 两 campaign：A2 通道项无既有结论（视为未测），分段 two-float 有 W27 的 dead_end（本次以 retest_of 复活），eigh 时间墙有 W25 定稿。",
+  "known": [
+   {
+    "node_id": "lstsq:no-viable-pass-route",
+    "claim": "lstsq 精度路线全部排除，只剩性能与外部信息。"
+   },
+   {
+    "node_id": "lstsq:w25-l6-bottleneck",
+    "claim": "Axpy 后剩余时间 = 3.665 ns/step 标量链，c2 上 QR 点积占 91.63%。"
+   },
+   {
+    "node_id": "eigh:testcase-exact-shapes-cracked",
+    "claim": "平台 testcase 形状 n=16/15/64/50/256/200（tc1/tc7=64，tc4/tc10=50）。"
+   }
+  ],
+  "refuted": [
+   {
+    "node_id": "lstsq:delete-printf-clean",
+    "claim": "「删 PRINTF 做提交面清洗」——三发判别全部真机 RE。"
+   },
+   {
+    "node_id": "eigh:device-x86-f32-divergence-hypothesis",
+    "claim": "「真机与 x86 存在 f32 基础算子差异」——真机探针 bad=4 与 x86 完全一致。"
+   }
+  ],
+  "untested": [
+   {
+    "node_id": "lstsq:w27-l3-seg-2f-a2",
+    "claim": "分段 two-float 在真机（A2）可跑且能消 c11 的 5 个失配；本次仅完成本地 sim + 真编译门禁。"
+   },
+   {
+    "node_id": "eigh:n200-time-wall",
+    "claim": "eigh n=200/256 真机耗时是否落在 (181,331]s 时间墙内；需 A2 计时。"
+   },
+   {
+    "node_id": "lstsq:w28-l2-camodel-aclnn",
+    "claim": "在 950PR camodel 上以 ascend950 目标重编 kernel 能否跑通 aclnn（与本题 910B3 无关，仅通用能力）"
+   }
+  ],
+  "conflicts": [
+   {
+    "hit": "lstsq:w27-l3-seg-2f（dead_end：仿真器不支持切片）",
+    "refuted": "VP-661 实测为地址对齐 bug",
+    "reason": "起点 base=j 非 64 倍数 ⇒ 32B 未对齐；改 start=j&~63 后两形状数值全对"
+   }
+  ]
+ },
+ "kb_edges": [
+  {
+   "from": "lstsq:w28-l1-seg2f-align-fix",
+   "to": "lstsq:w27-l3-seg-2f",
+   "kind": "supports",
+   "note": "以 retest_of 复活死路：根因是对齐而非仿真器能力"
+  },
+  {
+   "from": "lstsq:w28-l1-camodel-feasible",
+   "to": "shared:tikicpulib-no-perf-or-numerics-gate",
+   "kind": "alternative",
+   "note": "camodel 提供无 NPU 的 910B 设备侧执行通道（tikicpulib 仅功能仿真）"
+  },
+  {
+   "from": "lstsq:w28-o2-a2-resource-blocked",
+   "to": "lstsq:w28-l1-seg2f-align-fix",
+   "kind": "prerequisite",
+   "note": "A2 资源不可用 ⇒ 本波改走 CPU 实例的编译门禁与本地 sim"
+  },
+  {
+   "from": "lstsq:w28-l2-camodel-910b-unsupported",
+   "to": "lstsq:w28-l1-camodel-feasible",
+   "kind": "refutes",
+   "note": "camodel 仅覆盖 950PR，不能替代 910B3 真机"
+  }
+ ],
+ "nodes": [
+  {
+   "node_id": "lstsq:w28-l1-seg2f-align-fix",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "V633 全 0 根因=分段起点非 64 倍数（32B 未对齐）；V701 修复后 n=64 与 n=256 本地 sim 均仅 bad_sol=1（nk-1 设计性置 0）；CPU 实例真编译 baseline/V701 均 rc=0",
+   "next": "A2 就绪后跑真机数值/计时；或接 camodel + aclnn 在无 NPU 下拿数值",
+   "evidence_refs": [
+    "verimode3/instances/VP-661/result.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w28-o2-a2-resource-blocked",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "start 400「当前资源不足」×3、status UNKNOWN/devenv.0003 持续、CPU 对照正常 ⇒ A2 资源池无空闲 910B3，非实例损坏",
+   "next": "不删实例；低频重试；CPU 实例承接编译面工作",
+   "evidence_refs": [
+    "verimode3/instances/VP-662/result.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w28-l1-camodel-feasible",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "dav_3510 camodel 下 aclInit/setDevice/createCtx 全 0、RC=0，模型正常启动与析构",
+   "next": "ASCEND_CUSTOM_OPP_PATH 指向 build-V701/tmp/vendors/custom + aclnn runner，先跑 n=16 小形状",
+   "evidence_refs": [
+    "verimode3/instances/VP-663/result.json"
+   ]
+  },
+  {
+   "node_id": "lstsq:w28-l2-camodel-910b-unsupported",
+   "decision": "采信",
+   "info_gain": "high",
+   "reason": "dav_2201（910B3）aclInit=500000/setDevice=107001 不可用；dav_3510（950PR）可跑但 soc 不匹配，aclnn 在 setDevice 报 507033",
+   "next": "放弃用 camodel 替代 A2；保留 aclnn runner 资产待真机或 950PR 目标",
+   "evidence_refs": [
+    "verimode3/instances/VP-664/result.json"
+   ]
+  }
+ ],
+ "health": {
+  "inconclusive": [],
+  "mismatch": [],
+  "not_started": [],
+  "input_error": [
+   {
+    "what": "W28 为主控手工实验（A2 通道阻塞）",
+    "detail": "无 LLM 实例产出；result.json 由主控依据实测日志回填，exploration 为事后结构化。"
+   }
+  ]
+ },
+ "eig": [
+  {
+   "hypothesis": "V701 在真机能把 c11 的 5 个失配消掉并保住 -79% time",
+   "affects_cases": [
+    "c5",
+    "c11"
+   ],
+   "gap": "A2 资源不足；需平台或 camodel",
+   "eig": 4.5
+  },
+  {
+   "hypothesis": "camodel 可替代 A2 验 910B 数值",
+   "affects_cases": [
+    "c1",
+    "c2"
+   ],
+   "gap": "已被 VP-664 否证（仅 950PR）",
+   "eig": 0.0
+  },
+  {
+   "hypothesis": "eigh n=200/256 真机耗时撞 180s 墙（tc2/5/8/11 恒 0）",
+   "affects_cases": [
+    "tc2",
+    "tc5",
+    "tc8",
+    "tc11"
+   ],
+   "gap": "需 A2 计时",
+   "eig": 3.5
+  }
+ ],
+ "next_wave": [
+  {
+   "vp": "VP-665",
+   "title": "A2 就绪后跑 V701 真机数值/计时（n=64 与 n=256）",
+   "node_id": "lstsq:w28-l3-v701-a2",
+   "parent": "lstsq:w28-l1-seg2f-align-fix",
+   "quota": 0,
+   "why": "分段 two-float 的唯一缺口；卡时 99/100 充足，等资源释放。"
+  },
+  {
+   "vp": "VP-665",
+   "title": "恢复 cannjudge 登录态后提交 V701 取真机 pr/time",
+   "node_id": "lstsq:w28-l4-v701-platform",
+   "parent": "lstsq:w28-l1-seg2f-align-fix",
+   "quota": 1,
+   "why": "平台判题机即真机；当前 CDP:9340 profile 停在 /auth/login，需重新登录。"
+  },
+  {
+   "vp": "VP-666",
+   "title": "恢复 cannjudge 登录态后提交 V701 取真机 pr/time",
+   "node_id": "lstsq:w28-l4-v701-platform",
+   "parent": "lstsq:w28-l1-seg2f-align-fix",
+   "quota": 1,
+   "why": "平台是真机金标准；当前 CDP:9340 profile 登录态已失效（停在 /auth/login），需重新登录。"
+  }
+ ]
+}

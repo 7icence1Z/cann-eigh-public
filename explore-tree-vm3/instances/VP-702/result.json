@@ -1,0 +1,40 @@
+{
+  "vp": "VP-702",
+  "verdict": "PASS",
+  "evidence": [
+    "判据1 PASS: diff -ruN /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /home/wzh/go/cannjudge/lstsq/work/W34-VP-702-de-2f-add-only/code → 1 file / 1 hunk：@@ -16,10 +16,8 @@，仅 op_kernel/linalg_lstsq.cpp 的 tsum_add 体由 TwoSum 4 行改为 `sum += x; comp = 0.0f;`（diff_rc=1, changed files=1, hunks=1）",
+    "判据1 附带 cmp PASS: diff -u W34-VP-701-de-2f-all/code/op_kernel/linalg_lstsq.cpp W34-VP-702.../op_kernel/linalg_lstsq.cpp → 1 hunk，唯一差异在 tsum_mul（VP-701 为 `sum += a*b; comp = 0.0f;`，VP-702 保留 Veltkamp/Dekker 拆分），md5 5a8c77c9… vs bce5ffd3…",
+    "判据2 PASS shape1: bash tools/build_variant.sh .../W34-VP-702-de-2f-add-only/code VP-702 --m=64 --n=16 --k=1 --batch=1 --cores=1 → RC=0；[result] sol_worst_rel=2.468e-06 margin=0.007 bad_sol=0 res_worst_rel=5.965e-08 margin=0.001 bad_res=0 => PASS；[summary] PASS",
+    "判据2 PASS shape2: 同上 --m=64 --n=64 --k=8 → RC=0；[result] sol_worst_rel=1.851e-04 margin=0.101 bad_sol=0 res_worst_rel=0.000e+00 margin=0.000 bad_res=0 => PASS；[summary] PASS",
+    "判据3 PASS: python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py .../W34-VP-702-de-2f-add-only/code → RC=0；4 文件 r1=0 r2=0 r3=0；汇总『规则1 0 / 规则2 0』『提交红线（规则1+规则2）0 违规，可提交』",
+    "判据4 PASS: bash tools/build_variant.sh .../W34-VP-702-de-2f-add-only/code VP-702 --build-only → REAL_RC=0（[2/3] 编译 → /tmp/vm3-VP-702-build，[3/3] --build-only 跳过运行）；注意该门禁实际编译 tikicpulib CPU 仿真工程，tools//gate/ 下无 ccec 真机编译或 REAL_RC 包装脚本",
+    "交叉对照（非本实例判据）: 基线 W32-V712 同两 shape = sol 6.147e-07 margin=0.005 / 2.978e-04 margin=0.207，均 PASS；VP-702 相对基线 shape1 误差 ×4.0（margin 0.005→0.007，仍为容限 1/140）、shape2 误差 ×0.62（margin 0.207→0.101 改善约 2x）",
+    "二分关键证据: VP-701（全去 two-float）与 VP-702（只去 tsum_add）在两 shape 的 [result] 行逐字节相同（仅 wall_ms 不同）：sol_worst_rel 2.468e-06/1.851e-04、margin 0.007/0.101 ⇒ tsum_mul 的 Dekker 残差 e 经 sqrt(ss+ssC)/w=tau*(w+wC)/ss+ssC 的 f32 回加被舍去，在此 lstsq 累加路径上无效",
+    "本地 golden 语义: cpu_sim golden 是主机 fp64 Householder QR（cpu_sim_main.cpp:7），limit = 1e-4 + 1e-4*|golden|；本地无『纯 f32 golden』，故 nk-1 是否命中平台 golden 需平台回测"
+  ],
+  "artifacts": [
+    "instances/VP-702/evidence/diff.patch",
+    "instances/VP-702/evidence/shape1.log",
+    "instances/VP-702/evidence/shape2.log",
+    "instances/VP-702/evidence/compliance.log",
+    "instances/VP-702/evidence/build-only.log",
+    "instances/VP-702/evidence/vp701-cmp.diff",
+    "instances/VP-702/evidence/vp701-shape1.log",
+    "instances/VP-702/evidence/vp701-shape2.log",
+    "instances/VP-702/evidence/base-shape1.log",
+    "instances/VP-702/evidence/base-shape2.log",
+    "instances/VP-702/evidence/comparison.md",
+    "instances/VP-702/notes.md",
+    "evidence/submit-candidate.md"
+  ],
+  "cost_tokens_est": 40000,
+  "notes": "判据 1-5 全满足 → PASS。核心新信息：VP-702 与 VP-701 结果逐位等价，说明 lstsq 路径上 Dekker TwoProduct 的补偿被后续 f32 回加抹掉，『乘法残差 vs 加法补偿』的二分在本地 fp64 golden 下不可区分；相对基线 shape1 略差（margin 0.005→0.007）、shape2 改善 2x（0.207→0.101），两 shape 均 bad=0。REAL_RC 语义差异见判据 4 条目。",
+  "submit_variant": "W34-VP-702-de-2f-add-only",
+  "exploration": {
+    "node_id": "lstsq:vp-702-de-2f-add-only",
+    "parent": "root",
+    "status": "done",
+    "summary": "去 tsum_add 的 TwoSum、tsum_mul 留 Dekker：64x16k1/64x64k8 均 PASS、bad=0，sol margin 0.007/0.101（基线 0.005/0.207；shape1 误差×4.0 仍为容限 1/140，shape2 改善 2x）。与 VP-701 全去 two-float 结果逐字节相同（sol 2.468e-06/1.851e-04）⇒ Dekker 乘法残差经 ss+ssC、w+wC 的 f32 回加被舍去、无效；二分在本地 fp64 golden 不可区分，nk-1 是否命中纯 f32 golden 需平台回测。",
+    "card": "explore/lstsq/vp-702-de-2f-add-only.md"
+  }
+}

@@ -1,0 +1,45 @@
+{
+ "vp": "VP-611",
+ "verdict": "FAIL",
+ "evidence": [
+  "J1: work/lapack-src/dsteqr.f L213-218(常量)/L264-284(ANORM+ISCALE+正向DLASCL)/L513-528(140 回缩放) 逐行标注 → evidence/j1_iscale_annotated.md",
+  "J2: 变体 variants/W25-V611-iscale（以 submit/code md5=936c99bc 为底，+41 行/-0 行，只加 M1DDlanstMaxV611+M1DDlasclV611+ISCALE 前后段，未改 EPS_F/EPS2F/SAFMIN/n>128 守卫/host）；g++ -fsyntax-only RC=0，0 error/19 warning（与基线同为 19）→ evidence/j2_variant.diff, evidence/j2_syntax_check.log",
+  "J2-note: 任务书底 safe128 已过期（2911 行 vs submit/code 3208 行，705 行 diff 含 N200OPT n>128 GM 重写）；为保归因唯一变量改用 submit/code 为底，证据 evidence/env_safe128_vs_submit.diff",
+  "J3: n=50 batch=3 uplo=0(L) 5 配置×3 seed：pairs / nearmerge / diagwide(λ=logspace(-6,6), A=QΛQᵀ) / uniscale 1e-7 / uniscale 1e20，基线 vs 变体各 15 次运行 → evidence/j3_signflip_table.md（原始 jsonl: j3_raw_scan_base.jsonl / j3_raw_scan_v2f32.jsonl）",
+  "J3 结果（反号列/450，9 矩阵/配置）：pairs 0→0，nearmerge 0→0(NaN 2498-2500)，diagwide 57→57（10-18% 反号，pr_V 0.516622→0.516622），uniscale 1e-7 0→0，uniscale 1e20 0→0(NaN 2500)；全部配置反号率变化 0%",
+  "J4: instrumented 变体触发计数 → pairs/nearmerge/uniscale 1e-7/uniscale 1e20 = 0 次；diagwide = 5 次 ISCALE=2(ANORM 1.77e-6~2.55e-6 < SSFMIN 7.63e-6, L=1..25) → evidence/j4_instrument_trigger.log",
+  "J4: LAPACK 原样(double 常量)变体在 pairs/diagwide/uniscale 1e-7 上输出与基线 cmp 逐位相同 → evidence/j4_lapack_verbatim_bitcmp.log",
+  "J4 死因: (a) LAPACK double 阈值 (3.0e-123, 2.2e153) 与 f32-hi 域 (1.4e-45,3.4e38) 无交集 ⇒ 原样移植是死代码；(b) M1DSolve2 L2761-2770 在 dlaed0/dsteqr 之前已把 D/E 归一化到 max|D|,|E| ⇒ dsteqr 内 ANORM≤1，仅叶子子块相对过小时触发；(c) two-float 为相对精度，公共尺度缩放不改变舍入结构；(d) diagwide 反号列 100% 落在小 |λ| 列（λ 相对误差 4e3-6e3、谱条件数 1e9-1e10，f32 输入存储丢失小特征值）→ evidence/j4_diagwide_diagnosis.log",
+  "J5: submit-candidate 目录 4 文件齐全（op_host/linalg_eigh.cpp md5=1fb812a4, op_kernel/linalg_eigh.cpp md5=ddaa2b3d, linalg_eigh_tiling.h md5=ed1cec16, tiling_key_linalg_eigh.h md5=c6c571dd），期望 pr 判读：tc4 0.9801±<1e-6、tc10 0.9804±<1e-6 均不升 ⇒ 建议不提交 → evidence/j5_submit_candidate_and_pr.md",
+  "纪律: 未调用任何平台提交接口；未替换 submit/code（用 instantiate.cpp 的 EIGH_KERNEL_PATH 构建，submit/code kernel md5 前后 936c99bc 不变）；sim_main.cpp md5 未变(39fa248e)；产物仅落 /tmp/vm3-VP-611-* 与 instance 目录 → evidence/env_verify.log"
+ ],
+ "artifacts": [
+  "instances/VP-611/evidence/j1_iscale_annotated.md",
+  "instances/VP-611/evidence/j2_variant.diff",
+  "instances/VP-611/evidence/j2_diff_stats.md",
+  "instances/VP-611/evidence/j2_syntax_check.log",
+  "instances/VP-611/evidence/j2_make_variant.py",
+  "instances/VP-611/evidence/j3_signflip_table.md",
+  "instances/VP-611/evidence/j3_raw_scan_base.jsonl",
+  "instances/VP-611/evidence/j3_raw_scan_v2f32.jsonl",
+  "instances/VP-611/evidence/j3_scan_v611.py",
+  "instances/VP-611/evidence/j3_sim_main_ext.cpp",
+  "instances/VP-611/evidence/j3_build_app.sh",
+  "instances/VP-611/evidence/j4_instrument_trigger.log",
+  "instances/VP-611/evidence/j4_lapack_verbatim_bitcmp.log",
+  "instances/VP-611/evidence/j4_diagwide_diagnosis.log",
+  "instances/VP-611/evidence/j5_submit_candidate_and_pr.md",
+  "instances/VP-611/evidence/env_verify.log",
+  "instances/VP-611/evidence/env_safe128_vs_submit.diff",
+  "instances/VP-611/evidence/thresholds.txt",
+  "work/m4-compute-apply-20261016/cannlab-kit/variants/W25-V611-iscale/ (submit-candidate, 4 文件齐全, FAIL 不建议提交)"
+ ],
+ "cost_tokens_est": 0,
+ "notes": "FAIL：ISCALE 在原样与 f32 适配两种形态下均不改变反号率（0%↓）。不提交。汇总口径：反号列 = dot(V[:,j],Q[:,j])<0 的列（check_sim.py 同口径），pr_V = 1-元素失配率(rtol=atol=5e-3)。 [主控修订] parent eigh:cpu-sim-vs-real-eps-threshold → eigh:vp-606-deflation-eps（原 parent 不在 ledger，导致回灌 BLOCKED）",
+ "exploration": {
+  "node_id": "w25-e6-iscale",
+  "parent": "eigh:vp-606-deflation-eps",
+  "status": "dead_end",
+  "summary": "ISCALE 非 n=50 2% 反号主因：LAPACK 原样常量(SSFMAX 2.2e153/SSFMIN 3e-123)在 f32-hi 域永不触发，输出逐位同基线；f32 适配(SSFMIN 7.63e-6)仅对 M1DSolve2 归一化后 ANORM<7.63e-6 的叶子块触发(diagwide 5 次/矩阵)，精度与尺度无关。5×3seed：diagwide 反号 57/450→57/450(0%↓)、pr_V 0.516622 同；pairs/uniscale 0→0；反号源于 f32 丢小特征值(λ 误差 4e3-6e3，集中小|λ|列)。FAIL 不提交。"
+ }
+}

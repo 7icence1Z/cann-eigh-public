@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`wave:W27:VP-651` QR 点积整段向量化（mA>=64 用 Mul+ReduceSum）：真机 time 555,540→97,078µs（-82.5%，c2 -85.8%、c5 〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W29:lstsq:w29-l5-c2-single-path` 裁决=采信（info_gain=high）：c2 的 pr 对累加路径极敏感：标量+补偿 0.990234（唯一）；纯 f32 无补偿 / 分段 two-flo〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W29.json〕；`wave:W19:n-k3-refuted` 裁决=采信（info_gain=none）：与 n-k3-c-last 同因（VP-302/309），无独立新信息。；下一步：停止此分支，保留为死路锚点。〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W19.json〕
+- **已排除（24h 内不要再试）**：`eigh:scalar-getvalue-setvalue-hotloop` 已排除：在热循环中继续使用标量GetValue/SetValue处理O(sweeps·n³)行/列更新而不向量化的方案。〔Desktop/CANNJudge-总库/03-性能设计/性能设计方法集.md〕；`lstsq:refuted-18-subs-and-20-probes` 已排除：平台按 batch 调 kernel、读写路径、核数、UB 容量/累积、清零、屏障、DataCopy、dtype/bf16 等（18 发与基线逐位相同）〔Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-交接-20261018-晚.md〕；`wave:W24:lstsq:w24-l2-lastslot-twofloat` 裁决=驳回（info_gain=mid）：refutes_kb: lstsq:no-viable-pass-route；8/8 Δ=0、A≡去置 0（VP-60〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W24.json〕
+- **未测**：（无命中）
+- 库规模：309 卡 / 106 边

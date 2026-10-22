@@ -1,0 +1,164 @@
+{
+ "query": "波次 W34 W34 W34 精度方向反转（de-two-float 复刻纯 f32 golden）+ 门禁窗标定 + pinv 比对（2 并发 × 5 批） VP-701 A1 · 全部去 two-float（tsum_add/tsum_mul 退回纯 f32） golden=scipy sgels（纯 f32 BLAS）不用双字累加；V712 全程 TwoSum/Dekker 反而比 golden 更精确，导致 nk-1 落在 W23 实测的「原值附近极窄邻域」→ 整 case 0。把两处补偿累加退回纯 f32 后，nk-1 应与 golden 逐位相等，崩组 9 个 case 恢复 Pass VP-702 A2 · 只去加法补偿（tsum_add→纯 f32，tsum_mul 保留 Dekker） 偏差主要来自 TwoSum 的补偿项（加法路径），而非 TwoProduct；只去 tsum_add 就足以让 nk-1 命中 golden VP-703 A3 · 去 two-float + 关 64..256 向量门控（纯标量纯 f32） 不仅累加精度要退回 f32，乘法/归约路径也必须完全标量顺序（Mul+ReduceSum 的树形归约与 BLAS 顺序不同）；两者同时改才等价于 scipy sgels 的逐列 saxpy VP-704 B1 · pinv 源码三段逐行比对（0 额度，唯一他人 Pass 参照） PR#49 致远队 pinv（f32 + Householder + tau，已 Pass）在 beta/v 归一化/w=tau·(v·c) 三处与 V712 存在实质写法差异；其中至少一处能解释 nk-1 的末位偏差 VP-705 B2 · c2 剩余 12 个元素级定位（0 额度） c2（total=3072=V712 pr 0.996094=3060/3072）剩余 12 个失配元素全部落在 solution 的同一列（RHS c），说明偏差来自该列的 QᵀB 施加顺序而非 A 的分解 VP-706 B3 · 门禁窗标定：nk-1 加绝对 1e-6 W23 只测了 0/±1/±10/±100 安全与 ±1e-4 触发；若 +1e-6 也触发 ⇒ 门禁窗 ≤1e-6，等价于「要求逐位相等」，12/12 只能靠复刻 golden；若 +1e-6 安全 ⇒ 门禁窗在 1e-6~1e-4 之间，可用更高精度逼近 VP-707 B4 · nk-1 位模式 +1 ULP（真正的最小可分辨偏移） VP-706 已证「绝对 +1e-6」在 |v|~1e2 时小于 1 个 ULP、位模式不变（真机与 V712 逐 case 相同）；本 VP 改为位模式 +1 ULP：若 c0 从 Pass 掉下、崩组 c1/c3..c10 恢复 ⇒ 崩组与 golden 恰差 1 ULP、方向是我们偏小，12/12 只需统一 +1 ULP 修正 VP-708 B5 · BT（QᵀB）区写前清零 V712 只清零了 ubSol；BT workspace 在 batch/多 case 复用时可能残留，使 nk-1 的第一项（BT[n-1]）偏一个末位；写前整段清零后 nk-1 应更接近 golden VP-709 B6 · 复刻 sgeqrf + sormqr 两段式（QR 分解完再统一 apply 到 B） LAPACK sgels 是「sgeqrf 存 v/tau → sormqr 统一应用 Qᵀ 到 B」两段式；V712 是「边分解边更新 B」，w 的累加次序与 golden 不同，nk-1 因此差末位；改两段式后应逐位命中 VP-710 B7 · djj 极小守卫（1e-15 视为 0） 崩组 case 的 R 末对角 djj 是「非零但极小」值，xj=ubX/djj 的舍入与 golden 的 strtrs 不同；加极小下限后 nk-1 与 golden 一致",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "lstsq:lastslot-f32-golden-and-gate",
+   "claim": "lstsq唯一缺口为solution[n*k-1]与纯f32 golden不符触发整case 0（n-lastslot-trigger具11/12真机证据），所有加精度路线终止。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/CHANGELOG.md",
+     "line": 591
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/state/SNAPSHOT-20261019.md",
+     "line": 86
+    }
+   ],
+   "score": 0.15,
+   "transfer": {
+    "to": "eigh",
+    "scope": "numerics",
+    "verdict": "not-portable"
+   }
+  },
+  {
+   "node_id": "lstsq:gate-window-probe-6shot",
+   "claim": "门禁测绘 6 发定论：ubSol[nk−1]/solution[n*k-1] 取 0/±1/+10/+100/2×原值/4×原值 全部安全（8 case=total−1、c2 3042、c11 2399），只有原值与 ±1e-4 邻域触发整 case 0；residuals 全置 0 或 clamp 负值均无变化 ⇒ 门禁不是量级阈值、不是符号、不是残差，而是「原值附近极窄邻域」，无法用常数或残差干预规避。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md",
+     "line": 110
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/桌面归档-20261020/索引与台账/CANNJudge-证据索引-20261020.md",
+     "line": 1
+    }
+   ],
+   "score": 0.1429,
+   "transfer": {
+    "to": "eigh",
+    "scope": "platform_judge",
+    "verdict": "not-portable"
+   }
+  },
+  {
+   "node_id": "lstsq:no-viable-pass-route",
+   "claim": "lstsq 当前无可行 Pass 路线：精度（全链/单点 two-float、朴素 sgels、f32 SVD 全族）、结构（扁平函数+单次 InitBuffer）、同步（NO_RACE）、门禁规避（0/±1/10/100/2×/4× 与残差干预）五类全部真机排除；仅剩外部信息（平台原始 A/B、rank1 实现）或转 eigh（4/12 Pass、73.32%）。",
+   "campaign": "lstsq",
+   "kind": "conclusion",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md",
+     "line": 108
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/桌面归档-20261020/索引与台账/CANNJudge-证据索引-20261020.md",
+     "line": 1
+    }
+   ],
+   "score": 0.121,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W23:VP-510",
+   "claim": "golden==LAPACK sgels 假设否证：cond=1e2 失配 K0 143 < K2 305 < K1c 465 < K1 493 < K1b 500，逐 shape 赢家 K0 6/6、K1<K0 的 shape 0/6；K1 与 sgels 差异 100% 来自 QR 段（回代换 strtrs 几乎无变化，snrm2 只解释 6%）；K0 对 f64 dgels median 偏差 1.06e-4 vs K1 2.78e-4 ⇒ 『更接近』只是精度效应。且 K0 vs sgels 本地已有 0.75%(1e2)/16%(1e3) 超差，与平台『只剩 nk-1』不相容。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 81
+    }
+   ],
+   "score": 0.1125,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W23:VP-502",
+   "claim": "nk-1 误差分解：只把 R 对角用 f64 算，nk-1 误差仅降 0.7%（逐 case 0.19x-4.91x，中位 1.27x，4/6 shape 反而更差）；只修最后 pivot 收益恒 0.0%；回代除法 f64 化 18/18 逐位相同。误差预算：C 分子 96.0% / R 对角算术 2.15% / R 对角残差 1.83% / 除法 0% ⇒ 『R 对角或除法是主因』否证；唯一有效方向是 QR 反射器列累加精度。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 73
+    }
+   ],
+   "score": 0.0887,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W23:VP-503",
+   "claim": "去 tsum_add 补偿的 LAPACK 朴素顺序（K1）使 nk-1 误差上升：消融量化 rel ×2.6~4.6、失配元素 ×2.9~7；dlarfg 的 tau/不单位化 v 近中性 ⇒ 『朴素顺序更接近 golden』否证。K1 仅在与其同构的 G3 上误差为 0（循环论证）。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 74
+    }
+   ],
+   "score": 0.0884,
+   "transfer": null
+  }
+ ],
+ "untested": [],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "lstsq:gate-window-probe-6shot",
+   "to": "lstsq:evidence-index-20261020",
+   "kind": "prerequisite",
+   "reason": "索引是冷启动检索入口，先读它才能在 30 秒内拿到「已知/已排除/未测」三行"
+  },
+  {
+   "from": "lstsq:no-viable-pass-route",
+   "to": "wave:W27:VP-655",
+   "kind": "supports",
+   "reason": "提交面清洗在真机不可行，进一步压缩可行空间。"
+  },
+  {
+   "from": "lstsq:lastslot-f32-golden-and-gate",
+   "to": "lstsq:lastslot-nan-and-div-rounding-refuted",
+   "kind": "supports",
+   "reason": "V215将末行置0使8个case从0跃升至近1且排除NaN/除法舍入，支持唯一缺口在末槽触发整case 0的结论"
+  },
+  {
+   "from": "lstsq:lastslot-f32-golden-and-gate",
+   "to": "eigh:two-float-48bit-golden-sign",
+   "kind": "cross_problem",
+   "reason": "lstsq真机证实golden为纯f32（加two-float反降分），而eigh的golden为f64轨迹必须用two-float保符号，数值路线不可互迁。"
+  }
+ ],
+ "kb": {
+  "cards": 323,
+  "edges": 106,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 11,
+  "refuted": 3,
+  "untested": 0,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

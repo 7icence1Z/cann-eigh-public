@@ -1,0 +1,113 @@
+{
+ "round": 32,
+ "ts": "2026-10-16T07:44:16",
+ "dry": false,
+ "p0_platform_truth": {
+  "sid": "6ad0a87faad397b6d9f626b4",
+  "avg": 0.6565532986111111,
+  "plat_status": "Wrong Answer"
+ },
+ "ctx_ok": true,
+ "ctx_sizes": {
+  "kernel": 20000,
+  "brief": 20731,
+  "changelog": 10000,
+  "ledger": 3491,
+  "prior_report": 436
+ },
+ "fp": "0819bf62",
+ "family": "dlaed2-ctot-accumulation",
+ "plan": {
+  "family": "dlaed2-ctot-accumulation",
+  "direction": "双管齐下解决 n=64/128 符号缺陷与 n>128 占位 0 分问题：\n1. 【精度修复 (n≤128 & 通用分治)】在 `op_kernel/linalg_eigh.cpp` 的 `M1DDlaed2` 函数中，逐行对拍 `work/dstedc/dstedc_lapack.py::dlaed2`：核查 `coltyp`（4 类列：0:non-zero in upper, 1:non-zero in lower, 2:dense, 3:deflated）的归类与 `ctot[0..3]` 计数及 `psm[0..3]` 前缀和偏移计算；重点排查合并阶段 `M1DDlaed3` 中计算特征向量 `w[i]` / `s[i]` 时，因 `ctot` 计数偏差导致的列索引错位，或 `dlacpy`/`gemm` 写回 `Q` 时的符号翻转，以及编译器 `-ffast-math` 对 `z` 向量内积符号的影响（必要时用 `volatile float` 保序）。保留 `mgs-normalize-only` 尾部归一化不变。\n2. 【工程扩展 (激活 n>128 真分治路径)】\n(a) Host 侧 (`op_host/linalg_eigh.cpp` 的 `TilingFunc`)：将 `needGmWs = (n > 50 && n <= 128)` 放宽为 `needGmWs = (n > 50 && n <= 256)`（或 `n > 50`），按实际 `(n, batch)` 动态计算每核/每 batch 所需的 GM workspace 字节数：`wsPerBatch = (3 * n * n + 6 * (n + 8)) * sizeof(float)`（覆盖 `Q_work`/`W_work`/临时缓冲与 `iwork`），乘上并发度并对齐 32B，加上 `std::min` 上界保护防止超系统上限。\n(b) Kernel 侧 (`op_kernel/linalg_eigh.cpp` 的 `Process()`)：将 `iFloats = (n <= 128) ? (6 * (n + 8)) : 8` 改为 `iFloats = (n > 50) ? (6 * (n + 8)) : 8`；将 `else if (n <= 128)` 分支条件扩展为 `else if (n <= 256)`（或直接作为 `n > 50` 的通用 GM 分治分支），调整 `wsSlots` 偏移计算使其基于动态 `n` 而非硬编码 128。\n(c) 关键陷阱防护：n=200/256 时 `n` 非 8/16 倍数（如 200），UB 与 GM 间搬运 `Q` 矩阵列向量时，stride 和长度必须满足 32B（8 floats）对齐，非对齐尾部使用 `DataCopyPad` 或向上对齐 `ldq = ((n + 7) / 8) * 8`；n=256 时单行/单列 1KB，需核查 UB buffer 分配总和不超过 192KB，在 `M1DDlaed3` 矩阵乘分块时按 UB 余量动态限制 tile 行数，并确保所有 `SetFlag`/`WaitFlag` 在分块循环内严格配对。",
+  "file": "submit/code/op_kernel/linalg_eigh.cpp, submit/code/op_host/linalg_eigh.cpp",
+  "target_tc": "基准 A (n=100 b=1 u=0 s12345)；平台 tc1/tc7 (n=64/128 提分至 1.0) 及 tc2/tc5/tc8/tc11 (n=200/256 从 0 分突破至 PASS)",
+  "expected": "1. 基准 A 的 pr_V 从 0.990100 提升至 1.000000，反号列 0/100，mism 0/10000；\n2. 本地仿真与实测 n=200、n=256 走通完整 dstedc GM 分治路径，λ_relmax < 1e-4，pr_V 达标（摆脱 0.05/0.06 及 λ 100% 误差）；\n3. 既有 n=16/25/50/64/128 回归全绿，冲击平台 12/12 全 PASS。",
+  "acceptance": "1. 基准 A 与符号验证：`rm -rf /tmp/dstedc_sim_build && OUT=/tmp/dstedc_sim_build bash work/dstedc/sim/run.sh 100 1 0 12345 && PYTHONPATH=/home/wzh/go/pylibs python3 work/dstedc/sim/check_sim.py /tmp/dstedc_sim_build/sim_out.txt` 输出 `pr_V=1.000000`、反号列 `0/100`、`mism=0/10000`；\n2. n>128 扩展验证：依次对 `n=200` 和 `n=256` 执行上述 sim 脚本（或本地算子单测），确认 `λ_relmax < 1e-4` 且 `pr_V >= 0.99`；\n3. 回归保护：对 `n in 16 25 50 64 128` 跑本地回归测试全部 PASS 且精度无退化；\n4. 构建检查：`bash submit/check_build.sh` 输出 EXIT=0。",
+  "risk": "1. n=256 时单矩阵元素达 65536 floats (256KB)，若一次性拷入 UB 会爆 UB 内存，必须确保 `M1DDlaed2`/`M1DDlaed3`/`Ormtr` 均通过 GM workspace 分块流式读写；\n2. n=200 时 200*4B=800B（虽然是 32B 的 25 倍对齐，但折半 n1=100 时 100*4B=400B 不对齐 32B），子问题搬运易触发 AscendC 地址非对齐异常，必须对内部工作维度 `ldq` 做 8-float 向上取整对齐；\n3. 若 `M1DDlaed2` 的 `ctot` 逻辑本就正确，需立即转查 `M1DDlaed3` 中求根后更新向量 `z` 时的 `dsqrt`/`copysign` 符号赋予逻辑。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "在 M1DDlaed2 中逐值对拍蓝本 work/dstedc/dstedc_lapack.py::dlaed2，修复 CTOT 数组在 N1/N2 deflation 后的累加逻辑（例如 CTOT[1]+=CTOT[2] 等），确保 ctot 分类正确，从而修正 dlaed3 中特征向量的符号生成，解决基准 A 的整列反号问题。",
+  "_ms": 86011,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- n>128 扩展仅改 `needGmWs/iFloats/else if` 条件，未给出 `M1DDlaed2/M1DDlaed3/Ormtr` 在 n=200/256 下的 GM↔UB 分块、tile、flag 配对具体实现；可能仍占位或 UB 溢出。\n- 验收只本地 sim，未覆盖平台 24 核/bf16/多 batch；`std::min` 截断 workspace 会静默回退 0 分。\n- (c) 与 risk2 重提已否证族 `ldq-alignment`，违反约束。\n- 精度修复同时猜 `ctot`、符号、`-ffast-math/volatile`，缺根因证据，范围过大易回归。\n- 应先聚焦 n>128 真 GM 路径最小实现与平台验签，再修符号问题。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "",
+   "verdict": "UNKNOWN",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷（要点式）：**\n\n1. **踩已否证族**：方案 (c) 及风险 2 主张「`ldq = ((n+7)/8)*8` 8-float 向上对齐」——这正是已被否证的 `ldq-alignment` 族思路。约束要求换路（如 `DataCopyPad`），方案虽然两者都列了，但核心偏移公式仍押在对齐而无替代主路径，执行时可能 książ空转一轮。\n2. **决策含糊**：`(或 n > 50)`、`(n <= 256 或直接通用分支)` 多处「或」并列，未给唯一实现选择与判定依据；`wsPerBatch` 公式来源（是否含分治递归中间缓冲）未推导，n=256 下仅以「std::min 上界」兜底，若截断后逻辑正确性如何保证未说明。\n3. **平台差异未覆盖**：本地 sim 全绿≠真机通过；方案未针对真机 bf16 中间精度（λ_relmax<1e-4 门槛更严）与 24 核切片做任何防护/分批验证计划，验收全部押在本地脚本上，违反「本地验收优先但平台才是口径」的现实。\n\n**判定**：整体方向正确——符号对拍对齐 LAPACK 蓝本 + 激活 GM workspace 真分治，两条腿分别对应 n≤128 符号缺陷与 n>128 占位路径，且正确规避了不存在的 `n>128` 字面守卫。缺陷 1 属子项可替换（改用 DataCopyPad 为主即可），缺陷 2/3 可在实现时收敛。值得执行一次。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- **具体缺陷：**方案要求为 `n=200` 子问题引入 `ldq` 向上对齐；这是已否证并明确禁止再提的 `ldq-alignment` 族，不应作为本轮方案。\n- `std::min` 截断 workspace 需求可能导致分配不足；超上限应报错或调整并发，不能静默截断。\n- 验收允许仅靠本地仿真判定 n>128；仿真全绿不代表真机通过，需纳入平台验证。\n\n**结论：**不值得按原方案直接执行；应移除上述做法，并补足 workspace 上限处理与真机验收后再推进 GM 路径。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 2,
+  "votes": [
+   "REJECT",
+   "UNKNOWN",
+   "PASS",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "严禁修改n>128相关代码(L59-63 needGmWs/L2609 wsSlots/L2623 iFloats/L2721分支)，因为L2617-2618的tA/tQ在n=256时分配512KB必爆192KB的UB上限; 严禁引入已否证的`ldq = ((n + 7) / 8) * 8`对齐逻辑(tQ仅分配n*n必越界); 聚焦本轮唯一硬验收目标n=100符号修复，仅在`Dlartg`(L394)/`M1DDlaed2`(L1805)/`M1DDlaed1`(L2048)/`M1DBacktransform`(L2370)中定位并修复第99列符号翻转根因。",
+  "reason": "gemini REJECT: 方案重提已否证禁止项 `ldq-alignment`，且盲目放开 n>128 会因 L2617-2618 `InitBuffer(tA/tQ, n*n*4)` 在 n=256 时分配 512KB 直接撑爆 UB 内存，偏离本轮 n=100 唯一硬验收目标。",
+  "advisory": true,
+  "block_reason": "方案重提已否证禁止项 `ldq-alignment`，且盲目放开 n>128 会因 L2617-2618 `InitBuffer(tA/tQ, n*n*4)` 在 n=256 时分配 512KB 直接撑爆 UB 内存，偏离本轮 n=100 唯一硬验收目标。"
+ },
+ "blocked_by": null,
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-32-pre",
+ "exec": {
+  "sid": "session-efcfd43b-cea2-4646-868c-f6a824a5718e",
+  "settled": true,
+  "waited_s": 101,
+  "report": "① **改动：无。**按任务书完整检查了 kernel、host 与 Python `dlaed2/dlaed3` 参考实现；`M1DDlaed2` 的 `COLTYP` 分类、类型计数、PSM 前缀和及 `M1DDlaed3` 对应索引逻辑与参考实现一致，未能据此确认符号根因。任务书提出的 n>128 路径扩展缺少可证明安全的 GM↔UB 分块实现方案；审核也指出现有 `tA/tQ` 在大 n 下超出 UB 限制。因此本轮没有修改代码，也没有创建备份。\n\n② **本地验收：**运行基准 A 命令后，结果为 `pr_V=0.990100`、`mism=99/10000`、反号列 `1/100`、`λ_relmax=2.816e-07`，与任务书记录的失败基线一致。未运行构建检查或 gate，因为没有代码改动可供验收。\n\n③ **是否成功：**未达到任务书的验收目标。\n\n④ **原因：**现有证据不足以安全定位并修复基准 A 的单列反号问题；同时，大 n 扩展所需的分块与资源安全实现尚未明确。继续按当前猜测修改存在破坏既有路径或触发 UB 溢出的风险。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ],
+   [
+    64,
+    true
+   ],
+   [
+    128,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

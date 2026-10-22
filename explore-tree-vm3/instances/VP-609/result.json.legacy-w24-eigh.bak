@@ -1,0 +1,45 @@
+{
+  "vp": "VP-609",
+  "verdict": "PASS",
+  "evidence": [
+    "grep -rn 'const uint32_t R\\b' submit/code/ | wc -l -> 0：任务书假设的 const uint32_t R 在基线 kernel 中不存在",
+    "转置块等效物=魔数 16 两处：L2487 `M1DBacktransformGm(t, ZB, VB, TB, n, qGm, 16);` 与 L2852 `bktFloats=(n>128)?(16*n*2+n*2):4`；形参 CB 使用点 L2481/2482/2533/2534/2537/2538/2542/2543，VB 行 DMA 在 col0 循环内 L2552-2559",
+    "数值路径不变：CB 只切列分块，每列 k 降序+内层 r 升序序列固定，写回恒为 qGm[r*n+(col0+c)]；R 与 bktFloats 同步改（L2496/L2861），共享该 buffer 的 M1DTridiagGm(L2374) 仅需 2n floats 恒被覆盖",
+    "bash work/W24-V609-rscan/build.sh work/W24-V609-rscan/r4|r16|r32 -> 三次 rc=0（kernel+host 均 OK），warning 19 条与基线集合完全相同（diff 为空）",
+    "n=200 UB 峰值（InitBuffer 口径）：R=4/16/32 -> 40128/59328/84928 B；tBkt 8000/27200/52800 B（evidence/j2-j3-ub-dma-calc.txt）",
+    "理论 DMA 次数 = n + ceil(n/R)*(n-2)：n=200 R=4/16/32 -> 10100/2774/1586（VB 行 DMA 9900/2574/1386，ZBT 列 DMA 恒 200）；TransposeGm 为 4n²=160000 次标量 GM 访问、0 次 DMA",
+    "J3 R=32 不超 196608B：n=200 84928B（余量 111680B=56.8%），n=256 102144B（余量 94464B）=> 不标禁发；上限 n=200 下 1600R+1600+32128<=cap => 硬件 R<=101、kernel 守护 EIGH_UB_USABLE=188416 => R<=96",
+    "J4 表 A n=200,b=2（锚点 CHANGELOG:912 实测 ~75s）：预期 75073 / 75000 / 74988 ms，方向单调但幅度 0.0113%~0.114% ≪ 判读阈值 1%(750ms) => 不可分辨",
+    "J4 表 B n=256,b=4：`if(n>200) return`(L2860) + ubFloats 守卫(L2855, 271424B>188416) 双重 return，实测 time=95us/pr=0（CHANGELOG:885），R 无可比性",
+    "J4 判读规则 R1 严格单调 / R2 Δ>1%×time(R=16) / R3 双形状同向 / R4 pr 不退化，任一不满足即否证假设",
+    "静态上界：R16→R32 仅省 1188 次 DMA × 1600B = 1.90MB ≈ 0.19ms(10GB/s) ~ 11.9ms(10us/次下发) = 基线的 0.00025%~0.016% => 假设「n>=128 time 主因是转置块→DMA 次数」预期被否证",
+    "基线未被修改：md5sum -c work/W24-V609-rscan/baseline-md5.txt -> 两个文件均 OK"
+  ],
+  "artifacts": [
+    "instances/VP-609/result.json",
+    "instances/VP-609/notes.md",
+    "instances/VP-609/evidence/j1-line-refs.txt",
+    "instances/VP-609/evidence/j1-diff-r16-vs-baseline.diff",
+    "instances/VP-609/evidence/j1-r-defs-uses.txt",
+    "instances/VP-609/evidence/build-r4.log",
+    "instances/VP-609/evidence/build-r16.log",
+    "instances/VP-609/evidence/build-r32.log",
+    "instances/VP-609/evidence/build-baseline.log",
+    "instances/VP-609/evidence/j2-j3-ub-dma-calc.txt",
+    "instances/VP-609/evidence/j3-r32-ub-check.txt",
+    "instances/VP-609/evidence/j4-expected-time-table.txt",
+    "instances/VP-609/evidence/j4-expected-time.txt",
+    "eigh/work/W24-V609-rscan/{r4,r16,r32}/（三变体源码）",
+    "eigh/work/W24-V609-rscan/build.sh",
+    "eigh/docs/W24-VP609-rscan.md"
+  ],
+  "cost_tokens_est": 24000,
+  "notes": "J1-J4 全部满足（判据层面 PASS），但待验证假设本身预期被否证：R 只能影响 VB 行 DMA 次数，绝对收益上界 0.016%（1.90MB/≤11.9ms vs 实测 75s），判读阈值 1%（750ms）不可达；n=256,b=4 在基线上被双守卫 return，R 对之无定义。建议省下这 3 发真机额度，转投 M3（把 TransposeGm 的 4n² 标量转置改为行块 DataCopyPad）。另：任务书与记忆卡假设的 `const uint32_t R` 实测不存在，为两处魔数 16，本实例已提升为单一 const 并留 diff 证据。未提交真机，未改 submit/code。",
+  "exploration": {
+    "node_id": "eigh:w24-e4-r-scan",
+    "parent": "eigh:transpose-tile-r-scan-plan",
+    "status": "done",
+    "summary": "eigh 无 const uint32_t R；转置块=M1DBacktransformGm 列块宽魔数 16(2487/2852)。R=4/16/32 编译 rc=0。n=200 UB 峰值 40128/59328/84928B，R=32 远低于 196608（余 56.8%），悬崖 R>96。DMA=n+ceil(n/R)(n-2)=10100/2774/1586；R16→R32 仅省 1.90MB(≤11.9ms)=75s 的 0.016% ⇒ 假设「time 主因=转置块 DMA 次数」否证（需 Δ>750ms 且单调）。n=256,b=4 双守卫 return(95µs/pr=0)。",
+    "card": "docs/W24-VP609-rscan.md"
+  }
+}

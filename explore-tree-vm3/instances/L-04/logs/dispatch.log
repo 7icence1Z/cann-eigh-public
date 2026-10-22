@@ -1,0 +1,45 @@
+===== 2026-10-18T09:20:16+08:00 dispatch L-04 =====
+===== 2026-10-18T10:03:03+08:00 dispatch L-04 =====
+===== 2026-10-18T10:07:32+08:00 exit rc=1 =====
+===== 2026-10-18T10:07:32+08:00 dispatch L-04 =====
+===== 2026-10-18T10:12:01+08:00 exit rc=1 =====
+===== 2026-10-18T10:12:02+08:00 dispatch L-04 =====
+===== 2026-10-18T10:16:31+08:00 exit rc=1 =====
+===== 2026-10-18T11:36:12+08:00 dispatch L-04 =====
+## 结论
+
+**L-04 判定：FAIL —— 假设“tSol 分配 `(mN*mK+7)/8*32+32` 小于实际写入 `mN*mK*4`”被证伪。**
+
+根本原因在于分配公式本身已经足够：`alloc = ceil(n*k/8)*32 + 32 ≥ 4*n*k + 32 > need`，所以它**始终多出 32~60 字节**，不会出现“小于”的情况。因此，tSol 容量不足以解释 507035，应转向其它正交假设。
+
+## 判据与证据
+
+| 判据 | 结果 |
+|---|---|
+| 1) 5 档 (n,k) 分配 vs 需要 | G1 288/256、G2b 1056/1024、G2a 1568/1536、G3b 4128/4096、G3a 6176/6144，**5/5 差值 = +32** |
+| 2) n*k 非 8 倍数差值 | 恒为正且**更大**：nk=1 → +60、nk=4 → +48、nk=9 → +60（对比 8 倍数恒 +32）；公式 `32 + 4*(8 - nk%8)` |
+| 3) “若小于则修法+仿真” | 前提不成立 → 修法不适用；改用**阳性对照仿真**：真实公式 overflow=0/canary 完好，反事实公式（漏乘 32）5/5 报警 ⇒ 检测器有效 |
+
+补充证据：
+- 穷举 `n,k∈[1,2048]`（4194304 组）`alloc<need` 组数 = **0**；独立交叉验证 `tsol_table.txt` 对 nk=1..100000 violations=0。
+- 写入索引上界 `(n-1)*k+(k-1) = n*k-1`；读跨度 `cpS = mN*mK*sizeof(float)`，读写同界。
+- CANN 语义已核对：`kernel_tpipe_impl.h:319` 的 len 单位是**字节**并 32B 上取整，`kernel_tbuf_impl.h:75-82` 的 `Get<T>()` dataLen=bufLen ⇒ 元素数 = alloc/4 ≥ n*k。
+- 端到端 tikicpulib 5 档全 PASS（bad_sol=bad_res=0）：G1 341.5ms、G2b 2755ms、G2a 6832ms、G3b 45297ms、G3a 112549ms（rel=1.298e-03 < margin 0.286）；若真越界，`kernel_tensor_impl.h:351` 的 `dataLen > index*sizeof(T)` 断言会先 abort。
+
+## 产物
+
+- `instances/L-04/result.json`（已校验合法：8 条 evidence / 15 条 artifacts 全部存在）
+- `instances/L-04/evidence/`：`sim_tsol.py`、`tsol_sim.json|log`、`sim_ub_layout.cpp|log`、`cpu_sim_G1/G2b/G2a/G3b/G3a.log`、`cpu_sim_summary.txt`、`kernel_tsol_source.txt`、`kernel_sol_write.txt`、`validate_result.py`
+- `instances/L-04/notes.md`
+
+## 复现
+
+```bash
+S=/tmp/vm3-L-04/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+python3 /tmp/vm3-L-04/work/sim_tsol.py tsol_sim.json          # 判据1/2
+g++ -O2 -std=c++17 /tmp/vm3-L-04/work/sim_ub_layout.cpp -o sim_ub_layout && ./sim_ub_layout  # 判据3
+bash $S/local/cpu_sim/build_and_run_lstsq.sh --m=768 --n=384 --k=4                          # 端到端
+```
+
+未调用任何平台提交接口；写入范围仅 `instances/L-04/` 与 `/tmp/vm3-L-04*`（`git status` 中 config/state 的改动非本实例所为）。
+===== 2026-10-18T11:44:07+08:00 exit rc=0 =====

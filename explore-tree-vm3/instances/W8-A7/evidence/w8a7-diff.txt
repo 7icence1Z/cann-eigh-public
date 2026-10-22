@@ -1,0 +1,27 @@
+--- submit/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:47:09.057539512 +0800
++++ work/W8-A7-ub-audit/code/op_kernel/linalg_lstsq.cpp	2026-10-18 15:01:26.234272920 +0800
+@@ -73,6 +73,24 @@
+         pipe.InitBuffer(tV, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tX, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tSol, (mN * mK + 7u) / 8u * 32u + 32u);
++
++        {
++            // UB 分配审计：7 个 TBuf 的实际申请字节数（含每块 32B 余量）与总和。
++            const uint32_t ubRowB = rowAlloc * (uint32_t)sizeof(float) + 32u;
++            const uint32_t ubTB = tAlloc * (uint32_t)sizeof(float) + 32u;
++            const uint32_t ubColB = mMp * (uint32_t)sizeof(float) + 32u;
++            const uint32_t ubCB = ubColB;
++            const uint32_t ubVB = ubColB;
++            const uint32_t ubXB = ubColB;
++            const uint32_t ubSolB = (mN * mK + 7u) / 8u * 32u + 32u;
++            const uint32_t ubAll = ubRowB + ubTB + ubColB + ubCB + ubVB + ubXB + ubSolB;
++            AscendC::PRINTF("P0d ub row=%d t=%d col=%d c=%d v=%d x=%d sol=%d\n",
++                            (int32_t)ubRowB, (int32_t)ubTB, (int32_t)ubColB,
++                            (int32_t)ubCB, (int32_t)ubVB, (int32_t)ubXB, (int32_t)ubSolB);
++            AscendC::PRINTF("P0d ub sum=%d limit=%d over=%d\n",
++                            (int32_t)ubAll, (int32_t)(192u * 1024u),
++                            (int32_t)(ubAll > 192u * 1024u ? 1 : 0));
++        }
+         AscendC::LocalTensor<float> ubRow = tRow.Get<float>();
+         AscendC::LocalTensor<float> ubT = tT.Get<float>();
+         AscendC::LocalTensor<float> ubCol = tCol.Get<float>();

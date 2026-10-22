@@ -1,0 +1,21 @@
+
+    __aicore__ inline void Process() {
+        KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+        // ★TPipe/UB buffer 必须每个核只创建一次：batch>1 时在 SolveOne 内反复 InitBuffer
+        //   会重复占用 UB（真机实测 → VECTOR_CORE_EXCEPTION 507035）。
+        const uint32_t R = 8u;
+        AscendC::TPipe pipe;
+        AscendC::TBuf<AscendC::TPosition::VECCALC> tRow, tT, tCol, tC, tV, tX, tSol;
+        pipe.InitBuffer(tRow, ((R * mN + 7u) & ~7u) * (uint32_t)sizeof(float) + 32u);
+        pipe.InitBuffer(tT, (alignUp8(R) * mN) * (uint32_t)sizeof(float) + 32u);
+        pipe.InitBuffer(tCol, mMp * (uint32_t)sizeof(float) + 32u);
+        pipe.InitBuffer(tC, mMp * (uint32_t)sizeof(float) + 32u);
+        pipe.InitBuffer(tV, mMp * (uint32_t)sizeof(float) + 32u);
+        pipe.InitBuffer(tX, mMp * (uint32_t)sizeof(float) + 32u);
+        pipe.InitBuffer(tSol, (mN * mK + 7u) / 8u * 32u + 32u);
+        AscendC::LocalTensor<float> ubRow = tRow.Get<float>();
+        AscendC::LocalTensor<float> ubT = tT.Get<float>();
+        AscendC::LocalTensor<float> ubCol = tCol.Get<float>();
+        AscendC::LocalTensor<float> ubC = tC.Get<float>();
+        AscendC::LocalTensor<float> ubV = tV.Get<float>();
+        AscendC::LocalTensor<float> ubX = tX.Get<float>();

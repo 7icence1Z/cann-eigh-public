@@ -1,0 +1,113 @@
+{
+ "round": 38,
+ "ts": "2026-10-16T08:34:02",
+ "dry": false,
+ "p0_platform_truth": {
+  "sid": "6ad16bcdaad397b6d9b3f91c",
+  "avg": 0.6565532986111111,
+  "plat_status": "Wrong Answer"
+ },
+ "ctx_ok": true,
+ "ctx_sizes": {
+  "kernel": 20000,
+  "brief": 20731,
+  "changelog": 10000,
+  "ledger": 3763,
+  "prior_report": 607
+ },
+ "fp": "4d9fc0f4",
+ "family": "dlarfg-householder-sign",
+ "plan": {
+  "family": "dlarfg-householder-sign",
+  "direction": "双线并进冲击12/12：(1)【n>128真GM路径工程扩展（消灭4个0分点）】① Host端 `op_host/linalg_eigh.cpp` Tiling中：将 `needGmWs = (n > 50 && n <= 128)` 放开为 `needGmWs = (n > 50 && n <= 256)`，按 `(n, batch)` 重新定量 `wsPerBatch = ((2*n*n + 16*(n+8) + 63) & ~63) * sizeof(float)` 并加GM上界保护（单batch控制在600KB内，总workspace不超过256MB上界）；② Kernel端 `op_kernel/linalg_eigh.cpp` 的 `Process()` 中：修正真实决策点（非虚构守卫），将 `iFloats = (n <= 128) ? (6*(n+8)) : 8` 扩展为 `iFloats = (n <= 256) ? (6*(n+8)) : 8`，重新计算 `wsSlots` 及GM基址偏移（`qGm`/`zGm`/`workGm`/`iworkGm` 32B对齐），并将分治主分支 `else if (n <= 128)` 扩展为 `else if (n <= 256)`，使 n=200/256 真正执行 `M1DTridiag` -> `M1DStedc`(GM分治) -> `M1DBacktransform` 全流程而非占位路径。注意UB缓冲分块：当 `n=256` 时单矩阵 `256*256*4B=256KB` 超出AI Core UB容量（192KB），在 `M1DTridiag`、`M1DBacktransform` 及 `M1DStedc` 的Givens旋转/GEMM合并中，必须按列/行块（如 `tileCols=32`）通过 `DataCopy` / `DataCopyPad` 分段流式读写GM，严禁一次性全量载入UB，且 `SetFlag/WaitFlag(HardEvent::MTE2_V / V_MTE3 / MTE3_MTE2)` 必须在循环内外严格配对。(2)【dlarfg符号约定对齐（攻克n=64/128的0.9336/0.9453）】审计 `M1DTridiag`（约L2272）中Householder反射生成的 `alpha`、`xnorm`、`beta`、`tau` 计算：严格对齐LAPACK 3.10+ `dlarfg` 语义 `beta = -copysignf(dlapy2(alpha, xnorm), alpha)`，避免使用 `alpha >= 0 ? -norm : norm` 导致 `-0.0f` 符号翻转或被 `-ffast-math` 优化；令 `tau = (beta - alpha) / beta`，缩放因子 `scale = 1.0f / (alpha - beta)`（用 `volatile float` 防止编译器重排破坏IEEE754舍入）。同步核对 `M1DBacktransform`（约L2370）应用 `I - tau * v * v^T` 时的内积符号与 `mgs-normalize-only`（R12成功族）单列归一化保护，不在后处理做启发式翻转。",
+  "file": "submit/code/op_host/linalg_eigh.cpp（Tiling workspace计算与needGmWs条件）；submit/code/op_kernel/linalg_eigh.cpp（Process()中wsSlots/iFloats/else if (n<=128)决策点、M1DTridiag约L2272、M1DStedc、M1DBacktransform约L2370）。",
+  "target_tc": "全量12个测试点冲击12/12 PASS：(1) 平台4个0分点 tc2/tc5/tc8/tc11（n=200/256，从0分提升至1.0）；(2) 平台n=64/128精度点 tc1/tc7（当前0.9336/0.9453提升至1.0）；(3) 硬验收基准A（n=100 batch=1 uplo=0 seed=12345）及本地n=16/25/50/64/128/200/256全尺寸回归。",
+  "expected": "(1) n=200与n=256脱离占位路径进入真GM分治路径，λ_relmax从1.000降至<1e-5，pr_V从0.0542/0.0629跃升至1.000000，平台4个0分点全绿；(2) 修复dlarfg的beta/tau符号后，基准A第99列反号消失（pr_V=1.0、反号列=0、mism=0），平台tc1/tc7从0.9336/0.9453提升至1.0；(3) n=16/25/50已得分路径（1.0/1.0/0.9997）零回退。",
+  "acceptance": "本地执行：(1) 基准A与dlarfg对拍：`cd /home/wzh/go/cannjudge/eigh && rm -rf /tmp/dstedc_sim_build && OUT=/tmp/dstedc_sim_build bash work/dstedc/sim/run.sh 100 1 0 12345 && PYTHONPATH=/home/wzh/go/pylibs python3 work/dstedc/sim/check_sim.py /tmp/dstedc_sim_build/sim_out.txt`，判据：pr_V=1.000000、反号列=0/100、mism=0/10000；(2) n>128真GM路径验证：依次运行 `run.sh 200 1 0 12345` 与 `run.sh 256 1 0 12345` 并执行 `check_sim.py`，判据：λ_relmax < 1e-5、pr_V=1.000000、mism=0；(3) 存量全尺寸隔离回归：依次运行 n=16/25/50/64/128（含 `128 1 0 17` 和 `50 3 0 12345`），判据：n=16/25/64/128 的 pr_V=1.000000 且反号列=0，n=50 pr_V>=0.9997 不下降；(4) 构建与门禁：`bash submit/check_build.sh` EXIT=0，`bash work/nightly/tools/check_domain.sh` PASS，`verify.py` gate（SKIP_BUILD=0）全通过。",
+  "risk": "(1) n=200/256 扩展时若某处临时Buffer按 `n*n` 在UB静态分配会导致UB溢出（>192KB）或静默踩内存，必须严格检查Kernel内所有LocalTensor大小并走GM分块流式搬运；非32B对齐的n（如n=200，200*4B=800B对齐，但子问题分割后尺寸不对齐）需用 `DataCopyPad` 或向上对齐64B stride处理；(2) dlarfg符号改动若影响 `n<=50` UB路径，可通过仅在 `n>50` 的 `M1DTridiag` 生效或先与 `dstedc_lapack.py` 逐位确认后再统一来隔离风险，保留 `mgs-normalize-only` 不扩张。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "审计并修复 M1DTridiag 中 Householder 反射生成函数（dlarfg 语义）的 beta 符号与 tau 计算约定，使其与 LAPACK 3.10+ 完全一致。重点检查 n>50 GM 路径下三对角化阶段产生的 Householder 向量符号：LAPACK dlarfg 要求 beta = -copysign(xnorm, alpha)，tau 按 |alpha| < |beta| 分支计算，并在应用反射时保持 x = x - tau*(v^T x)*v 的符号；当前实现若 beta 符号取反或 tau 分支舍入不同，会在 M1DBacktransform 后导致个别特征",
+  "_ms": 81639,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "缺陷：\n1. n>128 GM 路径仅放开阈值和“分块流式”原则，未给出分治递归分割、子问题尺寸及 workspace 偏移的具体调整；n=256 时子问题仍可能 >128，现有递归假设易致 UB 越界或逻辑错误。\n2. `iFloats` 简单改为 `6*(n+8)` 缺乏对 n=256 整数工作数组需求的验证，可能不足。\n3. dlarfg 符号修复仅凭基准 A 第99列反号推断，未提供 n=64/128 精度损失与符号的直接证据，可能无效。\n\n方向必要且验收明确，值得夜间试跑，但需优先验证 n=200/256 的 workspace 与 UB 分块实现。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷（要点）**\n\n1. **两条主线捆绑，无法归因。** 把 n>128 规模扩展和 dlarfg 符号修复合在一个方案里。若 12 点只过 9 点，无法判断哪条改动造成回退或未生效。\n2. **dlarfg 根因未经证实。** 方案断言 `alpha>=0 ? -norm : norm` 与 `-copysignf` 的差异（-0.0、ffast-math）导致 n=64/128 的 0.9336/0.9453，但没有给出对拍证据。两者在非零 alpha 下数值等价，这一解释缺乏依据。`volatile float` 也不是正确的精度手段，还会拖慢性能。\n3. **\"改阈值\"被严重低估。** `needGmWs` 与 `iFloats` 改成 `n<=256` 只是开关。`M1DStedc` 的分治递归、GEMM 分块、Givens 循环边界、tileCols=32 的 MTE 同步配对，都需要重新审计，属于重写级工作，不是参数调整。方案没有确认 M1DStedc 在 n>128 下是否已有可用实现。\n4. **预期过于乐观。** 从 λ_relmax=1.000 直接跳到 <1e-5、pr_V=1.000000，没有中间里程碑，也没有失败时的回退判据。\n5. **验收覆盖不足。** 仅本地仿真（seed 12345），未覆盖平台的 bf16 中间精度与 24 核切片，而任务书明确指出本地通过≠平台通过。\n6. **资源与迭代成本。** 单日提交上限 50 次，方案一次改动 Host+Kernel 多处，失败后难以在夜间迭代内定位。\n\n**是否值得执行：** 规模路径本身有价值，但应拆成独立方案：先用最小改动验证 n=200 的 M1DStedc 能否在 GM 上正确跑通，再单独对拍 dlarfg。当前这个合并版本风险高、归因难、收益不确定。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **期望(2)证据链断裂**：tc1/tc7 平台 0.9336/0.9453 的失败机制未证实为符号问题——本地 n=64/128 本就 pr_V=1.0，平台差距更可能来自 bf16 中间精度（与基准A n=100 的反号不是同一复现路径）。方案把符号修复直接绑定 tc1/tc7→1.0 缺乏平台失败的对齐复现，属假设性收益。\n2. **dlarfg 修复不完整**：只搬 `beta/tau` 主式，未实现 LAPACK 的 xnorm 过小重缩放分支；`volatile float` 防 fast-math 是脆弱手段，应先核实编译选项而非依赖 volatile。\n3. **GM 上界保护无 fallback 定义**：超 256MB 触发后走什么路径未写明，若测试点 batch 较大仍会 0 分。\n4. **工程量被框架性低估**：三个 kernel（Tridiag/Stedc/Backtransform）改为 tileCols=32 流式分块 + 双缓冲 flag 配对是真重构，不是\"改分支常数\"，回归 n≤128 绿点的风险高于方案语气。\n5. 小疵：UB 写作 192KB，任务书为 188KB；双改动捆成一提交，出问题难归因。\n\n**价值判断**：主攻点机制已在 n≤128 平台验证、决策点为 R19 核实之真实点、命中最大分块（4 个 0 分点），值得执行；轨2 期望值应下调并保持与轨1 可分离验证。建议先轨1 过回归、轨2 单独提交归因。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- 具体缺陷：`volatile` 不能阻止 `-ffast-math` 假设有符号零/忽略次正规数；方案还漏掉 LAPACK `dlarfg` 的 safe-min 缩放，极小输入可能下溢，不能据此保证符号修复。\n- n>128 真 GM 路径值得做，但应先单独扩展并验证；dlarfg 补齐安全缩放及编译选项验证后再合并。当前方案不宜整体照此执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 2,
+  "nreject": 2,
+  "votes": [
+   "PASS",
+   "REJECT",
+   "PASS",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "严禁修改Host端`perCore`(L61)和Kernel端`wsSlots`(L2609)的`6*n*n+12*n+128`公式，TwoFloat(8B)下`TfCtx`需6个n²槽，缩减为`2*n*n`必致`VB`(L2731)及后续段GM越界; Kernel端L2617-2618的`tA`/`tQ`在`n=200/256`时静态分配`2*n*n*4B`(最高512KB)直接撑爆188KB UB，扩展`n<=256`必须先将`tA`/`tQ`改为UB分块或直接读写GM; 本轮必须聚焦唯一硬验收目标（基准A `n=100` 第99列反号），在`M1DDlartg`(L394)/`M1DDlaed2`(L1805)/`M1DDlaed1`(L2048)/`M1DTridiag`(L2272)中与参考实现逐点对拍定位符号翻转点，不得与`n>128`重构捆绑提交",
+  "reason": "gemini REJECT: 方案存在两处致命内存缺陷（误将GM workspace从6n²缩减为2n²会导致`TfCtx`严重越界，且漏掉L2617-2618 `tA`/`tQ`全矩阵UB分配在n=256时耗尽512KB>188KB必崩），同时对唯一硬目标（基准A第99列反号）仅靠猜测改`dlarfg`而未排查`M1DDlartg`/`dlaed`分治链且与高风险大重构捆绑。",
+  "advisory": true,
+  "block_reason": "方案存在两处致命内存缺陷（误将GM workspace从6n²缩减为2n²会导致`TfCtx`严重越界，且漏掉L2617-2618 `tA`/`tQ`全矩阵UB分配在n=256时耗尽512KB>188KB必崩），同时对唯一硬目标（基准A第99列反号）仅靠猜测改`dlarfg`而未排查`M1DDlartg`/`dlaed`分治链且与高风险大重构捆绑。"
+ },
+ "blocked_by": null,
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-38-pre",
+ "exec": {
+  "sid": "session-3db6b016-54f6-4990-94da-77adaa975b8f",
+  "settled": true,
+  "waited_s": 325,
+  "report": "① 按任务书先读取了两份实现文件，并确认 n>128 目前仍因 UB 保护无法进入分治路径。本轮尝试在 `M1DTridiag` 中调整 Householder 首元素为零时的符号判断；但基准 A 验收结果仍为 `pr_V=0.990100`、`反号列=1/100`、`mism=99/10000`，未达到目标。已按要求回退该尝试，当前无代码改动；变更前快照位于 `work/nightly/rounds/round-38-pre/`。\n\n② `bash submit/check_build.sh` 回退后通过，kernel 和 host 语法检查均为 OK；`verify.py gate` 全绿：n=15/16/50/64/128 均通过，最低 `pr_V=1.0`。基准 A 的专项仿真未通过，且第一次运行省略了任务书示例中提供的显式输出文件参数，检查器因此找不到输出；补上参数重跑后确认仍是上述反号失配。\n\n③ **未达成本轮唯一硬验收目标；改动已回退。** n>128 真 GM 路径未实现，也未验证；故本轮不能认定方向整体成功。\n\n④ 失败原因：零值符号判断的试改未消除第 99 列反号，按任务书回退；当前快照与备份一致。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ],
+   [
+    64,
+    true
+   ],
+   [
+    128,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

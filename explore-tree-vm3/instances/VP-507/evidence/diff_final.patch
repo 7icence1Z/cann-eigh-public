@@ -1,0 +1,52 @@
+--- /home/wzh/go/cannjudge/lstsq/work/W20-V228-colscale-lastslot/code/op_kernel/linalg_lstsq.cpp	2026-10-19 19:31:05.117662985 +0800
++++ op_kernel/linalg_lstsq.cpp	2026-10-20 08:22:39.472881945 +0800
+@@ -22,6 +22,10 @@
+     sum = t;
+ }
+ 
++// W23-V507: Dekker split 因子 2^12+1。把 f32 拆成 hi(<=12bit)+lo 两段，
++//   使 v*w 的乘积误差可在 f32 里显式算出来（two-product），再补回减法。
++constexpr float kDekkerSplit = 4097.0f;
++
+ template <class DT_A>
+ class KernelLinalgLstsq {
+ public:
+@@ -254,6 +258,10 @@
+                 }
+ 
+                 // 3a) A 的右侧列
++                //   W23-V507: two-float 补偿（只改 A 列；3b 的 B 列保持原式）。
++                //   c_new = (c - p_hi) - p_lo，p = v_i*w 用 Dekker two-product 拆成
++                //   (p_hi, p_lo)：乘积 p 的舍入误差被显式补回，C 的更新不再受
++                //   单次 f32 乘加（~1 ulp）限制。w 的 split 在 i 循环外算一次。
+                 for (uint32_t c = j + 1; c < mN; ++c) {
+                     const uint64_t colC = atBase + (uint64_t)c * mMp;
+                     AscendC::DataCopyPad(ubC, mWs[colC], cpCol, pad0);
+@@ -264,8 +272,18 @@
+                         tsum_add(w, wC, ubV.GetValue(i) * ubC.GetValue(i));
+                     }
+                     w = 2.0f * (w + wC);
++                    float wh = w * kDekkerSplit;
++                    wh = wh - (wh - w);          // w 的高位（<=12bit 尾数）
++                    const float wl = w - wh;     // w 的低位
+                     for (uint32_t i = j; i < mA; ++i) {
+-                        ubC.SetValue(i, ubC.GetValue(i) - ubV.GetValue(i) * w);
++                        const float v = ubV.GetValue(i);
++                        const float cc = ubC.GetValue(i);
++                        float vh = v * kDekkerSplit;
++                        vh = vh - (vh - v);      // v 的高位
++                        const float vl = v - vh; // v 的低位
++                        const float p = v * w;   // p_hi
++                        const float pl = ((vh * wh - p) + vh * wl + vl * wh) + vl * wl;
++                        ubC.SetValue(i, (cc - p) - pl);
+                     }
+                     AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+                     AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+@@ -334,7 +352,6 @@
+         }
+         // W20-V228: 列均衡 + 只置 nk-1（干净读数；修正 V61 的 b==3 条件）
+         if (b + 1u == mBatch) {
+-            ubSol.SetValue(mN * mK - 1u, 0.0f);
+         }
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）
+         {

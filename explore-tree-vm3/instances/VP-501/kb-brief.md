@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`shared:compile-time-shape-specialization` 编译期 shape 特化：Host 用 shape 选 S_CODE 使 kernel 得 constexpr，适用于 6 个 total 档（64/512/3〔Desktop/CANNJudge-外部账号-复用经验-20261019.md〕；`lstsq:no-viable-pass-route` lstsq 当前无可行 Pass 路线：精度（全链/单点 two-float、朴素 sgels、f32 SVD 全族）、结构（扁平函数+单次 InitBuffe〔Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md〕；`lstsq:judge-criteria-and-local-qr` lstsq 要求 12 个 testcase 的 solution 与 residuals 均满足 atol≤1e-4 且 rtol≤1e-4 全 Pass 才〔Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/goal-card.md〕
+- **已排除（24h 内不要再试）**：`eigh:non-dstedc-chain-100pct-correct` 已排除：除dstedc本身外全链（dsteqr、自研tridiag及回溯）100%正确且0反号的绝对化结论。〔Desktop/CANNJudge-总库/01-核心资产/eigh工程/discussion/brief-dlaed2-sort.md〕；`eigh:mantissa-only-scan-flaw-and-no-printf` 已排除：仅扫尾数bits（45~24）不改f64 EPS而宣布「浮点假说被证伪」的结论（实验缺陷）；且平台无stdout，PRINTF侧信道不可用。〔Desktop/CANNJudge-总库/01-核心资产/eigh工程/CHANGELOG.md〕；`eigh:ub-limit-and-scipy-driver-trap` 已排除：n=64 靠省掉 QL/AB 段实现全 UB 及 scipy evr/ev 驱动；纯 UB 上限为 n=56（n=57 需 189844B > 1884〔Desktop/CANNJudge-工作流钩子.md〕
+- **未测**：（无命中）
+- 库规模：184 卡 / 92 边

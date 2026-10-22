@@ -1,0 +1,36 @@
+===== 2026-10-18T21:59:02+08:00 dispatch VP-109 =====
+**结论：VP-109 = FAIL**。唯一失败项是 **J1：diff 不是单变量**；J2、J3、J4 全部通过。`result.json` 已保存，是合法 JSON。
+
+## 关键发现
+
+`diff -ru submit/code work/W13-V95-allbarrier/code` 共 11 个 hunk：
+
+- **23 对 `SetFlag/WaitFlag` 确实全部替换**：submit `23 SetFlag + 23 WaitFlag` → 变体 `0/0`，同时出现 `23 × PipeBarrier<PIPE_ALL>`；除 hunk#1 外，diff 的增删行只含 flag/barrier 与 1 行注释。
+- **hunk#1 是设计外第二变量**（`work/.../linalg_lstsq.cpp:89-92`）：
+  ```cpp
+  - if (blk >= mUsed) return;
+  - for (uint32_t b = blk; b < mBatch; b += mUsed)
+  + if (blk != 0u) { return; }
+  + for (uint32_t b = 0u; b < mBatch; ++b)
+  ```
+  把「多核按 blk 均分 batch」改成「仅 blk0 串行处理全部 batch」。这会让真机 pr 变化被“单核化/跨核竞争消失”主导，**无法回答「pr 改善 ⇒ flag 计数残留是根因」**，假设「按设计只改一处」被证伪。
+
+## 判据逐条
+
+| 判据 | 结果 | 证据 |
+|---|---|---|
+| J1 单变量 | **FAIL** | 11 hunk，hunk#1 非预期（`evidence/diff_submit_vs_W13-V95.txt`） |
+| J2 编译门禁 | PASS | `_tmp_build_W13-V95-allbarrier.sh --build-only` → `J2_rc=0` |
+| J3 行为自检 | PASS | `--m=32 --n=16 --k=4 --batch=4 --cores=4` → `bad_sol=0 bad_res=0 => PASS`，rc=0 |
+| J3 负对照 | PASS | /tmp 副本只写 3/4 batch → `bad_sol=64 == 16*4`（未写元素数）、`bad_res=4 == k`，证明检测有效 |
+| J4 UB 越界 | PASS | 逐 buffer 上界核对（`evidence/j4_static_bounds_check.md`）；替换不改索引表达式 |
+| J5 判读 | 已写明 | 见 `result.json`：pr 改善不能归因于 flag 残留；需剥离 hunk#1 做单变量 V95b 再上真机 |
+
+## 产物
+
+- `instances/VP-109/result.json`（verdict=FAIL，7 条 evidence，6 个 artifacts）
+- `instances/VP-109/evidence/`：diff、J2/J3 日志、负对照日志+补丁、J4 核对表
+- `instances/VP-109/notes.md`（复现命令与坑：仿真脚本硬编码 KERNEL_SRC，不能靠环境变量切变体）
+
+纪律：只读复核，`work/`、`submit/` mtime 未变（21:42 / 12:47），未提交平台，所有临时产物在 `/tmp/vm3-VP-109-*`；无 `STOP`。
+===== 2026-10-18T22:00:55+08:00 exit rc=0 =====

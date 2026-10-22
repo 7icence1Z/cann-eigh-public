@@ -1,0 +1,20 @@
+--- submit/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:47:09.057539512 +0800
++++ work/W8-A1-mirror-last/code/op_kernel/linalg_lstsq.cpp	2026-10-18 14:54:37.058476887 +0800
+@@ -278,7 +278,7 @@
+             }
+         }
+         // 一次性写 solution（行主序 [n][k]，连续 n*k floats）
+-        {
++        if (b == mBatch - 1u) {
+             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::DataCopyExtParams cpS(1, mN * mK * (uint32_t)sizeof(float), 0, 0, 0);
+@@ -290,7 +290,7 @@
+         AscendC::PRINTF("P5 sol ok b=%d\n", (int32_t)b);
+         // ---------- 5) residuals（仅 m>n）：Σ_{i=n}^{m-1} (B_i - A_i·X)² ----------
+         //   用 AT0/BT0（原始矩阵的列主序副本）逐列累加，不走 QᵀB 尾部公式
+-        if (mA > mN) {
++        if (mA > mN && b == mBatch - 1u) {
+             AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
+             for (uint32_t i = mN; i < mA; ++i) {
+                 ubC.SetValue(i, 0.0f);          // ubC 作累加器

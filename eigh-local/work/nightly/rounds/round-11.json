@@ -1,0 +1,87 @@
+{
+ "round": 11,
+ "ts": "2026-10-15T15:19:21",
+ "dry": false,
+ "ctx_ok": true,
+ "plan": {
+  "direction": "在 `M1DBacktransform` 末尾（写入 GM 前，即 `Qout` 尚在 UB 的阶段）增加**带正交化兜底的条件列修正**：对 `n<=128` 的每个特征向量列 `j` (0 <= j < n)，用标量循环以 `double`（或受 `__attribute__((optimize(\"no-fast-math\")))` 保护的 `float` Kahan 求和，若芯片不支持原生 fp64 标量则用 Kahan fp32）计算列范数平方 `s_j = Σ_{i=0}^{n-1} Q_ub[i*ldq + j]^2`（若存储为列主序则为 `Q_ub[j*ldq + i]`，严格匹配现有 `M1DBacktransform` 索引语义）。设置触发阈值：若 `|s_j - 1.0f| > 5e-5f`，判定该列发生数值退化（如 n=128 末列范数 1.066/1.399），执行两步修复：1) **局部修正 Gram-Schmidt**：仅对该异常列 `j`，遍历 `k < j`，计算点积 `dot = Σ_i Q_ub(i,k)*Q_ub(i,j)`，若 `|dot| > 1e-5f` 则更新 `Q_ub(i,j) -= dot * Q_ub(i,k)`；2) **重算范数并归一化**：重新计算 `s_j = Σ_i Q_ub(i,j)^2`，若 `s_j > 1e-30f`，令 `inv_norm = 1.0f / sqrtf(s_j)`，整列更新 `Q_ub(i,j) *= inv_norm`。**关键实现陷阱防御**：1) 读写 `Q_ub` 前必须插入 `PipeBarrier<PIPE_ALL>()`，防止前序 Vector 指令（如 `Muls`/`Axpy`）未写回 UB 即被 Scalar 单元读取导致 RAW 冒险；标量修改完成后、执行 `DataCopy`/`DataCopyPad` 搬出到 GM 前，再次插入 `PipeBarrier<PIPE_ALL>()`；2) 严禁对 `|s_j - 1.0f| <= 5e-5f` 的正常列做任何写操作，确保已满分 case 比特级不变；3) 零额外 UB 分配（全用 Scalar 寄存器局部变量 `float s_j, dot, inv_norm`），完全不触碰 `n>128` 规模守卫、不改 workspace 切片布局与大小（维持 `align_up(8*(6*n*n+12*n+104),128)`）、不改 A/Q 的 UB 驻留模型。",
+  "file": "op_kernel/linalg_eigh.cpp（或包含 `KernelLinalgEigh::M1DBacktransform` 与 `KernelLinalgEigh::Process` 的核心 kernel 头文件/源文件），具体位于 `M1DBacktransform` 函数内回代循环结束之后、结果从 `Q_ub` 搬出至 `Q_gm` 之前。",
+  "target_tc": "n<=128 的当前非 1.0 四条用例：pr=0.9336、0.9801、0.9453、0.9804（对应约 1/15、1/50、1/18、1/51 比例的列即单列/末列特征向量数值退化问题）。",
+  "expected": "彻底消除 n=128 末列范数 1.066/1.399 异常及伴随的微弱正交性丢失；将 n=15/50/64/128 等因单列或末列未归一化/失正交导致的 pr=0.9336、0.9801、0.9453、0.9804 全部推向 1.0。对正常列（|s_j-1|<=5e-5）零触碰，已有 1.0 用例零回退；n>128 保持原样 return。",
+  "acceptance": "执行本地编译与全量小规模回归命令：`bash build.sh && python3 test_linalg_eigh.py --n_list 15,16,50,64,96,128 --batch_list 1,16,30 && python3 test_linalg_eigh.py --n_list 200 --batch_list 1`。通过判据：1) n=128 (batch=1,16) 所有特征向量列范数满足 `max_j | ||Q(:,j)||_2 - 1 | < 1e-6`，1.066/1.399 现象彻底消失；2) 正交性误差 `max_{i!=j} |(Q^T Q)_{ij}| < 1e-5` 且重建误差达标，pr 均达到 1.0；3) n=15,16,50(batch=30),64,96 全部 pr=1.0（其中 n=50 batch=30 保持 0/75000 错误）；4) n=200 安全走守卫 return，无 AICore Trap 或 GM 越界报错。",
+  "risk": "1) Vector 与 Scalar 混用若漏加 `PipeBarrier<PIPE_ALL>()` 会读到旧 UB 数据导致修成乱码；2) 编译器 `-ffast-math` 可能将 `1.0f / sqrtf(s_j)` 优化为低精度 `rsqrt` 近似（约 1e-3 误差），必须用 `(float)(1.0 / sqrt((double)s_j))` 或牛顿迭代一步 `inv = inv * (1.5f - 0.5f * s_j * inv * inv)` 保证 IEEE754 单精度尾数精度；3) 若异常列特征值存在极近重根且前序三对角 QR 向量本身已线性相关，单次 GS 后 `s_j` 可能趋近 0，需由 `s_j > 1e-30f` 守卫防止 NaN。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "在 M1DBacktransform 输出 Qout 后增加条件列归一化：对 n<=128 的每个特征向量列 j 计算平方和 s_j=Σ_i Qout(i,j)^2，若 |s_j-1|>1e-5 则整列乘 1/sqrt(s_j)。复用现有 TMP/UB 标量循环，不新增 workspace，不改规模守卫、不改 workspace 切片布局、不改 A/Q UB 驻留。workspace 容量维持每核切片 align_up(8*(6*n*n+12*n+104),128) 字节，总 workspace=batch*该值（或 blkNum*该值）；host tiling 的 workspaceSize",
+  "_ms": 100895,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "- **致命矛盾**：触发阈值 `|s_j-1|>5e-5`，但验收要求 `max|‖Q(:,j)‖-1|<1e-6`。平方偏差 5e-5 约对应范数偏差 2.5e-5，大量“正常列”会被保留，验收必挂。\n- **正交性不保证**：仅修范数异常列且只对 `k<j` 做 GS；若异常列非末列，`k>j` 后列会与新列失去正交。范数正常但非正交的列完全漏修。\n- **未解决主要失分**：`n>128` 仍直接 return，已知 `n200/n256` 全 0 分项无改善，总分收益有限。\n- 标量 O(n³) 逐列读写 UB 也有性能/冒险风险。\n\n当前方案无法达成其 acceptance，不值得按此执行。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **验收与前提矛盾。** 已破解事实写明本地全绿、平台失配（tc4 1.99%），而方案的 1.066/1.399 列范数是平台症状。本地无法复现该现象，验收项 1、2 无法区分修复前后，只能靠消耗提交次数验证。\n2. **阈值不自洽。** 触发阈值为 `5e-5`，验收要求 `<1e-6`。`1e-6 ~ 5e-5` 区间的列既不触发修复，又不满足验收，按设计就会失败。\n3. **掩盖根因。** 列范数 1.4 说明向量本身数值错误，GS 正交化加重归一化只能让范数回到 1，无法修正特征方向错误，重建误差大概率仍然超标。这是症状补丁，不是修复。\n4. **没有证据支持单列退化假设。** pr=0.93 对应 1/15、1/50 的列，但并未证明异常只来自末列，n=15 的 pr 偏差也未解释。\n5. **性能风险未评估。** 每列 GS 含 O(j·n) 的标量点积，全部 n 列约 O(n³)≈2M 次标量 UB 访问，且每次都要 PIPE_ALL 同步，batch=30 时可能超时，方案未给出耗时估计。\n6. **实现细节不可靠。** `__attribute__((optimize(\"no-fast-math\")))` 不是 CANN/毕昇的通用保证；AIV 标量 fp64 的支持也未核实；文中还混用了 1e-5 与 5e-5 两套阈值。\n7. **n=200/256 零分问题未涉及**，而这两组正是已知的最大得分缺口。\n\n**是否值得执行：** 不值得。它在无法本地复现的症状上加补丁，验收标准与阈值设计自相矛盾，且会消耗宝贵的每日提交额度。应先在本地或平台上复现异常列，确认 backtransform/QR 的根因，再决定是否做修复。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**缺陷**\n\n- **阈值自相矛盾**：触发用 |s_j−1|>5e-5，验收却要求全列范数 <1e-6，落点在 (1e-6, 5e-5) 的列不修必挂判据 1；GS 中 |dot|>1e-5 才修正、正交验收恰为 1e-5，属卡线设计，小相关泄漏直接漏网。\n- **病因假设未证实**：范数 1.066/1.399 只证明“未归一”，不排除末列方向已污染（漏旋转/索引错位），此时 GS 只改模长，“四条 pr 全部推向 1.0”是过度承诺；且近重根时残差 s_j~1e-14 能通过 1e-30 守卫，归一化后得到纯噪声列，正交判据反而被击穿。\n- **验收错位**：破解事实显示本地全绿、平台 tc4 仅 1.99%；若四条非 1.0 仅在平台复现，本地回归对判据 1/2/3 无任何证明力，等于盲改。须先在本地 dump 复现异常列范数再动手。\n- **未验证假设**：PipeBarrier<PIPE_ALL> 是否保证 Scalar 单元读到 Vector 最新写回，属未经真机确认的假设，漏护则读到旧值，比不修更糟。\n\n**价值**：零 UB/workspace/规模守卫改动，正常列比特级不变，编译即本地回归，成本与回退风险极低，适合夜间低成本试错。执行前须补三件事：阈值与验收对齐、本地复现 1.066/1.399、真机验证屏障语义。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": false,
+   "text": "",
+   "verdict": "UNKNOWN",
+   "err": "HTTP 502: {\"error\":\"bridge-error\",\"detail\":\"socket hang up\"}"
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 2,
+  "votes": [
+   "REJECT",
+   "REJECT",
+   "PASS",
+   "UNKNOWN"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "触发阈值必须收紧至 `|s_j - 1.0f| > 1e-6f` 且点积修正阈值收紧至 `|dot| > 1e-6f` 以自洽于验收标准; 标量读写 `LocalTensor<float> Q` 前后必须显式调用 `PipeBarrier<PIPE_ALL>()` 或 `SetFlag/WaitFlag<HardEvent::V_S, S_MTE3>` 严格隔离 Vector/Scalar/MTE3 流水线; 严禁修改 host 侧 `perCore = 2 * (6 * nn + 12 * n + 128) * sizeof(float)` 及 kernel 侧 `wsSlots`（方案描述中的 `+104` 与现有代码 `+128` 冲突，必须保持 `+128` 不变）",
+  "reason": "gemini REJECT: 方案存在致命逻辑矛盾：触发修复阈值为 `|s_j-1|>5e-5` 无法满足自身 `<1e-6` 的验收判据，且列范数 1.066/1.399 说明特征向量计算已发生算法/内存错位（方向被毁），事后强行 Gram-Schmidt 只会造出满足正交但破坏特征方程 $Aq=\\lambda q$ 的假向量，无法通过重建误差测试。"
+ },
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-11-pre",
+ "exec": {
+  "sid": "session-85680a04-4279-44da-94c3-2534d182f3bf",
+  "settled": true,
+  "waited_s": 1565,
+  "report": "判别实验完成，结论明确：**属越界/错位类，不是精度类 —— 按指示不做 two-float FMA 化。**\n\n## 第一步 · 判别实验\n\n我先纠正了一个关键误判：上一轮我用 batch=1 探测得到\"全绿\"，那**是巧合**。仿真每 batch 用 `seed + 0x1000*b` 生成矩阵，batch `b` 的内容与总 batch 数无关，所以 batch=1 恰好没抽到坏矩阵。batch=2/4/8/16 下坏矩阵 dev 数值完全一致（6.589e-02 / 3.990e-01），证明损坏是**确定性、数据驱动**的，且与多 batch/多核共享无关（仿真 `ICPU_RUN_KF(...,1u,...)` 单核顺序处理）。\n\n逐列诊断（n=128 b=16）分布形态**极其干净**：\n\n```\n[1] colnorm dev: max=3.990e-01 at (batch=2, col=127);  超 1e-6 的列: 4/2048\n[3] last-4-columns dev:  max=3.990e-01 mean=1.471e-02\n    non-last-columns dev: max=1.287e-08 mean=3.016e-09   ← 正常浮点噪声\n```\n\n**只有末列 (col=127) 异常，非末列最大仅 1.3e-08 ⇒ 典型边界/末元素签名。** 任务书引用的 1.066/1.399 精确复现（实测 1.065887 / 1.398991）。\n\n## 第二步 · 分段探针定位（探针只在 kprobe 副本，submit/code 未动）\n\n| 探针位置 | 末列范数² |\n|---|---|\n| Backtransform 之后 Q | 1.13611507 ← 坏 |\n| Backtransform 之前 Z | 1.13611484 ← **已坏** |\n| 阶段⑤重排之前 | 1.13611484 ← **已坏** |\n| 阶段③叶子输出(matsiz=16) | 1.00000012 ← **完好** |\n| `M1DDlaed1` 返回后 QLB | 1.13611484 ← **已坏** |\n\n损坏收敛到 `M1DDlaed1` 内部。再打 `k/ctot` 得**完美相关**：坏 batch 全部 `k=127, ctot=[63,0,64,1]`，干净 batch 为 `k=128, ctot=[64,0,64,0]`。即**当且仅当恰好 deflate 掉一个根（k<n）时末列损坏**，触发 `linalg_eigh.cpp:2024-2027` 的 `k<n` 分支。\n\n已排除（均有实测/算术证据）：workspace 越界（需 99944 槽，实际 99968）、段别名、int32 段碰撞、INDXQ 非法排列（实测合法）、叶子 dsteqr、多核竞争。\n\n## 决定性隔离\n\n把损坏矩阵喂给仓库自带的 LAPACK 蓝本 `dstedc_lapack.py::solve_full_dstedc`：col127 范数 = **0.99999993**（正确），max|colnorm−1|=6.8e-07，max|QᵀQ−I|=1.4e-06。**⇒ 算法没问题，是 kernel 移植在 deflation 分支的实现 bug**；且 non-last 列 1e-8 级远优于平台 5e-3 判据，two-float FMA（提升到 1e-10 量级）在此完全无济于事。\n\n同时确认任务书原方案（GS 兜底）是错误方向：坏列残差 |AQ−Qw|=6.7（O(1)），方向已错，GS 只改模长，gemini 审核者判断正确。\n\n## 交付\n\n`submit/code` 零改动（md5 `abfbf42c…`/`1fb812a4…` 未变），规模守卫/workspace 布局/UB 驻留模型未触碰，未动 `versions/` `docs/` `CHANGELOG.md`。`verify.py gate` 仍全绿。产出：`work/nightly/rounds/round-11-pre/DISCRIMINATOR.md`（完整判别数据与三段定位链）、`FINDINGS.md`、`REPORT.md`，探针副本与原始输出在 `work/nightly/state/r11probe/`（含 `disc.py`/`why.py`/`colnorm.py` 与 `kprobe/` 下的分段探针）。\n\n下一轮建议：在 `k=127` 的坏 batch 上打印 `iq1/iq2/indxT[1..n]/ctot[4]` 对应列号，与蓝本 `dlaed2`（`dstedc_lapack.py:956-968`）逐值对拍——参考实现已具备，直接喂同一 A 矩阵即可。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

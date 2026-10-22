@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`lstsq:ubsol-clear-refuted-and-vecgate-signature` 【否证】V712 对 ubSol 整块 Duplicate(0) 清零后，真机 c1/c3..c10 仍整 case pr=0 ⇒ 「ubSol 未初始化/UB〔/home/wzh/go/cannjudge/lstsq/notes/p0a-p0b-20261021.md〕；`wave:W19:n-reorth-h2` 裁决=采信（info_gain=none）：VP-205 证明 H²=I，第二遍撤销第一遍；W19 未重开。；下一步：停止此分支。〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W19.json〕；`wave:W24:VP-610` safe128（无 gm-ub-cache）基底重建行块 DMA 变体（VB 行整行 DataCopyPad + out 常驻 UB，54 行 diff）：编译〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **已排除（24h 内不要再试）**：`lstsq:w9-w15-write-collapse-refuted` 已排除：solution写入塌缩的读写路径/核数/UB累积/清零假设（W9六发全同基线）及单次DMA长度上限假设（V48-split按4KB分块写b3无效）。〔Desktop/CANNJudge-总库/00-规范与钩子/10agent-并行工作流-INDEX.md〕；`wave:W24:VP-603` V240 Axpy 向量化（+ubV[0,j) 清零）移植到 V228：编译 rc=0，solution+residuals dump 与 V228 逐位相同（〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W25:VP-616` TransposeGm(submit/code L2521)=4n² 次 GM 标量(n=200:160000)，改行块 DataCopyPad(CB=8：ZB〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **未测**：（无命中）
+- 库规模：323 卡 / 106 边

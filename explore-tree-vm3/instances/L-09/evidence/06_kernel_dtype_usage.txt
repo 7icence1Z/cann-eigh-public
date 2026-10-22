@@ -1,0 +1,75 @@
+# 06 提交版 kernel 的 dtype 使用面（模板 DT_A vs 全 float 计算）
+$ grep -n 'template\|__gm__ DT_A\|LocalTensor<float>\|sizeof(float)' /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp | head -40
+25:template <class DT_A>
+38:        mAinGm.SetGlobalBuffer((__gm__ DT_A *)A, (uint64_t)m * n * batchU);
+39:        mBinGm.SetGlobalBuffer((__gm__ DT_A *)B, (uint64_t)m * k * batchU);
+58:        pipe.InitBuffer(tRow, ((R * mN + 7u) & ~7u) * (uint32_t)sizeof(float) + 32u);
+59:        pipe.InitBuffer(tT, (alignUp8(R) * mN) * (uint32_t)sizeof(float) + 32u);
+60:        pipe.InitBuffer(tCol, mMp * (uint32_t)sizeof(float) + 32u);
+61:        pipe.InitBuffer(tC, mMp * (uint32_t)sizeof(float) + 32u);
+62:        pipe.InitBuffer(tV, mMp * (uint32_t)sizeof(float) + 32u);
+63:        pipe.InitBuffer(tX, mMp * (uint32_t)sizeof(float) + 32u);
+65:        AscendC::LocalTensor<float> ubRow = tRow.Get<float>();
+66:        AscendC::LocalTensor<float> ubT = tT.Get<float>();
+67:        AscendC::LocalTensor<float> ubCol = tCol.Get<float>();
+68:        AscendC::LocalTensor<float> ubC = tC.Get<float>();
+69:        AscendC::LocalTensor<float> ubV = tV.Get<float>();
+70:        AscendC::LocalTensor<float> ubX = tX.Get<float>();
+71:        AscendC::LocalTensor<float> ubSol = tSol.Get<float>();
+85:                                    AscendC::LocalTensor<float> ubRow,
+86:                                    AscendC::LocalTensor<float> ubT,
+87:                                    AscendC::LocalTensor<float> ubCol,
+88:                                    AscendC::LocalTensor<float> ubC,
+89:                                    AscendC::LocalTensor<float> ubV,
+90:                                    AscendC::LocalTensor<float> ubX,
+91:                                    AscendC::LocalTensor<float> ubSol) {
+106:        const uint32_t colBytes = mMp * (uint32_t)sizeof(float);
+111:            AscendC::DataCopyExtParams cpIn(1, Re * mN * (uint32_t)sizeof(float), 0, 0, 0);
+124:                AscendC::DataCopyExtParams cpOut(1, Re * (uint32_t)sizeof(float), 0, 0, 0);
+138:            AscendC::DataCopyExtParams cpIn(1, Re * mK * (uint32_t)sizeof(float), 0, 0, 0);
+151:                AscendC::DataCopyExtParams cpOut(1, Re * (uint32_t)sizeof(float), 0, 0, 0);
+278:            AscendC::DataCopyExtParams cpS(1, mN * mK * (uint32_t)sizeof(float), 0, 0, 0);
+320:                AscendC::DataCopyExtParams cp1(1, (uint32_t)sizeof(float), 0, 0, 0);
+339:template <typename DT_A>
+
+## 核函数入口（无 dtype 运行期参数）
+     1	template <class DT_A>
+     2	class KernelLinalgLstsq {
+     3	public:
+     4	    __aicore__ inline KernelLinalgLstsq() {}
+     5	
+     6	    __aicore__ inline void Init(GM_ADDR A, GM_ADDR B, GM_ADDR solution, GM_ADDR residuals,
+     7	                                GM_ADDR workspace, uint32_t length,
+     8	                                uint32_t m, uint32_t n, uint32_t k, uint32_t batch) {
+     9	        (void)length;
+    10	        mA = m; mN = n; mK = k; mBatch = batch;
+    11	        mMp = alignUp8(m);
+    12	        const uint64_t batchU = (uint64_t)batch;
+    13	
+    14	        mAinGm.SetGlobalBuffer((__gm__ DT_A *)A, (uint64_t)m * n * batchU);
+    15	        mBinGm.SetGlobalBuffer((__gm__ DT_A *)B, (uint64_t)m * k * batchU);
+    16	        mSolGm.SetGlobalBuffer((__gm__ float *)solution, (uint64_t)n * (uint64_t)k * batchU);
+    17	        mResGm.SetGlobalBuffer((__gm__ float *)residuals, (uint64_t)k * batchU);
+    18	
+    19	        mOffAT = 0;
+    20	        mOffAT0 = (uint64_t)n * mMp * batchU;          // 原始 A 的列主序副本（残差用）
+    21	        mOffBT = mOffAT0 + (uint64_t)n * mMp * batchU;
+    22	        mOffBT0 = mOffBT + (uint64_t)k * mMp * batchU; // 原始 B 的列主序副本（残差用）
+    23	        mOffEnd = mOffBT0 + (uint64_t)k * mMp * batchU;
+    24	        mWs.SetGlobalBuffer((__gm__ float *)workspace, mOffEnd);
+    25	                AscendC::DataCopyExtParams cp1(1, (uint32_t)sizeof(float), 0, 0, 0);
+    26	                AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c], ubV, cp1);
+    27	                AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+    28	                AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+    29	                AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(evM);
+    30	                AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(evM);
+    31	            }
+    32	        }
+    33	    }
+    34	
+    35	    uint32_t mA = 0, mN = 0, mK = 0, mBatch = 1, mMp = 0;
+    36	    uint64_t mOffAT = 0, mOffAT0 = 0, mOffBT = 0, mOffBT0 = 0, mOffEnd = 0;
+    37	    AscendC::GlobalTensor<DT_A> mAinGm;
+    38	    AscendC::GlobalTensor<DT_A> mBinGm;
+    39	    AscendC::GlobalTensor<float> mSolGm;
+    40	    AscendC::GlobalTensor<float> mResGm;

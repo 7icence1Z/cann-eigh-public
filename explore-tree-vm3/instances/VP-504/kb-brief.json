@@ -1,0 +1,179 @@
+{
+ "query": "VP-504 VP-504 g04-c2-residual · c2 的 29 个残余元素定位 + 修正草案（零额度） 列均衡后 c2 仍差 29/3072，这些元素按行/列有结构（末 10 行或某一列），可用一次残差校正或换回代顺序消除。 J1 在本地复现 c2 规模（n*k=3072，取 n=512,k=6 与 n=384,k=8 两种候选），列均衡 + 置 nk-1=0。\nJ2 统计超容差元素的下标分布（行/列/是否连续），与 W21 的「末 10 行聚集」对照。\nJ3 测试 2 个候选修正：a) 回代后一次残差校正（x += R^{-1}(C-Rx) 的单步）；b) 回代从列主序改行主序。\nJ4 给出推荐修正与预期收益（能补多少元素），不直接改 submit/。\nJ1-J4 → PASS。node_id=g04-c2-residual。\n 只写 /tmp/w23/vp504 与 notes/W23-VP504-c2-residual.md；仿真 shape 上限 m<=256,n<=128,batch<=2（内存墙）。\n证据：sim.py / residual_map.json / report.md\n",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W19:n06-colscale-probe",
+   "claim": "裁决=采信（info_gain=mid）：列均衡后 C 仅 ±2~16 ulp、C 端 ~1.44x 改善；毒值与列尺度弱相关。；下一步：并入列均衡主线，c11 真机 1 发待判。",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W19.json",
+     "line": null
+    }
+   ],
+   "score": 0.113,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W19:VP-306",
+   "claim": "列均衡+C 探针可组合且数值等价；C 仅变 2~16 ulp、C 端误差改善 ~1.44x，列均衡有效但收益在解端，毒值与列尺度弱相关。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 18
+    }
+   ],
+   "score": 0.1057,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:no-viable-pass-route",
+   "claim": "lstsq 当前无可行 Pass 路线：精度（全链/单点 two-float、朴素 sgels、f32 SVD 全族）、结构（扁平函数+单次 InitBuffer）、同步（NO_RACE）、门禁规避（0/±1/10/100/2×/4× 与残差干预）五类全部真机排除；仅剩外部信息（平台原始 A/B、rank1 实现）或转 eigh（4/12 Pass、73.32%）。",
+   "campaign": "lstsq",
+   "kind": "conclusion",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/05-真机与W15-20261019/交接与快照/lstsq-W23-交接-20261020.md",
+     "line": 108
+    },
+    {
+     "file": "Desktop/CANNJudge-证据索引-20261020.md",
+     "line": 1
+    }
+   ],
+   "score": 0.0952,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "eigh:r14-c1-c2-c3-c5-refuted",
+   "claim": "已排除：C1(dstedc末列j=n-1污染)、C2(n>128保护return致tc2/5/8/11的pr=0，t≈102ms)、C3(dsteqr判据口径不自洽)及C5(two-float未归一化，修后pr逐位不变)。",
+   "campaign": "eigh",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/交接与快报/第14-16轮-dsh协作-20261014/报告-方向3-高层轨迹.md",
+     "line": 214
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/交接与快报/第14-16轮-dsh协作-20261014/报告-方向3-高层轨迹.md",
+     "line": 215
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/交接与快报/第14-16轮-dsh协作-20261014/报告-方向3-高层轨迹.md",
+     "line": 216
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/交接与快报/第14-16轮-dsh协作-20261014/报告-方向3-高层轨迹.md",
+     "line": 218
+    }
+   ],
+   "score": 0.0718,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:lastslot-nan-and-div-rounding-refuted",
+   "claim": "已排除：lstsq末槽NaN/Inf/denormal/超大值及除法舍入原因；V215将solution末行置0使8个pr=0的case跃升至0.977–0.999。",
+   "campaign": "lstsq",
+   "kind": "real_machine",
+   "status": "refuted",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/CHANGELOG.md",
+     "line": 562
+    }
+   ],
+   "score": 0.0705,
+   "transfer": null
+  },
+  {
+   "node_id": "lstsq:eigh-neg-perf-routes-refuted",
+   "claim": "已排除：UB 常驻缓存、VB 行 DMA、ZB 列 DMA（eigh 实测负收益）；行块 DMA 与向量化 rank-1 更新在真机是否有正收益待同 shape 对比 time 复核。",
+   "campaign": "lstsq",
+   "kind": "conclusion",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/W15-真机验证问题清单.md",
+     "line": 50
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/goal-card.md",
+     "line": 57
+    }
+   ],
+   "score": 0.0575,
+   "transfer": {
+    "to": "lstsq",
+    "scope": "performance",
+    "verdict": "not-portable"
+   }
+  }
+ ],
+ "untested": [
+  {
+   "node_id": "wave:W19:n-lastslot-c-error",
+   "claim": "裁决=存疑（info_gain=none）：NO_RESULT：仅本地元素级定位计划；五条数值路径已由 n03/n04/n05/V216 排除。；下一步：先跑零额度 c1(192x96x4 b4) 超容差元素下标定位。",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "unknown",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W19.json",
+     "line": null
+    }
+   ],
+   "score": 0.1411,
+   "transfer": null
+  }
+ ],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "lstsq:no-viable-pass-route",
+   "to": "lstsq:gate-window-probe-6shot",
+   "kind": "supports",
+   "reason": "六发测绘证明门禁无法用常数或残差规避，是「无可行 Pass 路线」判定的最后一环"
+  },
+  {
+   "from": "eigh:tikicpulib-sim-memory-wall",
+   "to": "lstsq:submission-discipline-and-dsh",
+   "kind": "cross_problem",
+   "reason": "WSL下tikicpulib CPU仿真内存随规模超线性膨胀撞穿10GB上限（大batch/n易OOM死机），本地门禁需限制仿真规模。"
+  },
+  {
+   "from": "eigh:tikicpulib-sim-memory-wall",
+   "to": "shared:tikicpulib-no-perf-or-numerics-gate",
+   "kind": "cross_problem",
+   "reason": "tikicpulib仅为功能仿真器，无真实周期计数且消耗巨大主机内存，两题均只能将其用于验编译与基础功能。"
+  }
+ ],
+ "kb": {
+  "cards": 184,
+  "edges": 92,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 8,
+  "refuted": 3,
+  "untested": 1,
+  "superseded": 1
+ },
+ "kb_unavailable": false
+}

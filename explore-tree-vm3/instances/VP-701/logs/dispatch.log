@@ -1,0 +1,253 @@
+===== 2026-10-22T08:02:36+08:00 dispatch VP-701 =====
+[deepseek · planning]
+[2m  ▎ thinking[0m
+  · 8605 tok · in 7900 (4608 cached / 3292 new) · out 705 (508 reasoning) · ¥0.0142
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp", "limit": 80}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-701", "recursive": true}
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work"}
+[2m  ▎ thinking[0m
+  · 12036 tok · in 11689 (8576 cached / 3113 new) · out 347 (132 reasoning) · ¥0.0116
+  -> ls {"path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code", "recursive": true}
+  -> ls {"path": "/home/wzh/go/verimode3/tools"}
+  -> read_file {"path": "/home/wzh/go/verimode3/tools/build_variant.sh"}
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/tools/compliance_check.py"}
+[2m  ▎ thinking[0m
+  · 20182 tok · in 18917 (12032 cached / 6885 new) · out 1265 (1097 reasoning) · ¥0.0285
+  -> read_file {"path": "/home/wzh/go/cannjudge/lstsq/local/cpu_sim/build_and_run_lstsq.sh"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-701/goal-card.md"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-701/task-brief.md"}
+[2m  ▎ thinking[0m
+  · 27376 tok · in 26512 (20096 cached / 6416 new) · out 864 (635 reasoning) · ¥0.0249
+  -> grep {"pattern": "REAL_RC", "path": "/home/wzh/go/verimode3"}
+  -> grep {"pattern": "REAL_RC", "path": "/home/wzh/go/cannjudge/lstsq"}
+  -> grep {"pattern": "tsum_add|tsum_mul|TwoSum|Dekker|TwoProduct", "path": "/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-cl...
+[2m  ▎ thinking[0m
+  · 29781 tok · in 29347 (27264 cached / 2083 new) · out 434 (206 reasoning) · ¥0.0095
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-603/result.json"}
+  -> ls {"path": "/home/wzh/go/verimode3/instances/VP-603/evidence", "recursive": true}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-603/evidence/03-build.log"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-603/notes.md"}
+[2m  ▎ thinking[0m
+  · 35085 tok · in 31911 (29696 cached / 2215 new) · out 3174 (2982 reasoning) · ¥0.0264
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-603/evidence/05-shape1-m64n16k1.log"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-603/evidence/06-shape2-m64n64k8.log"}
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-603/evidence/02-patch_x2_selfassign.py"}
+  · Tool round limit reached; asking the assistant to summarize progress.
+[2m  ▎ thinking[0m
+## VP-701 执行计划（plan_and_execute · full）
+
+### 目标 / 非目标
+- **目标**：从基线 `W32-V712-nonzero-clear/code` 复制出变体 `W34-VP-701-de-2f-all/code`，只把 `tsum_add`/`tsum_mul` 两个函数体退回纯 f32，跑完 5 条本地判据，落 `result.json`（verdict=PASS，submit_variant 填目录名）。本实例的 PASS 只表示「变体正确、可提交」；真机读数由主控提交后读。
+- **非目标**：不提交平台、不改其它实例、不动 `tsum_add/tsum_mul` 之外任何一行（含注释）、不跑真机。
+
+### 已验证触点（均已核实）
+- 基线目录存在，7 文件：`CMakeLists.txt`、`op_host/{CMakeLists.txt,linalg_lstsq.cpp}`、`op_kernel/{CMakeLists.txt,linalg_lstsq.cpp,linalg_lstsq_tiling.h,tiling_key_linalg_lstsq.h}`。
+- 待改函数在 `op_kernel/linalg_lstsq.cpp`：`tsum_add` 第 18–23 行，`tsum_mul` 第 30–42 行；注释块第 17、25–29 行含 "TwoSum/Knuth"、"Dekker TwoProduct"（保留，属「除注释」豁免）。调用点在第 288/331/355/448 行，一律不动。
+- 变体目录与 `result.json` 目前**均不存在**（`instances/VP-701/` 只有 goal-card/task-brief/kb-brief/evidence/ 空目录/logs）。
+- `build_variant.sh` 内部 sed 注入 `KERNEL_SRC`，产物落 `/tmp/vm3-VP-701-build`；`--build-only` 打印 `[3/3] --build-only，跳过运行` 后 `exit 0`（`REAL_RC` 是记录退出码的约定，需执行器自己 `echo REAL_RC=$?`）。
+- `compliance_check.py` 扫目录，规则 1+2 为提交红线（退出码 0=通过）；本次改动文本不含高危词/外部符号，基线本就 0。
+
+### 关键坑（来自兄弟实例 VP-603 notes.md，务必照做）
+- **写盘限制**：执行器的 `edit_file`/`write_file` 只能写 `instances/VP-701/`，写 `work/` 和 `/tmp` 会报 outside writable roots。**对策**：把 patch 脚本先落 `instances/VP-701/evidence/`，再用 `bash` 执行该脚本（bash 进程不受写根限制，可写 `work/` 与 `/tmp`）。
+
+### 有序步骤（执行器照做）
+1. **建变体**：`cp -r /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code /home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code`（整目录复制，确保 diff 只显一个文件）。
+2. **写 patch 脚本**到 `instances/VP-701/evidence/patch_de2f_all.py`，内容做两处锚点唯一替换（用 `assert s.count(old)==1` 保证唯一）：
+   - `tsum_add` 函数体：
+     ```
+     __aicore__ inline void tsum_add(float &sum, float &comp, float x) {
+         sum += x;
+         comp = 0.0f;
+     }
+     ```
+   - `tsum_mul` 函数体（删 Veltkamp/TwoProduct，保留签名）：
+     ```
+     __aicore__ inline void tsum_mul(float &sum, float &comp, float a, float b) {
+         sum += a * b;
+         comp = 0.0f;
+     }
+     ```
+   - 脚本经 `bash python3 .../evidence/patch_de2f_all.py <变体code路径>` 执行。注意编译命令用 `-w`，`comp` 被赋值无未用告警。
+3. **判据1 + diff.patch**：跑 `diff -ruN <基线code> <变体code>`，确认仅 `op_kernel/linalg_lstsq.cpp` 一个文件、2 个 hunk（两函数间有 6 行未改注释，天然分两 hunk）；输出重定向到 `instances/VP-701/evidence/diff.patch`。再 `grep -nE 'TwoSum|Dekker|TwoProduct' <变体kernel>`，确认命中只在注释行。
+4. **判据2（本地两 shape）**：逐条跑并 `tee` 到 evidence：
+   - `bash /home/wzh/go/verimode3/tools/build_variant.sh <变体code> VP-701 --m=64 --n=16 --k=1 --batch=1 --cores=1`
+   - `bash /home/wzh/go/verimode3/tools/build_variant.sh <变体code> VP-701 --m=64 --n=64 --k=8 --batch=1 --cores=1`
+   确认两输出都含 `[summary] PASS` 且 `bad_sol=0 ... bad_res=0`。（判据命令无 `--seed`，照原样跑作为主证据；如需可复现可加 `--seed=7` 复跑一条，但主证据必须贴原命令完整输出。）
+5. **判据3（合规）**：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py <变体code>`，确认「规则1+规则2 0 违规」（及规则3=0），输出落 evidence。
+6. **判据4（编译门禁）**：`bash .../build_variant.sh <变体code> VP-701 --build-only; echo REAL_RC=$?`，确认 `REAL_RC=0`，输出落 evidence。
+7. **判据5 + 产物**：写 `instances/VP-701/result.json`（schema 见任务书；`submit_variant="W34-VP-701-de-2f-all"`；`exploration.node_id="lstsq:vp-701-de-2f-all"`，`status`：5 条判据全过→`done`；本地 shape 崩→`uncertain`）、`notes.md`（3–10 行含复现命令）。
+8. **每完成一条判据**检查 `/home/wzh/go/verimode3/STOP` 是否存在；存在则落已有证据的 `result.json`（未覆盖判据写 INCONCLUSIVE）并结束。
+
+### 验收判据（全满足才 PASS）
+1. `diff -ruN` 仅 `op_kernel/linalg_lstsq.cpp` 一个文件、2 hunk；`grep` 无 TwoSum/Dekker 非注释残留。
+2. 两 shape 均 `[summary] PASS` 且 `bad_sol=0 bad_res=0`。
+3. `compliance_check` 规则 1+2 = 0。
+4. `--build-only` → `REAL_RC=0`。
+5. `result.json` 存在、合法 JSON，`submit_variant=W34-VP-701-de-2f-all`，`evidence/diff.patch` 及两条本地命令完整输出就位。
+
+### 回滚
+变体是新建目录，无覆盖风险；若中途失败只需 `rm -rf /home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all`（且不写 `result.json` 前不构成提交）。基线只读，不回改。
+
+### 预期阻断点
+- patch 锚点若因行号漂移导致 `assert` 失败：改按函数签名锚定，不要手改行号。
+- 本地 shape 若出现 `bad_sol>0`（假设不成立的前兆）：判 INCONCLUSIVE，仍落 `result.json` 并在 `exploration.summary` 记关键数值与 `supersedes`（如有冲突）。
+  · 39400 tok · in 36583 (35072 cached / 1511 new) · out 2817 (937 reasoning) · ¥0.0223
+
+[deepseek · executing]
+[2m  ▎ thinking[0m
+  · 48265 tok · in 47988 (768 cached / 47220 new) · out 277 (44 reasoning) · ¥0.0478
+  -> bash {"command": "ls -la /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code 2>&1; echo ---; ls -la /home/wzh/go/ve...
+  -> bash {"command": "sed -n '1,60p' /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp"}
+[2m  ▎ thinking[0m
+  · 50620 tok · in 49614 (48256 cached / 1358 new) · out 1006 (606 reasoning) · ¥0.0043
+  -> todo_write {"todos": [{"content": "建变体目录并改两个函数体（tsum_add/tsum_mul 去 two-float）", "status": "in_progress", "activeForm": "建变体目录并改两个函...
+  -> bash {"command": "cat /home/wzh/go/verimode3/tools/build_variant.sh; echo ===; grep -n 'tsum_add\\|tsum_mul' /home/wzh/go/can...
+[2m  ▎ thinking[0m
+  · 51543 tok · in 51334 (49536 cached / 1798 new) · out 209 (60 reasoning) · ¥0.0032
+  -> bash {"command": "set -euo pipefail\nBASE=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code\nVAR=/home/wzh/go/can...
+[2m  ▎ thinking[0m
+  · 52914 tok · in 51807 (51456 cached / 351 new) · out 1107 (419 reasoning) · ¥0.0036
+  -> write_file {"path": "/home/wzh/go/verimode3/instances/VP-701/evidence/patch_de2f_all.py", "content": "#!/usr/bin/env python3\n\"\"\...
+  · 106181 tok · in 105918 (105472 cached / 446 new) · out 263 · ¥0.0031
+  -> bash {"command": "set -uo pipefail\nVAR=/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code\npython3 /home/wzh/go/ver...
+[2m  ▎ thinking[0m
+  · 53928 tok · in 53592 (52992 cached / 600 new) · out 336 (31 reasoning) · ¥0.0023
+  -> bash {"command": "set -uo pipefail\nBASE=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code\nVAR=/home/wzh/go/cann...
+[2m  ▎ thinking[0m
+  · 55472 tok · in 54866 (53888 cached / 978 new) · out 606 (202 reasoning) · ¥0.0033
+  -> bash {"command": "set -uo pipefail\nVAR=/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code\nEV=/home/wzh/go/verimode...
+[2m  ▎ thinking[0m
+  · 56511 tok · in 55813 (55424 cached / 389 new) · out 698 (78 reasoning) · ¥0.0029
+  -> complete_step {"step": "判据1：diff -ruN 仅一个文件 2 hunk + grep 无 TwoSum/Dekker 非注释残留，落 diff.patch", "step_index": 2, "result": "变体 W34-VP-7...
+  ⊘ complete_step step "2" matches pending todo 2 "判据1：diff -ruN 仅一个文件 2 hunk + grep 无 TwoSum/Dekker 非注释残留，落 diff.patch"; complete_step only signs the current in_progress item; finish todo 1 "建变体目录并改两个函数体（tsum_add/tsum_mul 去 two-float）" first
+[2m  ▎ thinking[0m
+  · 57147 tok · in 56613 (56192 cached / 421 new) · out 534 (6 reasoning) · ¥0.0026
+  -> complete_step {"evidence": [{"kind": "verification", "command": "python3 /home/wzh/go/verimode3/instances/VP-701/evidence/patch_de2f_a...
+  ⊘ complete_step evidence 1: verification command "python3 /home/wzh/go/verimode3/instances/VP-701/evidence/patch_de2f_all.py /home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code" has no matching successful receipt — cite the command exactly as it ran in the session; commands that ran: ["set -uo pipefail\nVAR=/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code…" "set -uo pipefail\nBASE=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/c…" "set -uo pipefail\nVAR=/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code…" "set -euo pipefail\nBASE=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/…" "cat /home/wzh/go/verimode3/tools/build_variant.sh; echo ===; grep -n 'tsum_add\\|…" "sed -n '1,60p' /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_…" "ls -la /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code 2>&1; echo …" "write_file /home/wzh/go/verimode3/instances/VP-701/evidence/patch_de2f_all.py"] — pick the matching one and retry complete_step; todo 1 "建变体目录并改两个函数体（tsum_add/tsum_mul 去 two-float）" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 58522 tok · in 57578 (56704 cached / 874 new) · out 944 (255 reasoning) · ¥0.0039
+  -> complete_step {"evidence": [{"command": "set -uo pipefail\nVAR=/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code\npython3 /h...
+  -> todo_write {"todos":[{"content":"建变体目录并改两个函数体（tsum_add/tsum_mul 去 two-float）","status":"completed","activeForm":"建变体目录并改两个函数体"},{"c...
+  · 59829 tok · in 58615 (58368 cached / 247 new) · out 1214 · ¥0.0038
+  -> complete_step {"evidence": [{"command": "set -uo pipefail\nBASE=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code\nVAR=/ho...
+  ⊘ complete_step evidence 3: file paths have no matching successful read/write receipt in this turn; files touched this turn: ["/home/wzh/go/verimode3/instances/VP-701/evidence/patch_de2f_all.py"] — cite one as it actually ran, or run the check now; todo 2 "判据1：diff -ruN 仅一个文件 2 hunk + grep 无 TwoSum/Dekker 非注释残留，落 diff.patch" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 60057 tok · in 59964 (59776 cached / 188 new) · out 93 (33 reasoning) · ¥0.0016
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-701/evidence/diff.patch"}
+  · 62017 tok · in 60784 (60032 cached / 752 new) · out 1233 · ¥0.0044
+  -> complete_step {"evidence": [{"command": "set -uo pipefail\nBASE=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code\nVAR=/ho...
+  -> todo_write {"todos":[{"content":"建变体目录并改两个函数体（tsum_add/tsum_mul 去 two-float）","status":"completed","activeForm":"建变体目录并改两个函数体"},{"c...
+[2m  ▎ thinking[0m
+  · 62347 tok · in 62120 (61952 cached / 168 new) · out 227 (53 reasoning) · ¥0.0019
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-701 && ls STOP /home/wzh/go/verimode3/STOP 2>/dev/null; VAR=/home/wz...
+[2m  ▎ thinking[0m
+  · 63114 tok · in 62722 (62336 cached / 386 new) · out 392 (142 reasoning) · ¥0.0024
+  -> bash {"command": "set -uo pipefail\nVAR=/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code\nEV=/home/wzh/go/verimode...
+[2m  ▎ thinking[0m
+  · 64725 tok · in 63869 (63104 cached / 765 new) · out 856 (209 reasoning) · ¥0.0037
+  -> complete_step {"evidence": [{"command": "set -uo pipefail\nVAR=/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code\nEV=/home/w...
+  ⊘ complete_step evidence 2: file paths have no matching successful read/write receipt in this turn; files touched this turn: ["/home/wzh/go/verimode3/instances/VP-701/evidence/diff.patch" "/home/wzh/go/verimode3/instances/VP-701/evidence/patch_de2f_all.py"] — cite one as it actually ran, or run the check now; todo 3 "判据2：两 shape 本地 build_variant 运行，均 summary PASS 且 bad_sol=0 bad_res=0" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 65049 tok · in 64878 (64640 cached / 238 new) · out 171 (112 reasoning) · ¥0.0019
+  -> bash {"command": "ls -la /home/wzh/go/verimode3/instances/VP-701/evidence/"}
+  · 130704 tok · in 130552 (130048 cached / 504 new) · out 152 · ¥0.0034
+  -> read_file {"path": "/home/wzh/go/verimode3/instances/VP-701/evidence/judge2_run_m_64n_64k_8batch_1cores_1.log"}
+  · 66396 tok · in 65743 (65280 cached / 463 new) · out 653 · ¥0.0031
+  -> complete_step {"evidence": [{"command": "set -uo pipefail\nVAR=/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code\nEV=/home/w...
+  -> todo_write {"todos":[{"content":"建变体目录并改两个函数体（tsum_add/tsum_mul 去 two-float）","status":"completed","activeForm":"建变体目录并改两个函数体"},{"c...
+[2m  ▎ thinking[0m
+  · 66773 tok · in 66491 (66304 cached / 187 new) · out 282 (119 reasoning) · ¥0.0021
+  -> bash {"command": "set -uo pipefail\nVAR=/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code\nEV=/home/wzh/go/verimode...
+  · 67514 tok · in 67122 (66688 cached / 434 new) · out 392 · ¥0.0026
+  -> complete_step {"evidence": [{"command": "set -uo pipefail\nVAR=/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code\nEV=/home/w...
+  ⊘ complete_step evidence 2: file paths have no matching successful read/write receipt in this turn; files touched this turn: ["/home/wzh/go/verimode3/instances/VP-701/evidence/judge2_run_m_64n_64k_8batch_1co…" "/home/wzh/go/verimode3/instances/VP-701/evidence/diff.patch" "/home/wzh/go/verimode3/instances/VP-701/evidence/patch_de2f_all.py"] — cite one as it actually ran, or run the check now; todo 4 "判据3：compliance_check 规则1+2=0" remains in_progress — repair the evidence and retry this step before moving on
+[2m  ▎ thinking[0m
+  · 68077 tok · in 67691 (67456 cached / 235 new) · out 386 (25 reasoning) · ¥0.0024
+  -> complete_step {"evidence": [{"command": "set -uo pipefail\nVAR=/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code\nEV=/home/w...
+  -> todo_write {"todos":[{"content":"建变体目录并改两个函数体（tsum_add/tsum_mul 去 two-float）","status":"completed","activeForm":"建变体目录并改两个函数体"},{"c...
+[2m  ▎ thinking[0m
+  · 68420 tok · in 68156 (67968 cached / 188 new) · out 264 (67 reasoning) · ¥0.0021
+  -> bash {"command": "set -uo pipefail\nVAR=/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code\nEV=/home/wzh/go/verimode...
+[2m  ▎ thinking[0m
+  · 68984 tok · in 68485 (68224 cached / 261 new) · out 499 (100 reasoning) · ¥0.0026
+  -> complete_step {"evidence": [{"command": "set -uo pipefail\nVAR=/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code\nEV=/home/w...
+  -> todo_write {"todos":[{"content":"建变体目录并改两个函数体（tsum_add/tsum_mul 去 two-float）","status":"completed","activeForm":"建变体目录并改两个函数体"},{"c...
+[2m  ▎ thinking[0m
+  · 69571 tok · in 69062 (68864 cached / 198 new) · out 509 (274 reasoning) · ¥0.0026
+  -> bash {"command": "set -uo pipefail\nBASE=/home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code\nEV=/home/wzh/go/verim...
+[2m  ▎ thinking[0m
+  · 72450 tok · in 69822 (69504 cached / 318 new) · out 2628 (1309 reasoning) · ¥0.0070
+  -> write_file {"content": "{\n  \"vp\": \"VP-701\",\n  \"verdict\": \"PASS\",\n  \"evidence\": [\n    \"判据1: diff -ruN baseline(W32-V7...
+  · 146532 tok · in 144978 (144640 cached / 338 new) · out 1554 · ¥0.0063
+  -> write_file {"content": "# VP-701 · A1 全部去 two-float（W34）\n\n1. 变体：`cp -r W32-V712-nonzero-clear/code W34-VP-701-de-2f-all/code`，只用 ...
+  · 73492 tok · in 73235 (73088 cached / 147 new) · out 257 · ¥0.0021
+  -> bash {"command": "set -uo pipefail\ncd /home/wzh/go/verimode3/instances/VP-701\npython3 -c \"import json;d=json.load(open('re...
+[2m  ▎ thinking[0m
+  · 74816 tok · in 73970 (73472 cached / 498 new) · out 846 (270 reasoning) · ¥0.0037
+  -> edit_file {"new_string": "    \"summary\": \"W34-VP-701 全去 two-float 变体可提交：基线 W32-V712 只改 linalg_lstsq.cpp 两函数体（tsum_add→sum+=x,co...
+  · 75546 tok · in 75361 (74752 cached / 609 new) · out 185 · ¥0.0025
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-701 && python3 -c \"\nimport json\nd=json.load(open('result.json'))\...
+[2m  ▎ thinking[0m
+  · 76514 tok · in 75758 (75520 cached / 238 new) · out 756 (505 reasoning) · ¥0.0033
+  -> bash {"command": "python3 - <<'EOF'\ns=\"W34-VP-701 全去 two-float 可提交：基线 W32-V712 只改 linalg_lstsq.cpp 两函数体（tsum_add/tsum_mul 改...
+[2m  ▎ thinking[0m
+  · 77004 tok · in 76528 (76288 cached / 240 new) · out 476 (233 reasoning) · ¥0.0027
+  -> bash {"command": "python3 - <<'EOF'\ns=\"W34-VP-701 全去 two-float 可提交：W32-V712 仅改 linalg_lstsq.cpp 两函数体（tsum_add/tsum_mul 纯 f3...
+[2m  ▎ thinking[0m
+  · 77599 tok · in 77018 (76800 cached / 218 new) · out 581 (343 reasoning) · ¥0.0029
+  -> bash {"command": "python3 - <<'EOF'\ns=\"W34-VP-701 全去 two-float 可提交：W32-V712 仅改 linalg_lstsq.cpp 两函数体（tsum_add/tsum_mul 纯 f3...
+[2m  ▎ thinking[0m
+  · 78123 tok · in 77613 (77440 cached / 173 new) · out 510 (275 reasoning) · ¥0.0027
+  -> bash {"command": "python3 - <<'EOF'\ns=\"W34-VP-701 去 two-float 可提交：W32-V712 仅改 linalg_lstsq.cpp 两函数体（tsum_add/tsum_mul 纯 f32...
+[2m  ▎ thinking[0m
+  · 78632 tok · in 78137 (77952 cached / 185 new) · out 495 (259 reasoning) · ¥0.0027
+  -> bash {"command": "python3 - <<'EOF'\ns=\"VP-701 去 two-float 可提交：W32-V712 仅改 linalg_lstsq.cpp 两函数体（tsum_add/tsum_mul 纯 f32、com...
+[2m  ▎ thinking[0m
+  · 79256 tok · in 78828 (78592 cached / 236 new) · out 428 (193 reasoning) · ¥0.0027
+  -> bash {"command": "python3 - <<'EOF'\ns=\"VP-701 去 two-float 可提交：W32-V712 仅改 linalg_lstsq.cpp 的 tsum_add/tsum_mul 函数体（纯 f32、co...
+[2m  ▎ thinking[0m
+  · 79723 tok · in 79451 (79232 cached / 219 new) · out 272 (43 reasoning) · ¥0.0023
+  -> bash {"command": "python3 - <<'EOF'\ns=\"VP-701 去 two-float 可提交：W32-V712 仅改 linalg_lstsq.cpp 的 tsum_add/tsum_mul 函数体（纯 f32、co...
+[2m  ▎ thinking[0m
+  · 80140 tok · in 79737 (79488 cached / 249 new) · out 403 (175 reasoning) · ¥0.0026
+  -> bash {"command": "python3 - <<'EOF'\ns=\"VP-701 去 two-float 可提交：W32-V712 仅改 linalg_lstsq.cpp 的 tsum_add/tsum_mul 函数体（纯 f32、co...
+  · 80807 tok · in 80328 (80128 cached / 200 new) · out 479 · ¥0.0028
+  -> edit_file {"new_string": "    \"summary\": \"VP-701 去 two-float 可提交：W32-V712 仅改 linalg_lstsq.cpp 的 tsum_add/tsum_mul 函数体（纯 f32、com...
+  · 81444 tok · in 81255 (80768 cached / 487 new) · out 189 · ¥0.0025
+  -> bash {"command": "cd /home/wzh/go/verimode3/instances/VP-701 && python3 -c \"\nimport json,os\nd=json.load(open('result.json'...
+[2m  ▎ thinking[0m
+  · 82144 tok · in 81527 (81280 cached / 247 new) · out 617 (260 reasoning) · ¥0.0031
+  -> bash {"command": "set -uo pipefail\ncd /home/wzh/go/verimode3/instances/VP-701\n{\necho \"=== VP-701 最终自查 $(date -Iseconds) =...
+  · 83714 tok · in 82707 (82048 cached / 659 new) · out 1007 · ¥0.0043
+  -> complete_step {"evidence": [{"command": "cd /home/wzh/go/verimode3/instances/VP-701 && python3 -c \"\nimport json,os\nd=json.load(open...
+  -> todo_write {"todos":[{"content":"建变体目录并改两个函数体（tsum_add/tsum_mul 去 two-float）","status":"completed","activeForm":"建变体目录并改两个函数体"},{"c...
+[2m  ▎ thinking[0m
+VP-701 执行完毕，`result.json` 已落盘，5 条判据全过。
+
+## 做了什么
+
+**变体**：`/home/wzh/go/cannjudge/lstsq/work/W34-VP-701-de-2f-all/code`（由 `W32-V712-nonzero-clear/code` 整目录 `cp -r`），只改 `op_kernel/linalg_lstsq.cpp` 两个函数体（脚本 `evidence/patch_de2f_all.py`，锚点 `assert count==1`）：
+
+```cpp
+tsum_add: sum += x;        comp = 0.0f;
+tsum_mul: sum += a * b;    comp = 0.0f;
+```
+
+## 判据结果
+
+| 判据 | 结果 |
+|---|---|
+| 1. 单变量 | `diff -ruN` 仅 `op_kernel/linalg_lstsq.cpp` 1 文件、**2 hunk**（`@@ -16,10 +16,8 @@`、`@@ -28,17 +26,8 @@`）；去注释后 grep `TwoSum/Dekker/TwoProduct/Veltkamp/SPLIT/Knuth` **零命中**（仅注释行 17/23/25）→ `evidence/diff.patch` |
+| 2. 两 shape | `64×16×k1`: `sol 2.468e-06 / res 5.965e-08`，`bad_sol=0 bad_res=0` → **PASS**；`64×64×k8`: `sol 1.851e-04 / res 0.000e+00`，`bad_sol=0 bad_res=0` → **PASS** |
+| 3. 合规 | `r1=0 r2=0 r3=0`，"提交红线 0 违规，可提交"，`COMPLIANCE_RC=0` |
+| 4. 编译门禁 | `--build-only` → `REAL_RC=0` |
+| 5. 产物 | `result.json` 合法，`submit_variant=W34-VP-701-de-2f-all`，`exploration` 293 字 |
+
+## 两个需要主控知道的实测发现
+
+1. **对照基线 W712（同两 shape，均 PASS）**：`64×16×k1` 误差从 6.147e-07 **升到** 2.468e-06（4.0×），`64×64×k8` 从 2.978e-04 **降到** 1.851e-04（1.6×）——两 shape 方向相反。也就是说本地 cpu_sim 的 golden 分辨不出「nk-1 是否与真机 scipy sgels golden 逐位相等」，崩组 c1/c3..c10 是否恢复**只能靠真机读数**，本地 PASS 仅代表变体正确可提交。
+2. `tsum_mul` 上方那段描述 Dekker/Veltkamp 的注释按「其余一行不动」的纪律被保留，现已与实现不符；后续若把这版确立为基线，应单独清一次注释（本次未动，避免污染 diff 的单变量性）。
+
+产物：`instances/VP-701/{result.json,notes.md,evidence/×9}`；未调用任何提交接口，未触碰其它实例目录。
+  · 84625 tok · in 83797 (83584 cached / 213 new) · out 828 (68 reasoning) · ¥0.0035
+===== 2026-10-22T08:06:54+08:00 exit rc=0 =====

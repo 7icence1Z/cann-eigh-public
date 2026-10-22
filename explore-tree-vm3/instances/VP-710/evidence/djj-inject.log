@@ -1,0 +1,70 @@
+# VP-710 djj injection test — R[n-1][n-1] = 1e-20
+# date: 2026-10-22 08:43:35
+# harness: 把两份 kernel 复制到 /tmp 后，在回代循环读得 djj 处强制 djj=1e-20f 当 jj==mN-1
+#          （等价于把 workspace 里 R 的末对角改成 1e-20；harness 无法在 QR 与回代之间改 workspace，故在读取点注入）
+# 两版的注入代码逐字相同，唯一差别是各自保留的守卫：(djj != 0.0f)  vs  (ad > 1e-15f)
+# shape: --m=64 --n=16 --k=1 --batch=1 --cores=1  (cond=100, aiv)
+
+## baseline  (W32-V712-nonzero-clear/code + INJECT)  -> guard (djj != 0.0f)
+cmd: bash /home/wzh/go/verimode3/tools/build_variant.sh /tmp/vm3-VP-710-inject/base VP-710-injbase --m=64 --n=16 --k=1 --batch=1 --cores=1
+INJECT base b=0 c=0 jj=15 djj=1.000000e-20 ubXval=2.861637e-01 xj=2.861637e+19
+[result] attempt=1 wall_ms=885.6  sol_worst_rel=3.705e+20 margin=3580211509710580401307648.000 bad_sol=16  res_worst_rel=0.000e+00 margin=0.000 bad_res=0  => FAIL
+[summary] FAIL（4 次重试后仍不达标）
+
+## variant   (W34-VP-710-djj-floor/code + INJECT)  -> guard (ad > 1e-15f)
+cmd: bash /home/wzh/go/verimode3/tools/build_variant.sh /tmp/vm3-VP-710-inject/var VP-710-injvar --m=64 --n=16 --k=1 --batch=1 --cores=1
+INJECT var b=0 c=0 jj=15 djj=1.000000e-20 ubXval=2.861637e-01 xj=0.000000e+00
+[result] attempt=1 wall_ms=893.3  sol_worst_rel=1.000e+00 margin=9662.349 bad_sol=1  res_worst_rel=3.296e-04 margin=3.035 bad_res=1  => FAIL
+[summary] FAIL（4 次重试后仍不达标）
+
+## 判定
+baseline xj = 2.861637e+19  -> |xj| > 1e10 : YES
+variant  xj = 0.000000e+00  -> xj == 0     : YES
+副作用（同一注入下的解质量）：baseline bad_sol=16 / variant bad_sol=1
+
+## 注入副本 diff（相对各自父目录，仅供复现）
+--- /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code/op_kernel/linalg_lstsq.cpp	2026-10-21 21:21:01.745758371 +0800
++++ /tmp/vm3-VP-710-inject/base/op_kernel/linalg_lstsq.cpp	2026-10-22 08:43:13.089750541 +0800
+@@ -390,8 +390,13 @@
+                 AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+                 // W17-V76: 除零守卫（全 0 列 ⇒ R_jj=0），避免 0/0 = NaN
+-                const float djj = ubCol.GetValue((uint32_t)jj);
++                const float djjRead = ubCol.GetValue((uint32_t)jj);
++                const float djj = (jj == (int32_t)mN - 1) ? 1e-20f : djjRead;  // INJECT: R[n-1][n-1] = 1e-20
+                 const float xj = (djj != 0.0f) ? (ubX.GetValue((uint32_t)jj) / djj) : 0.0f;
++                if (jj == (int32_t)mN - 1) {
++                    AscendC::PRINTF("INJECT base b=%d c=%d jj=%d djj=%e ubXval=%e xj=%e\n",
++                        (int32_t)b, (int32_t)c, jj, djj, ubX.GetValue((uint32_t)jj), xj);
++                }
+                 ubX.SetValue((uint32_t)jj, xj);
+                 for (uint32_t i = 0; i < (uint32_t)jj; ++i) {
+                     ubX.SetValue(i, ubX.GetValue(i) - ubCol.GetValue(i) * xj);
+----
+--- /home/wzh/go/cannjudge/lstsq/work/W34-VP-710-djj-floor/code/op_kernel/linalg_lstsq.cpp	2026-10-22 08:41:42.076746303 +0800
++++ /tmp/vm3-VP-710-inject/var/op_kernel/linalg_lstsq.cpp	2026-10-22 08:43:13.089875574 +0800
+@@ -390,9 +390,14 @@
+                 AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(evR);
+                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(evR);
+                 // W17-V76: 除零守卫（全 0 列 ⇒ R_jj=0），避免 0/0 = NaN
+-                const float djj = ubCol.GetValue((uint32_t)jj);
++                const float djjRead = ubCol.GetValue((uint32_t)jj);
++                const float djj = (jj == (int32_t)mN - 1) ? 1e-20f : djjRead;  // INJECT: R[n-1][n-1] = 1e-20
+                 const float ad = (djj < 0.0f) ? -djj : djj;
+                 const float xj = (ad > 1e-15f) ? (ubX.GetValue((uint32_t)jj) / djj) : 0.0f;
++                if (jj == (int32_t)mN - 1) {
++                    AscendC::PRINTF("INJECT var b=%d c=%d jj=%d djj=%e ubXval=%e xj=%e\n",
++                        (int32_t)b, (int32_t)c, jj, djj, ubX.GetValue((uint32_t)jj), xj);
++                }
+                 ubX.SetValue((uint32_t)jj, xj);
+                 for (uint32_t i = 0; i < (uint32_t)jj; ++i) {
+                     ubX.SetValue(i, ubX.GetValue(i) - ubCol.GetValue(i) * xj);
+
+## 无回归对照（未注入，正常 R；证明守卫在正常 case 不触发）
+cmd: bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W32-V712-nonzero-clear/code VP-710-base --m=64 --n=16 --k=1 --batch=1 --cores=1
+[result] attempt=1 wall_ms=902.5  sol_worst_rel=6.147e-07 margin=0.005 bad_sol=0  res_worst_rel=2.263e-08 margin=0.000 bad_res=0  => PASS
+[summary] PASS
+variant 同 shape（evidence/run-64x16.log）：
+[result] attempt=1 wall_ms=892.4  sol_worst_rel=6.147e-07 margin=0.005 bad_sol=0  res_worst_rel=2.263e-08 margin=0.000 bad_res=0  => PASS
+[summary] PASS
+⇒ sol_worst_rel / res_worst_rel / bad_sol / bad_res 四项完全一致，守卫未改变正常路径结果。

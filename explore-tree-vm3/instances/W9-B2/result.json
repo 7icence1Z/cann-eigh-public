@@ -1,0 +1,30 @@
+{
+  "vp": "W9-B2",
+  "variant": "W9-B2-onewrite",
+  "verdict": "PASS",
+  "evidence": [
+    "cd /home/wzh/go/cannjudge/lstsq && diff -u submit/code/op_kernel/linalg_lstsq.cpp work/W9-B2-onewrite/code/op_kernel/linalg_lstsq.cpp => 6 hunks (@@47,6 @@73,6 @@87,13 @@119,6 @@282,7 @@331,6), all within VP scope: Init adds mSolSeg/mOffSol; Process adds tOut 4096-float summary buffer, blk<mUsed single-core guard and one DataCopyPad to mSolGm[0]; SolveOne writes mWs[mOffSol+b*mSolSeg]; no extra hunk",
+    "cd /home/wzh/go/cannjudge/lstsq && diff -u submit/code/op_host/linalg_lstsq.cpp work/W9-B2-onewrite/code/op_host/linalg_lstsq.cpp => 1 hunk (@@42,15): usedCores forced to 1 and workspace size += solSeg*batch (solSeg=align8(n*k)); no extra hunk",
+    "/home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py work/W9-B2-onewrite/code => rc=0, rule1=0 rule2=0 rule3=0 (evidence/compliance.log)",
+    "cd /home/wzh/go/cannjudge/lstsq && python3 tools/compliance_check.py work/W9-B2-onewrite/code => rc=0 (evidence/compliance-python3.log)",
+    "bash /tmp/vm3-lane/build_and_check.sh /home/wzh/go/cannjudge/lstsq/work/W9-B2-onewrite w9b2 => [w9b2/b4] rc=0, log has '[3/3] 运行', [summary] PASS, sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0, res_worst_rel=2.408e-07 bad_res=0",
+    "bash /tmp/vm3-lane/build_and_check.sh ... w9b2 => [w9b2/b3] rc=0, log has '[3/3] 运行', [summary] PASS, sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0, res_worst_rel=1.718e-07 bad_res=0",
+    "grep -E 'error:|undefined reference' on evidence/w9b2-b3.log + evidence/w9b2-b4.log => 0 matches",
+    "grep -c 'AscendC::PRINTF' work/W9-B2-onewrite/code/op_kernel/linalg_lstsq.cpp => 7 (>=1)",
+    "awk workspace check: b3 sim_wsBytes=16384 variant_need=16128 margin=256B; b4 sim_wsBytes=7168 variant_need=6656 margin=512B => no overflow at these sizes",
+    "Caveat: build_and_check.sh only replaces kernel; sim tiling is cpu_sim_main.cpp:204 usedCores=min(batch,cores), logs show blkNum=3/4, so the single-core path is NOT exercised by this build; PASS comes from the last block summarizing all batch segments"
+  ],
+  "artifacts": [
+    "instances/W9-B2/result.json",
+    "instances/W9-B2/notes.md",
+    "instances/W9-B2/evidence/diff-kernel.txt",
+    "instances/W9-B2/evidence/diff-host.txt",
+    "instances/W9-B2/evidence/compliance.log",
+    "instances/W9-B2/evidence/compliance-python3.log",
+    "instances/W9-B2/evidence/w9b2-b3.log",
+    "instances/W9-B2/evidence/w9b2-b4.log",
+    "instances/W9-B2/evidence/analysis.txt"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "All 4 technical criteria met (diff scope / compliance rc=0 / both logs [3/3]+no error / PRINTF=7). Important caveat recorded in analysis.txt: the CPU-sim harness does not compile op_host, generates usedCores=min(batch,cores) itself, so the actual run is multi-core (blkNum=3/4) and the single-core path is unverified here; sim workspace still uses the old layout, whose +1024B pad only barely covers solSeg (margin 256B/512B). solTotal>4096 silently skips the summary write (not hit at these sizes)."
+}

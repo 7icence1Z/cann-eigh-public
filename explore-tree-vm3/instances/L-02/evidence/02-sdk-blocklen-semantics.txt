@@ -1,0 +1,40 @@
+# 判据 2 SDK 证据：DataCopyPad(UB->GM) 的 blockLen 语义
+
+## (a) blockLen 单位 = 字节（DataCopyExtParams）
+$ grep -n "blockLen" /home/wzh/go/ascend/cann-9.0.0/asc/include/basic_api/kernel_struct_data_copy.h | sed -n '1,12p'
+54:          blockLen(len),
+60:    uint16_t blockLen = 0;          # DataCopyParams（非 pad，单位=32B block）
+199:          blockLen(len),
+206:    uint32_t blockLen = 0;          # DataCopyExtParams（DataCopyPad 用，单位=字节）
+调用点 /tmp/vm3-L-02/lstsq/submit-base/code/op_kernel/linalg_lstsq.cpp:278
+  AscendC::DataCopyExtParams cpS(1, mN * mK * (uint32_t)sizeof(float), 0, 0, 0);
+
+## (b) UB->GM 实现直通硬件 intrinsic，padding 参数固定传 0
+$ sed -n '544,570p' .../asc/impl/basic_api/dav_c220/kernel_operator_data_copy_impl.h
+  DataCopyPadUB2GMImpl(dst, src, intriParams):
+    ASCENDC_DEBUG_ASSERT(src UB 地址 % 32B == 0)      # 只断言 UB 侧地址对齐
+    CheckDataCopyPadParams<T>(blockCount, blockLen, false)   # isGMtoUB=false
+    copy_ubuf_to_gm_align_b32(dst, src, 0, blockCount, blockLen, 0, 0, srcStride, dstStride)
+                                                     ^leftPad ^rightPad 均为 0
+$ sed -n '28,40p' 同文件 CheckDataCopyPadParams
+  仅当 isGMtoUB==true 时断言 blockLen % sizeof(T)==0；
+  UB->GM 方向**没有** blockLen % 32 的检查，也没有对 GM 目的地址的 32B 断言。
+
+## (c) blockLen 在指令描述符里是 21-bit 的字节数字段（粒度 1B，不是 32B block）
+$ objdump -d --start-address=0xd0e20 --stop-address=0xd0e40 \
+    /home/wzh/go/ascend/cann-9.0.0/tools/cpudebug/lib64/Ascend910B1/libcpudebug.so
+  d0e29: 48 89 f1        mov %rsi,%rcx
+  d0e2c: 81 e1 ff ff 1f 00  and $0x1fffff,%ecx     # blockLen & 0x1FFFFF
+与头文件 dataCopyPadBlkLenLimit=2097151（21 bits）一致 ⇒ 硬件按字节接收长度。
+
+## (d) CPU 功能仿真实测（见 01-canary-ub2gm-writelen.txt）
+blockLen = 4 / 16 / 32 / 40 B 时，GM 实际被改写字节数 = 4 / 16 / 32 / 40 B，overhead 恒为 0。
+
+## 结论
+UB->GM 的 DataCopyPad blockLen 不需要 alignUp8：
+  * 当前 blockLen = n*k*4 精确表示要写的字节数，写多少字节就是多少，不存在截断；
+  * 不存在尾部越界，越界字节数 = 0；
+  * UB 侧读取按 32B block 进行，但当前 tSol 已按 (n*k+7)/8*32 + 32 分配（linalg_lstsq.cpp:68），
+    已覆盖最后一个 32B block，故 UB 侧也不越界。
+若强行把 blockLen 改成 alignUp8(n*k)*4，反而会多写 pad_bytes = (alignUp8(n*k)-n*k)*4 字节到 GM
+（(n,k)=(1,1) 时为 28B），属 GM 侧越界写。

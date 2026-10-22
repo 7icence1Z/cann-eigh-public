@@ -1,0 +1,156 @@
+{
+ "query": "VP-612 VP-612 E7 · eigh n=50 反号的独立复现（不实现修复，先造出 ≥1% 反号） 平台 tc4/tc10 的 2% 反号可以在本地用「f32 输入 + 大动态范围/近简并」输入复现；若能复现，说明失配来源是输入侧而非 f64 判分口径。 J1 枚举 SIM_A_DIST 支持的分布 + 自定义 diag/offdiag 生成器，建立 8~12 组输入族（跨 1e-6..1e6、近简并 gap 1e-7、重复特征值、整列同号）。\nJ2 每组 n=50 b=3 × 3 seed 跑本地 sim，记录反号位数/总位数、lambda_relmax、pr_V。\nJ3 判定：至少 1 组反号率 ≥1% → PASS（复现成立，给出最小可复现参数）；全 0 → FAIL（写死因：本地不可复现，平台差异在输入或判分口径）。\nJ4 若 PASS，给出「该输入族的谱特征」并交 VP-611 做因果验证（只写结论，不改代码）。\nnode_id=w2 基线 kernel：/home/wzh/go/cannjudge/eigh/submit/code（当前线上版，md5 936c99bc…）\n仿真：bash /home/wzh/go/cannjudge/eigh/work/dstedc/sim/run.sh 50 3 U <seed>\n自定义输入：先读 work/dstedc/sim/sim_main.cpp 的 SIM_A_DIST/SIM_P",
+ "campaign": "all",
+ "known": [
+  {
+   "node_id": "wave:W24:VP-606",
+   "claim": "eigh n=50,b=3 的 2% 反号与 deflation 阈值无关：审计 submit/code kernel 仅 dsteqr EPS_F=2^-53/EPS2F=2^-106 偏离 LAPACK(2^-52/2^-104，严格2×/4×)，dlaed2/4/6/dlaev2 均已是 2^-52，无 dlasq 链。本地 two-float n=50 b=3 多分布多 seed pr=1.000000、反号 0/50；变体 EPS_F→2^-52、→2^-48、→1e-6 反号率均 0.000%（下降 0%<50%）⇒ 判据在 two-float 下永不触发，非杠杆，tc4/tc10",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "observed",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 45
+    }
+   ],
+   "score": 0.1349,
+   "transfer": null
+  },
+  {
+   "node_id": "eigh:judge-spec-and-todo",
+   "claim": "eigh 判分口径 n ∈ [1, 512]、batch ∈ [1, 64]，保证 A_eff 特征值互异（最小间隔 ≥ 1e-4·‖A_eff‖₂），无重根问题；若 WA 需关注 n 大时的 λ 绝对误差及特征值 AND 口径。",
+   "campaign": "eigh",
+   "kind": "platform_rule",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/交接与快报/cannjudge-eigh-交接-20261010.md",
+     "line": 141
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/02-资料/交接与快报/cannjudge-eigh-交接-20261010.md",
+     "line": 290
+    }
+   ],
+   "score": 0.1189,
+   "transfer": null
+  },
+  {
+   "node_id": "eigh:eval-metric-and-sim-baseline",
+   "claim": "eigh 平台判分口径为 rtol=atol=5e-3（THRESH=1e-4）下逐列符号匹配率 precision_ratio，12 个测试点全 Pass 为满分。",
+   "campaign": "eigh",
+   "kind": "platform_rule",
+   "status": "observed",
+   "strength": "direct",
+   "refs": [
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/discussion/brief-n24-port.md",
+     "line": 3
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/docs/A2-施工蓝图-20261013.md",
+     "line": 300
+    },
+    {
+     "file": "Desktop/CANNJudge-总库/01-核心资产/eigh工程/docs/工程设计草案-v0.1-20261016.md",
+     "line": 236
+    }
+   ],
+   "score": 0.1123,
+   "transfer": null
+  }
+ ],
+ "refuted": [
+  {
+   "node_id": "wave:W25:VP-612",
+   "claim": "n=50 b=3 uplo=0 本地 117 次 sim（12 族×3seed+22 配置+36 次 log 谱 seed）：真整列反号最多 1/150=0.67%（8 次，均伴 8~17 列 NaN、pr_V 0.88~0.94），从未达平台 2%（3 列）；无 NaN 的 6 族反号恒 0/150 ⇒「f32+大动态/近简并」不能复现 tc4 反号，输入侧假设否证。uplo=1 同输入反号 16.7%~28%（|dot|=1.000、VᵀV-I≤3.3e-8）为纯符号约定差，平台若 upper 则 pr≈0.5 与实测 0.980 矛盾，排除。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 51
+    }
+   ],
+   "score": 0.215,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W25:lstsq:w25-e7-n50-repro",
+   "claim": "裁决=驳回（info_gain=high）：117 次扫描真整列反号 ≤0.67% 且全伴 NaN；无 NaN 族恒 0 ⇒ 平台 tc4 不可本地复现；下一步：关闭输入侧复现线；n=50 无本地可复现通道",
+   "campaign": "lstsq",
+   "kind": "master_verdict",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/master-W25.json",
+     "line": null
+    }
+   ],
+   "score": 0.169,
+   "transfer": null
+  },
+  {
+   "node_id": "wave:W24:VP-607",
+   "claim": "n=64 pairs(gap=1e-7) 12 seeds：er=7.53%(对应tc1/tc7的6.6%)，反号仅4/768=0.52%，失配元素100%落在近简并列(占列11.85%)。根因非路径：n=64线上已走dstedc(M1DSolve2)，无切换空间；float32输入量化贡献er 7.30%(≈全部失配)。同一(d,e)上dsteqr vs dstedc flip=49.7%，符号不可跨路径预测。补丁有害：canonical sign er→0.525(+598%)、pivoted-QR +24.8%。结论：float32输入下界，勿复刻合并层/翻号，方向停止。",
+   "campaign": "lstsq",
+   "kind": "local_sim",
+   "status": "refuted",
+   "strength": "indirect",
+   "refs": [
+    {
+     "file": "/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl",
+     "line": 46
+    }
+   ],
+   "score": 0.1277,
+   "transfer": null
+  }
+ ],
+ "untested": [],
+ "conflicts": [],
+ "neighbours": [
+  {
+   "from": "wave:W24:VP-606",
+   "to": "wave:W25:VP-612",
+   "kind": "supports",
+   "reason": "117 次扫描无法复现 tc4 的 2%（无 NaN 族恒 0），强化「平台失配非本地可复现」。"
+  },
+  {
+   "from": "eigh:dstedc-driver-sign-and-repro",
+   "to": "eigh:golden-dsyevd-smlsiz25",
+   "kind": "supports",
+   "reason": "Jacobi跨driver符号差达~46%而复刻dsyevd/dstedc可对齐golden符号规范，支持golden基于dsyevd/dstedc的结论。"
+  },
+  {
+   "from": "eigh:dstedc-driver-sign-and-repro",
+   "to": "eigh:batched-jacobi-and-stopping-rule",
+   "kind": "refutes",
+   "reason": "实测Jacobi(v8)因与golden(dsyevd/dstedc)存在~46%跨driver符号差导致1-pr=0.375，否证了用Jacobi通过逐元素V"
+  },
+  {
+   "from": "eigh:eval-metric-and-sim-baseline",
+   "to": "platform:time-and-pr-metrics",
+   "kind": "cross_problem",
+   "reason": "平台统一的rtol=atol=5e-3与error_ratio≤1e-4判分口径直接定义了eigh本地验证基线"
+  }
+ ],
+ "kb": {
+  "cards": 224,
+  "edges": 100,
+  "path": "/home/wzh/go/cann-kb/kb.json"
+ },
+ "hit_counts": {
+  "known": 7,
+  "refuted": 5,
+  "untested": 0,
+  "superseded": 0
+ },
+ "kb_unavailable": false
+}

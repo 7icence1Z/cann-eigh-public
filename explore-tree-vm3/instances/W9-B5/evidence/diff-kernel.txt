@@ -1,0 +1,29 @@
+--- submit/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:47:09.057539512 +0800
++++ work/W9-B5-rebind-gt/code/op_kernel/linalg_lstsq.cpp	2026-10-18 16:23:37.870338236 +0800
+@@ -48,6 +48,7 @@
+         mOffBT0 = mOffBT + (uint64_t)k * mMp * batchU; // 原始 B 的列主序副本（残差用）
+         mOffEnd = mOffBT0 + (uint64_t)k * mMp * batchU;
+         mWs.SetGlobalBuffer((__gm__ float *)workspace, mOffEnd);
++        mSolAddr = (uint64_t)solution;
+     }
+ 
+     __aicore__ inline void Process() {
+@@ -282,7 +283,9 @@
+             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+             AscendC::DataCopyExtParams cpS(1, mN * mK * (uint32_t)sizeof(float), 0, 0, 0);
+-            AscendC::DataCopyPad(mSolGm[solBase], ubSol, cpS);
++            AscendC::GlobalTensor<float> gSolB;
++            gSolB.SetGlobalBuffer((__gm__ float *)(mSolAddr + (uint64_t)(solBase * (uint64_t)sizeof(float))), (uint64_t)(mN * mK));
++            AscendC::DataCopyPad(gSolB[0], ubSol, cpS);
+             AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+         }
+@@ -331,6 +334,7 @@
+ 
+     uint32_t mA = 0, mN = 0, mK = 0, mBatch = 1, mMp = 0, mUsed = 1;
+     uint64_t mOffAT = 0, mOffAT0 = 0, mOffBT = 0, mOffBT0 = 0, mOffEnd = 0;
++    uint64_t mSolAddr = 0;
+     AscendC::GlobalTensor<DT_A> mAinGm;
+     AscendC::GlobalTensor<DT_A> mBinGm;
+     AscendC::GlobalTensor<float> mSolGm;

@@ -1,0 +1,20 @@
+{
+  "vp": "VP-03",
+  "verdict": "PASS",
+  "evidence": [
+    "【2026-10-17 20:02 修正重跑 · 隔离窗口】命令：cd /home/wzh/go/verimode3 && python3 tools/vp/vp03_lease60.py --total 60 --concurrency 60 --out /tmp/vm3-VP-03/loadtest-60-r2.json ⇒ total=60, ok=60, fail=0, e429=0, e503=0, wait_p95_s=60.184, wait_max_s=70.241, dur_p95_s=62.707, wall_s=74.44；judge={e429_e503_zero:true, wait_p95_lt_300:true, all_ok:true} ⇒ verdict=PASS。证据：instances/VP-03/evidence/loadtest-60-r2.json",
+    "分发：11 个 stable 通道等权轮转（ds-k1..k5 各 6 次；kimi/dsv4pro/qwen/gpt-luna 各 5 次；gemini 5；gw-dsv4pro 5），channels.yaml 无 weight 字段，未做加权分发。",
+    "根因纠错（旧版 FAIL 的定量归因是错的）：旧版 wait_p95=682.973s 不是 group_caps=1 串行化，而是 gate/lease.py 的租约残留 + LEASE_TTL_SEC=900。VP-04 的 mem66 最后一条 S2-correctness-kimi 在 11:18:29 结束后未释放，bridge-7789 组（cap=1）被独占至 11:33:36（TTL 到期）；期间 20 个 bridge 请求全部卡在 acquire()，请求未到上游。",
+    "证据链：① instances/VP-03/evidence/loadtest-60.json 中 bridge 组 20 条请求 wait_s=618–693s，但 dur_s−wait_s 仅 2.6–5.4s；② state/lease.db ledger 在 11:18:29→11:33:36 无任何 bridge 记录；③ /tmp/go-bridge.log 同窗口 65 个 POST 中 64 个是 >100KB 的长上下文 gpt-6-luna 会话（reasonix 实例），无 VP 压测的 122–155B 请求；④ 11:33:36 起按 3–4s/个 放行到 11:34:56（cap=1 串行 80s）；⑤ sqlite_sequence：inflight=494 vs ledger=492（2 次 acquire 未走完 ledger）。",
+    "修复（gate/lease.py，2026-10-17 20:00）：LEASE_TTL_SEC 900→300；DDL 移出 db() 热路径；release() 失败重试 5 次；_try_acquire() 回收 pid 不存在/僵尸的 inflight；长请求心跳续租（每 TTL/5 秒 UPDATE ts）；stats 打印 inflight 明细。自测 tools/lease_selftest.py：3 轮 6×6 并发零残留；崩溃 pid 0.014s 回收（修复前同组 cap=1 会等到 TTL/超时）；心跳跨 TTL 保活通过。",
+    "旧证据保留：instances/VP-03/evidence/loadtest-60.json（FAIL，wait_p95=682.973），仅用于对照，不再作为当前判定。"
+  ],
+  "artifacts": [
+    "instances/VP-03/evidence/loadtest-60-r2.json",
+    "instances/VP-03/evidence/loadtest-60.json",
+    "instances/VP-03/evidence/lease-stats.txt",
+    "tools/lease_selftest.py"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "修正判定：PASS（wait p95 60.18s < 300s，429/503=0，60/60 成功）。容量结论：bridge-7789 组 cap=1 的串行成本约 60–80s/20 请求，单独不足以触发 300s 门槛；真正把 p95 推到 683s 的是租约残留。`group_caps` 的提升仍可作为后续优化，但不再是 VP-03 的阻塞项。"
+}

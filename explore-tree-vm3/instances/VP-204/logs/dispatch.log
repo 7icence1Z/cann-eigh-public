@@ -1,0 +1,27 @@
+===== 2026-10-19T16:20:47+08:00 dispatch VP-204 =====
+## 结论：VP-204 = **FAIL**（J4 硬门槛不满足）
+
+产物已齐备：`instances/VP-204/result.json`（合法 JSON）、`notes.md`、`evidence/`（19 件，全部存在）。
+
+### 判据逐条
+
+| 判据 | 结果 | 关键证据 |
+|---|---|---|
+| J1 单变量 | **PASS** | `diff -ru W16-V70-normV/code W17-V77-backsub/code` 只命中 `op_kernel/linalg_lstsq.cpp`，单 hunk `@@ -266,19 +266,37 @@`，全在回代段；QR 段 L175-259 零改动 |
+| J2 编译 | **PASS** | `build_variant.sh ... --build-only` rc=0 |
+| J3 数值 | **PASS** | `--m=32 --n=16 --k=4 --batch=4 --cores=4` → `bad_sol=0 bad_res=0`，`sol_worst_rel=3.399e-05` |
+| J4 精度 | **FAIL** | n=64：V70 `3.199e-04` vs V77 `3.200e-04`（1.0004x）；n=128：V70 `2.021e-04` vs V77 `2.020e-04`（0.9996x）。阈值要求 ≤0.5x |
+| J5 稳定性 | **PASS** | 两档各 3 个独立进程，solution 全量 float hex 的 md5 完全一致（`79b6fb03…` / `f82d2e23…`） |
+| J6 判读 | **否证假设** | 最坏误差元素 n64 `row=52/64`、n128 `row=101/128`，**不在最后 1~2 行**；补偿后数值几乎不变，无「越补越差」迹象 |
+
+### 实现（变体 `work/W17-V77-backsub/code`）
+只改回代段：除法拆 `xh = xh0/d`、`rem = xh0 - xh*d`、`xl = (rem+cX)/d`（迭代精化一步）；内层两次 `tsum_add(hi, lo, -r*xh / -r*xl)`；借用 QR 后空闲的 `ubV` 作补偿数组 `cX`（每列起始清零 `[0,n)`，输出 `hi+lo`）。未新增 buffer、未动 QR 段。
+
+### 归因
+回代累加不是 sol_worst_rel 的主导误差源——误差在 `n/2` 邻域而非末行，且补偿前后差 <0.05%，说明根因在 **R 本身（QR 段 / 近奇异对角元）**。c11 平台反馈因「禁止提交」无法获取，已用同口径本地 `[errpos]` 作替身判读并写进 `notes`。基线口径另做了自检：V70 `--m=32 --n=16` 得 `8.238e-06`，与 `trial-ledger.jsonl` 历史记录逐位一致。
+
+### 坑（已写进 notes.md）
+- `time` / `for` 复合 shell 命令被 host 拦截 → 循环固化成 `/tmp` 脚本执行。
+- 单独跑 `app_bits` 必须 `source set_env.sh`，否则 `libruntime_common.so` 缺失 rc=127。
+- npuchk 写在 cwd，跑完清理；`ulimit -f 512MB` 兜底。
+===== 2026-10-19T16:25:11+08:00 exit rc=0 =====

@@ -1,0 +1,30 @@
+{
+  "vp": "L-12",
+  "verdict": "FAIL",
+  "evidence": [
+    "cmd: cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} /tmp/vm3-L-12/lstsq/ && grep -rn usedCores /tmp/vm3-L-12/lstsq/submit/code/  =>  仅 2 处：op_host/linalg_lstsq.cpp:47 'tiling->usedCores = used;'（host 写）与 op_kernel/linalg_lstsq_tiling.h:12 'uint32_t usedCores;'（声明）；kernel .cpp 中 0 处引用（原始源 grep 见 evidence/01a-grep-usedCores-original.txt）",
+    "cmd: sed -n '333,352p' /tmp/vm3-L-12/lstsq/submit/code/op_kernel/linalg_lstsq.cpp  =>  入口 linalg_lstsq() 只把 length/m/n/k/batch 传给 op.Init()，usedCores 未进入 kernel；分核在 Process() 用 GetBlockNum()/GetBlockIdx()（行 76-80）",
+    "cmd: sed -n '44,52p' /tmp/vm3-L-12/lstsq/submit/code/op_host/linalg_lstsq.cpp  =>  used = min(batch, GetCoreNumAiv()); tiling->usedCores = used; context->SetBlockDim(used);  =>  host 内 usedCores 与 SetBlockDim 同一变量，恒等",
+    "cmd: L12_OUT=/tmp/vm3-L-12/build-aiv2 bash local/cpu_sim/build_and_run_L12.sh --m=32 --n=16 --k=4 --batch=3 --cores=3 --mode=aiv  =>  'L12TILING usedCores=3 batch=3'，三个核各打印 'L12PROBE idx={0,1,2} blocknum=3'，L12START/L12DONE 覆盖 b=0,1,2 各 1 次，sol_worst_rel=2.086e-05 bad_sol=0 => PASS（evidence/run-aiv2-b3-c3.log）",
+    "cmd: OUTDIR=/tmp/vm3-L-12/build-aiv2 bash run_one.sh --m=32 --n=16 --k=4 --batch=3 --cores=2 --mode=aiv  =>  usedCores=2=blocknum=2；b=0,2 由 idx0、b=1 由 idx1，各 1 次；PASS（evidence/run-aiv2-b3-c2.log）",
+    "cmd: OUTDIR=/tmp/vm3-L-12/build-aiv2 bash run_one.sh --m=32 --n=16 --k=4 --batch=3 --cores=1 --mode=aiv  =>  usedCores=1=blocknum=1；idx0 串行处理 b=0,1,2 各 1 次；PASS（evidence/run-aiv2-b3-c1.log）",
+    "cmd: python3 /tmp/vm3-L-12/simulate_dispatch.py  =>  AIV_ONLY 模型 b3/c3、b3/c2、b3/c1、b6/c3 均 'duplicate_batches=[] missing_batches=[] => NO-DUP'；对照 MIX 模型 b6/c3 时 b=3,4,5 owners=[0,3]/[1,4]/[2,5] 即 'DUP'（evidence/dispatch_model.txt）",
+    "cmd: OUTDIR=/tmp/vm3-L-12/build-aiv2 bash run_one.sh --m=32 --n=16 --k=4 --batch=6 --cores=3 --mode=mix  =>  blocknum=3 但 AIV idx=0..5：idx0 处理 b=0 与 b=3、idx3 也处理 b=3（b=4/5 同理重复），这是 MIX 路径（GetBlockNum=blockDim=3 < 实际 AIV 核数 6）的重复写证据（evidence/run-mix-b6-c3.log）",
+    "cmd: 同上 --batch=3 --cores=3 --mode=mix  =>  AIV idx0/1/2 与 AIC idx0/1/2 都处理 b=0/1/2（跨核双写），但数值仍 PASS（同值覆盖）（evidence/run-mix2-b3-c3.log）",
+    "cmd: bash preproc_kernel.sh（bisheng ccec -E）; sed -n '120304,120314p' kernel-preproc.i  =>  真机预处理路径下 Process() 首行 KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY) 展开为空语句 ';'（宏 ENABLE_FEATURE_FOR_COMPILE 在无 __CHECK_FEATURE_AT_PRECOMPILE 时为空，kernel_utils_macros.h:372），属旁证，需按真机构建 include 组合复核（evidence/05-kernel-type-preproc.txt）",
+    "结论：usedCores 与 SetBlockDim(used) 在 host 内恒等，kernel 侧 GetBlockNum() 实测等于 used（AIV_ONLY 语义），batch=3 仿真每个 batch 恰被 1 个 block 处理 → 假设『usedCores 与 SetBlockDim/GetBlockNum 不一致导致多核重复写同一 batch』不成立（FAIL）；MIX/非 AIV_ONLY 路径下的重复写是另一条独立线索（见 notes.md）"
+  ],
+  "artifacts": [
+    "instances/L-12/evidence/01a-grep-usedCores-original.txt",
+    "instances/L-12/evidence/02-host-setblockdim.txt",
+    "instances/L-12/evidence/run-aiv2-b3-c3.log",
+    "instances/L-12/evidence/run-aiv2-b3-c2.log",
+    "instances/L-12/evidence/run-aiv2-b3-c1.log",
+    "instances/L-12/evidence/run-mix2-b3-c3.log",
+    "instances/L-12/evidence/run-mix-b6-c3.log",
+    "instances/L-12/evidence/dispatch_model.txt",
+    "instances/L-12/evidence/05-kernel-type-preproc.txt"
+  ],
+  "cost_tokens_est": 60000,
+  "notes": "verdict=FAIL：usedCores/SetBlockDim/GetBlockNum 在 AIV_ONLY 路径完全一致（=3/2/1），batch=3 仿真无重复写且数值 PASS。旁证（不影响本判定，建议另立假设）：MIX 模式下 GetBlockNum()=blockDim 但实际 AIV 进程=2*blockDim，batch>blockDim 时同一 batch 被两个 AIV 重复处理（b6/c3 实测 b=3,4,5 各 2 个 idx）；且 ccec -E 显示本 include 组合下 KERNEL_TASK_TYPE_DEFAULT 展开为空，若真机构建同样如此则 kernel 以 MIX 运行、AIC 也执行向量指令，可能对应 507035。"
+}

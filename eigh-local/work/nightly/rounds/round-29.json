@@ -1,0 +1,113 @@
+{
+ "round": 29,
+ "ts": "2026-10-16T00:24:49",
+ "dry": false,
+ "p0_platform_truth": {
+  "sid": "6ad0a87faad397b6d9f626b4",
+  "avg": 0.6565532986111111,
+  "plat_status": "Wrong Answer"
+ },
+ "ctx_ok": true,
+ "ctx_sizes": {
+  "kernel": 20000,
+  "brief": 20731,
+  "changelog": 10000,
+  "ledger": 2867,
+  "prior_report": 478
+ },
+ "fp": "29c33028",
+ "family": "laed4-gu-eisenstat-eta-recompute",
+ "plan": {
+  "family": "laed4-gu-eisenstat-eta-recompute",
+  "direction": "【纠偏】原草案严重违背硬性方向锁定（触碰了禁止的 n>128 规模扩展、workspace 切片布局与 A/Q 的 UB 驻留模型），本方案将其彻底驳回并拉回 n<=128 精度/数值根因修复。根因定位：n=64/128 走 dstedc 分治路径（Process() 中的 else if (n <= 128) 分支），在合并阶段特征向量出现约 5%~6.6% 的精度跌落（pr≈0.9336/0.9453），根源在于久期方程求根后直接使用近似特征值差 d_j - lambda_i 计算特征向量更新：当特征值簇集或间距极小时，FP32 下 d_j - lambda_i 发生灾难性相消（catastrophic cancellation），导致中间向量 z_j 与特征向量比率 z_j / delta_{j,i} 严重失真并破坏正交性。修复方案（纯标量寄存器级修改，不触碰任何 workspace 与 UB 布局）：1) 在 submit/code/op_kernel/linalg_eigh.cpp 的久期方程求根与合并函数（SecularSolve / Laed4 / DstedcMerge）中，将求根迭代从维护绝对根 lambda 改为严格维护相对于原点极点 d_k（或 d_{k+1}）的偏移量 tau，以及对全部极点的移位数组 delta[j] = (d[j] - d_origin) - tau；在牛顿/有理插值迭代步 delta_tau 中，同步以增量方式更新所有极点距离 delta[j] -= delta_tau，严禁在收敛后用 d[j] - lambda 反算。2) 引入 Gu-Eisenstat 乘积公式重算增广向量 v_j（即有效 z_j）：收敛得到所有 k 个根的精确距离矩阵 delta_mat[j][i] = d_j - lambda_i 后，按公式 v_j = sign(z_j) * sqrt( |rho| * prod_{i=0}^{k-1} |delta_mat[j][i]| / (prod_{i=0, i!=j}^{k-1} |d_j - d_i|) ) 重新计算合并秩-1 向量。为防止 n=64/128 时连乘发生 FP32 上下溢（overflow/underflow），必须在标量循环中采用对数域累加：float log_num = 0.0f, log_den = 0.0f; 累加 logf(fabsf(delta_mat[j][i])) 与 logf(fabsf(d[j] - d[i]))，最后通过 expf(0.5f * (logf(fabsf(rho)) + log_num - log_den)) 还原 v_j。3) 用重算后的 v_j / delta_mat[j][i] 构造中间特征向量矩阵并完成每列的紧凑步长 n 归一化（严格保留 R12 成功的 mgs-normalize-only 逻辑，不做全列 MGS）。4) 严禁修改 submit/code/op_host/linalg_eigh.cpp，严禁修改 Process() 中的 wsSlots、iFloats 及 else if (n <= 128) 分支结构。",
+  "file": "submit/code/op_kernel/linalg_eigh.cpp",
+  "target_tc": "n=64 与 n=128 对应测试用例（兼顾守住 n=25/50 基线）",
+  "expected": "n=64 的 pr_V 从 ~0.9336 提升至 ≥0.999，n=128 的 pr_V 从 ~0.9453 提升至 ≥0.999；n=25 保持 1.0000，n=50 保持 ≥0.9997；pr_w 全部保持 1.0000。",
+  "acceptance": "1) 编译与规范检查：bash submit/check_build.sh 要求 EXIT=0；bash work/nightly/tools/check_domain.sh 要求 PASS；git diff submit/code/op_host/ 要求输出为空（确保未触碰 Host tiling/workspace）。2) 本地仿真精度与回归验证：执行 for n in 16 25 50 64 128; do OUT=/tmp/eigh_reg_$n bash work/dstedc/sim/run.sh $n 1 0 12345; PYTHONPATH=/home/wzh/go/pylibs python3 work/dstedc/sim/check_sim.py /tmp/eigh_reg_$n/sim_out.txt; done；判据：n=16/25 的 pr_w=1.000000、pr_V=1.000000；n=50 的 pr_w=1.000000、pr_V≥0.999700；n=64 和 n=128 的 pr_w=1.000000、pr_V≥0.999000（显著超越 0.9336/0.9453 基线），且所有测试点反号列=0、λ_relmax≤1e-5。",
+  "risk": "1) 编译器浮点代数优化陷阱：bisheng 编译器在默认开启 -ffast-math / -funsafe-math-optimizations 时，可能将 (d[j] - d_origin) - tau 自动结合优化回 d[j] - (d_origin + tau) 从而使防止相消的移位失效；必须在关键差值变量（如 d_shift = d[j] - d_origin）上使用 volatile float 修饰或内联汇编屏障阻断结合律优化。2) 极近距离除零/Log 奇异陷阱：当 |d_j - d_i| 或 |delta_mat[j][i]| 接近 FLT_MIN 时，logf 会产生 -INF；需加下界保护 fmaxf(fabsf(val), 1e-37f)。3) 寄存器与栈空间限制：delta_mat[j][i] 若在栈上全量分配 k*k 个 float（k<=128 时为 64KB）会撑爆 AIV 标量栈，必须复用 TfCtx 中已有的临时段或采用两遍扫描法（第一遍求全部根 lambda_i 及对应原点偏移 tau_i、origin_i，第二遍在计算第 j 行时即时用 (d[j] - d[origin_i]) - tau_i 恢复精确 delta_{j,i}），实现 O(k) 标量空间占用，零新增 UB/GM 开销。",
+  "ok": true,
+  "_model": "deepseek-v4.1-flash+gemini-4-argon-contributor",
+  "_draft_direction": "实现真正的 n>128 GM 路径，而不是只放开守卫：在 submit/code/op_kernel/linalg_eigh.cpp 的 KernelLinalgEigh<DT_A>::Process() 中新增/改写 n>128 分支，复用现有 TfCtx GM 段容器，但把 tA/tQ 也纳入每核 workspace 切片，避免 n=200/256 时 2*n*n*4 超 UB；重算 wsSlots、m1Floats、iFloats，使 n>128 进入 dstedc 分治链而非占位 return。在 submit/code/op_host/linalg_eigh.cpp 的 Tiling",
+  "_ms": 106896,
+  "_attempt": 1
+ },
+ "critiques": {
+  "deepseek-v4.1-flash": {
+   "ok": true,
+   "text": "",
+   "verdict": "UNKNOWN",
+   "err": null
+  },
+  "claude-haiku-5-5": {
+   "ok": true,
+   "text": "**缺陷：**\n\n1. **根因未经验证。** 方案断言 pr_V 跌落来自 `d_j - λ_i` 的灾难性相消，但没有给出任何中间量诊断（如簇间距、δ 的相对误差、正交性残差）。已知现状提到平台 bf16 中间精度，它同样可能导致 0.93 左右的精度，方案没有排除这一解释。\n2. **平台与本地的差距未被纳入判据。** 验收只看本地仿真的 pr_V≥0.999。但平台真机比本地严苛 2~4 倍，本地达标不能推出平台通过。\n3. **共享路径风险。** 改动落在 `DstedcMerge` 和 `SecularSolve`，这些函数同时服务 n=25/50。n=50 当前为 0.9997，余量很小，方案只声明\"必须保持\"，没有给出回退或隔离手段。\n4. **性能与标量开销未评估。** 每个 j 都要对 k 个根做 logf/expf，并做两遍扫描重算 δ，合并阶段复杂度约 O(k²) 的超越函数调用，n=128 时尚未评估是否拖慢整体。\n5. **编译器假设不可靠。** 方案称默认 `-ffast-math` 会破坏移位结合律，但没有给出编译选项依据。`volatile` 能强制中间结果落地，却不能阻止编译器对表达式做其他重排，所以\"防相消\"的保障并不牢固。\n6. **公式索引需核对。** `v_j` 的乘积应为 `∏_i |λ_i − d_j| / ∏_{i≠j}|d_i − d_j|`，而方案写成 `delta_mat[j][i]` 的行列语义，容易在实现中出错，且 sign(z_j) 的来源未说明。\n\n**是否值得执行：** 不值得，直接执行的收益与风险不匹配。建议先做一次低成本诊断（对比 FP32 与 bf16 中间精度下的 pr_V，并测量相邻特征值间距），确认根因后再决定是否改动合并路径。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  },
+  "glm-5.3-flash": {
+   "ok": true,
+   "text": "**具体缺陷：**\n\n1. **两遍扫描“恢复”公式不消除相消**：risk 3 给出的恢复式 `(d[j] - d[origin_i]) - tau_i` 本身仍是两步 FP32 减法链，与第 1 点承诺的“严禁反算 delta”自相矛盾——第二个减法照样可能相消，v_j/delta 的除法依然失真，精度提升的核心论据不成立。\n2. **-ffast-math 假设未经核实**：方案断言编译器默认开启该优化，但未给出当前构建 flags 的验证步骤；若实际未开启，volatile/汇编屏障属 speculative churn，可能引入 stack spills 反伤 n=25/50 基线。\n3. **验收只做本地仿真**：已知现状明确“本地全绿≠平台通过”（bf16 中间精度 + 24 核切片比本地严苛 2~4×），log 域 expf(0.5*(…)) 的还原精度在 bf16 路径上的表现完全没有岗位风险评估。\n\n**被执行价值判断**：方向上严格回归 n≤128 精度修复、不触碰 Host/workspace/分支结构，符合硬性锁定；不涉已否证族；单点标量修改、50 次提交预算内可控。缺陷 1 是方案内部逻辑漏洞，需在执行前强制改为单遍精确距离维护（直接维护 delta 数组随 tau 增量更新，第 1 点原方案本身已具备），缺陷 2 需先 grep 实际编译 flags。\n\n结论：可执行，但须先修正缺陷 1 的矛盾实现路径。\n\nVERDICT=PASS",
+   "verdict": "PASS",
+   "err": null
+  },
+  "gpt-6-luna": {
+   "ok": true,
+   "text": "- **优先级错位**：方案只修 n=64/128，却锁死 `wsSlots/iFloats` 和分支；这无法解决 n=256/200 当前跳过导致的 0 分，且 n=200 的特征值错误也不是修向量能解决的。\n- **公式适用条件未交代**：Gu–Eisenstat 重算依赖同一未 deflate 的秩一问题、极点与根正确映射。方案未说明分治合并中的 deflation、排序及 rho 符号如何处理，直接套公式可能算错增广向量；`1e-37` 下限还会改变极小间距对应的结果。\n- **验收不足**：本地全绿不代表平台真机通过，方案没有覆盖已知的 bf16 中间精度与并行切片风险。\n\n**不值得按此方案执行**：方向未解决主要零分问题，数值修复也缺少适用条件论证。\n\nVERDICT=REJECT",
+   "verdict": "REJECT",
+   "err": null
+  }
+ },
+ "adjudication": {
+  "passed": true,
+  "npass": 1,
+  "nreject": 2,
+  "votes": [
+   "UNKNOWN",
+   "REJECT",
+   "PASS",
+   "REJECT"
+  ],
+  "reviewer": "gemini-4-argon-contributor",
+  "verdict": "REJECT",
+  "constraints": "必须锁定唯一验收目标 `n=100 batch=1 uplo=0 seed=12345`（确保 `pr_V=1.000000`、`反号列=0/100`）并纳入回归命令; 定位并修复符号翻转生成点（重点排查 `M1DDlartg`@L396-L407 中当 `f.hi == 0.0f && f.lo != 0.0f` 时丢失 `f.lo` 符号的 TwoFloat 边界缺陷，以及 `M1DDlaed1`→`dlaed3`→`M1DBacktransform` 链路中的符号确定逻辑）; 严禁在 TwoFloat 扩展精度框架（`M1DDlaed*`）中盲目降级塞入 FP32 `logf`/`expf` 重算或使用 `(d[j]-d[origin_i])-tau_i` 二次减法反算",
+  "reason": "gemini REJECT: 方案完全偏离本轮唯一硬验收目标（未覆盖 `n=100` 第99列整列反号的符号源修复），且无视现有代码已采用 `TwoFloat` 扩展精度（`M1DDlaed1`@L2048）的事实，拟议的 FP32 对数域重算与两遍扫描反算不仅自相矛盾，还会导致精度退化并破坏现有符号。",
+  "advisory": true,
+  "block_reason": "方案完全偏离本轮唯一硬验收目标（未覆盖 `n=100` 第99列整列反号的符号源修复），且无视现有代码已采用 `TwoFloat` 扩展精度（`M1DDlaed1`@L2048）的事实，拟议的 FP32 对数域重算与两遍扫描反算不仅自相矛盾，还会导致精度退化并破坏现有符号。"
+ },
+ "blocked_by": null,
+ "snapshot": "/home/wzh/go/cannjudge/eigh/work/nightly/rounds/round-29-pre",
+ "exec": {
+  "sid": "session-6bbc26fe-6522-445d-a8ab-1d906cdab2e8",
+  "settled": true,
+  "waited_s": 102,
+  "report": "已先通读 `work/nightly/briefs/round-29.md` 全文，并按要求读取了 kernel 与 host 文件。**未修改代码，也未创建备份**：本轮指定的久期方程/Gu–Eisenstat 精度方向已在台账中列为已尝试方向（`dstedc-secular-gu-eisenstat-precision`：R23、R24；相关 `slaed4` 方向：R27、R28），任务书又明确禁止重复；此外，任务书要求若无法反证审核对 TwoFloat、差值恢复及公式适用条件的反对意见，就应停手。当前没有足够依据安全反证，因此按要求停止，结论是**需要更强定位手段**。停止前运行了指定基准仿真：`n=100, batch=1, uplo=0, seed=12345`，结果 `pr_V=0.990100`、`mism=99/10000`、`反号列=1/100`、`pr_w=1.000000`、`λ_relmax=2.816e-07`，未达到三项硬判据；由于未改代码，没有继续运行改后验收。"
+ },
+ "verify": {
+  "ok": true,
+  "sims": [
+   [
+    16,
+    true
+   ],
+   [
+    15,
+    true
+   ],
+   [
+    50,
+    true
+   ],
+   [
+    64,
+    true
+   ],
+   [
+    128,
+    true
+   ]
+  ],
+  "syntax_ok": true
+ },
+ "changed": false,
+ "verdict": "no-change"
+}

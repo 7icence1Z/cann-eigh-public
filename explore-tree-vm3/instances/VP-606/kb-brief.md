@@ -1,0 +1,5 @@
+### 记忆库对照（cann-kb · 自动注入，勿手改）
+- **已知**：`wave:W27:VP-654` 删 7 处 PRINTF + 6 处 PipeBarrier<PIPE_ALL>：真机仍 Runtime Error（sid 6ad72f10，c0 RE，其余〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W27:lstsq:w27-l1-dotvec-full` 裁决=采信（info_gain=high）：整段向量化 time -82.5%（c2 -85.8%），但 c2 pr 0.9902→0.7513（树形误差 O(〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W27.json〕；`wave:W27:VP-651` QR 点积整段向量化（mA>=64 用 Mul+ReduceSum）：真机 time 555,540→97,078µs（-82.5%，c2 -85.8%、c5 〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕
+- **已排除（24h 内不要再试）**：`wave:W24:VP-603` V240 Axpy 向量化（+ubV[0,j) 清零）移植到 V228：编译 rc=0，solution+residuals dump 与 V228 逐位相同（〔/home/wzh/go/cannjudge/lstsq/explore/acs/facts.jsonl〕；`wave:W27:lstsq:w27-l4-barrier` 裁决=驳回（info_gain=high）：删 7 处 PRINTF + 6 处 PipeBarrier 仍 RE ⇒ PRINTF 不是简单屏障；下一步：删 〔/home/wzh/go/cannjudge/lstsq/explore/acs/master-W27.json〕；`lstsq:refuted-storage-medium-routes` 已排除：UB 常驻缓存、VB 行 DMA、ZB 列 DMA 三条优化单次访问路线（在 eigh 上实测均负收益）；真机瓶颈是标量访存次数，应做算法级重组减少调用〔Desktop/CANNJudge-总库/01-核心资产/lstsq工程/notes/lstsq-循环优化-下会话启动-20261017.md〕
+- **未测**：（无命中）
+- 库规模：309 卡 / 106 边

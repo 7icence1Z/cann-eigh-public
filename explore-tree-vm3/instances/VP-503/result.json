@@ -1,0 +1,51 @@
+{
+  "vp": "VP-503",
+  "verdict": "FAIL",
+  "evidence": [
+    "J1 build: g++ -std=c++17 -O2 -ffp-contract=off -fno-fast-math -Wall -Wextra evidence/lapack_order.cpp -o /tmp/vm3-VP-503-lapack-order/lapack_order -> rc=0, 0 warnings (evidence/build.log 空)",
+    "J1 K0 == 当前 kernel 顺序: 去注释/空行并把 d.A->A 归一化后，KernelK0 与 instances/VP-206/evidence/replica.cpp::ReplicateKernel 语句序列 66/66 完全相同，仅签名/类型 3 行不同 (evidence/k0_vs_replica_diff.txt)",
+    "J1 K1 == 独立实现的 G3: 164 数据集 x 3 cond 上 k1_vs_g3_max_rel = 0.000e+00（逐位相同）=> 移植无实现偏差；该列仅作构造性检查，不作 golden 证据",
+    "J2 cond=1e3 (golden=G1 f64 SVD, 容差 1e-4+1e-4|g|): K0 nk-1 rel mean 1.003e-04 / median 1.239e-05 / max 5.899e-03, margin mean 0.772 / max 43.85, nk-1 超容差 13/164, 匹配 22906/25572; K1 rel mean 4.090e-04 / median 3.508e-05 / max 4.607e-02, margin mean 2.373 / max 192.41, 超容差 47/164, 匹配 18080/25572 (evidence/match_table_cond1e3.md)",
+    "J2 golden=G2 (f64 QR) 给出与 G1 完全相同的统计（nk-1 处 f32 误差远大于两种 f64 算法差异），参照系稳健",
+    "J2 golden=G3 (f32 朴素, 与 K1 同构): K1 匹配 25572/25572 (误差 0)，K0 匹配 17743/25572 => K1 对 G3 的优势是循环论证，不构成『更接近 golden』的证据",
+    "J2 6 组 shape 逐表 (m/n/k/b, nk-1 rel 中位数, margin max, 失配元素数) 见 evidence/match_table_cond1e3.md 与 ablation_cond1e3.md；例: S3_t3072 (512x256x4x3) K0 rel 2.158e-05/mism 1695/12288, K1 rel 7.830e-05/mism 4070/12288",
+    "J2 条件数敏感性: cond=100 K0 rel 5.369e-06 / margin 0.040 / 失配 101, K1 1.349e-05 / 0.113 / 578; cond=10 两者失配均 0/25572 (K0 rel 1.037e-06, K1 4.688e-06)",
+    "J3 evidence/diff_draft.patch: hunks=3 (+25/-27)，对应 kernel work/W16-V70-normV/code/op_kernel/linalg_lstsq.cpp 行 182-197（去 tsum_add + dlarfg beta/tau、v 不单位化）、216-220（A 列 plain sdot + w=tau*w）、237-241（B 列同）；patch -p1 --dry-run rc=0 且实打 rc=0；仅改 /tmp 副本，未动 submit/ 与 code/",
+    "J4 判定: K1 在 nk-1 更优的数据集仅 44/164 (cond=1e3)、21/164 (cond=100)、41/164 (cond=10)；平均 rel 误差 x2.5~4.5、失配元素 x2.8 (1e3) / x5.7 (100) => nk-1 误差上升，假设被否证",
+    "J4 死因 (2x2 消融, vs G1, cond=1e3): K0 1.003e-04/2666失配 -> V1 只去补偿 3.810e-04/7644 -> V2 只换 dlarfg tau 形式 1.012e-04/2827 -> K1 两者都改 4.090e-04/7492；去补偿是主因，tau/v 形式近中性 (+0.9% rel) (evidence/ablation_cond1e3.md)",
+    "J2/J4 复现: /tmp/vm3-VP-503-lapack-order/lapack_order --out=raw_cond1e3.json --cond=1e3 1 20261017 42 7 (约 30s) + python3 evidence/analyze.py <json> cond1e3 + python3 evidence/analyze_ablation.py <json>.ablation.json cond1e3",
+    "VP-501 golden 未就绪 (instances/VP-501 仅有 task-brief/goal-card/logs，无 result.json/evidence)；G1/G2/G3 由本实例按 VP-501 判据定义自行复刻，已在 evidence/report.md §0 标注"
+  ],
+  "artifacts": [
+    "instances/VP-503/evidence/report.md",
+    "instances/VP-503/evidence/lapack_order.cpp",
+    "instances/VP-503/evidence/analyze.py",
+    "instances/VP-503/evidence/analyze_ablation.py",
+    "instances/VP-503/evidence/make_patch.py",
+    "instances/VP-503/evidence/diff_draft.patch",
+    "instances/VP-503/evidence/match_table_cond1e3.json",
+    "instances/VP-503/evidence/match_table_cond1e3.md",
+    "instances/VP-503/evidence/match_table_cond100.md",
+    "instances/VP-503/evidence/match_table_cond10.md",
+    "instances/VP-503/evidence/ablation_cond1e3.md",
+    "instances/VP-503/evidence/ablation_cond100.md",
+    "instances/VP-503/evidence/ablation_cond10.md",
+    "instances/VP-503/evidence/raw_cond1e3.json",
+    "instances/VP-503/evidence/raw_cond1e3.json.ablation.json",
+    "instances/VP-503/evidence/raw_cond100.json",
+    "instances/VP-503/evidence/raw_cond10.json",
+    "instances/VP-503/evidence/run_cond1e3.log",
+    "instances/VP-503/evidence/k0_vs_replica_diff.txt",
+    "instances/VP-503/notes.md"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "J1-J4 全部执行完毕。J4 判定 = K1 使 nk-1 误差上升（对唯一非循环的 G1/G2 参照），死因 = 去 tsum_add 补偿（消融量化：rel x2.6~4.6、失配元素 x2.9~7），dlarfg 的 tau/不单位化 v 形式近中性 => 假设被否证，verdict=FAIL。K1 仅在与其同构的 G3 上误差为 0，属循环论证。零额度、未调模型通道、未提交平台、未改 submit/ 与 code/。",
+  "exploration": {
+    "node_id": "g03-lapack-order",
+    "parent": "n-qr-err",
+    "status": "dead_end",
+    "summary": "去掉 tsum_add 补偿的朴素 LAPACK 顺序（K1）使 nk-1 误差 x2.6~4.6 变差、失配元素 x2.9~7（对 f64 golden） ｜死因：当前 kernel 的 TwoSum 补偿是有效精度来源，朴素顺序更差；但该判定同样建立在 f64 参照系上，需用 f32 sgels 重判（VP-510）",
+    "card": "explore/lstsq/g03-lapack-order.md"
+  },
+  "node_id": "g03-lapack-order"
+}

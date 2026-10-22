@@ -1,0 +1,30 @@
+===== 2026-10-18T21:58:48+08:00 dispatch VP-102 =====
+已完成 VP-102 的只读复核，`result.json` 已落盘（合法 JSON，8 条证据 / 8 个 artifact 全部存在）。
+
+## 结论：**FAIL**
+
+**决定性理由（J1 单变量不成立）**
+
+`diff -ru submit/code work/W13-V43-unroll4/code` 虽然只命中 **1 个 hunk**（`op_kernel/linalg_lstsq.cpp @@ -87,13 +87,14 @@`），但这一 hunk 里塞了 **两个语义变量**：
+
+1. batch 循环四段展开 + 尾部 `for(b=4..)`（设计声称的改动）；
+2. `if (blk != 0u) { return; }` 取代原来的 `if (blk >= mUsed) return;` 与 `for (b=blk; b<mBatch; b+=mUsed)` —— **并行度从 mUsed=4 核降到 1 核**（第 90 行，第 96 行为尾部循环）。
+
+**其余判据均通过**
+
+| 判据 | 结果 |
+|---|---|
+| J2 编译门禁 | rc=0（`--build-only`，KERNEL_SRC 指向变体） |
+| J3 行为 | `--m=32 --n=16 --k=4 --batch=4 --cores=4` → `bad_sol=0 bad_res=0 PASS`（两跑 1331.6/1647.1 ms）；`--batch=6` 也 PASS |
+| J3 预期行为自证 | /tmp 探针删掉尾部循环跑 batch=6 ⇒ `bad_sol=128 = (6-4)*16*4`，证明 harness 的 `bad_sol` 就是"未写元素数"，本变体因保留尾部循环故不漏写 |
+| J4 上界 | 14 项全 `max_idx <= cap`（ubSol 63<=64、mWs 4607<=5120、mAinGm 2047<=2048、mBinGm 511<=512） |
+
+**J5 判读**：submit 基线 431.8 ms vs 变体 1331.6/1647.1 ms（3.1–3.8x）。因此若真机 pr 变差，先归因于"4 核→1 核"而非循环展开；若 pr 接近或变好，变量仍非单，同样无法认定"编译器代码生成是根因"。**该变体在设计上无法回答这一根因问题**——要满足单变量，应保留 `blk` 步进多核映射，只做展开（或另跑"仅展开+多核"对照）。
+
+产物：
+- `/home/wzh/go/verimode3/instances/VP-102/result.json`
+- `/home/wzh/go/verimode3/instances/VP-102/evidence/`（J1_diff / J2_build / J3 三份日志 / J4_bounds / J5 两份对照）
+- `/home/wzh/go/verimode3/instances/VP-102/notes.md`
+
+纪律核对：未调用任何提交接口；`work/` 与 `submit/` 在复核期间零改动（`find -newermt` 为空）；所有构建/探针均在 `/tmp/vm3-VP-102-*` 下；未触碰其它实例目录；`STOP` 文件始终不存在。
+===== 2026-10-18T22:00:50+08:00 exit rc=0 =====

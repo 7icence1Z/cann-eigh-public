@@ -1,0 +1,125 @@
+61a62
+>     int64_t blkRows = 0;                // [W24-VP608] AB 行块行数（0 ⇒ 逐行退化）
+2416,2426c2417,2440
+<         // ① acc 遍历：逐行 DMA（读 [beg, n) 区间）
+<         for (int64_t i = 0; i < act; ++i) {
+<             DataCopyExtParams cpi(1, (uint32_t)(act * 2 * sizeof(float)), 0, 0, 0);
+<             DataCopyPadExtParams<float> pd(false, 0, 0, 0.0f);
+<             DataCopyPad(raw[2 * rowBase], gAB[2 * ((beg + i) * n + beg)], cpi, pd);
+<             SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
+<             WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
+<             TwoFloat acc = tf_mk(0.0f);
+<             for (int64_t j = 0; j < act; ++j)
+<                 acc = tf_add(acc, tf_mul(tf_get(cRow, rowBase + j), M1V2(j)));
+<             M1U2_SET(i, tf_mul(acc, beta));
+---
+>         // [W24-VP608] 行块几何：GM 行间隙 (n-act)*8B；UB 每行按 32B 对齐 ⇒ rowSlots 个 TwoFloat。
+>         const int64_t rowBytes   = act * 2 * (int64_t)sizeof(float);
+>         const int64_t rowStrideB = (n - act) * 2 * (int64_t)sizeof(float);
+>         const int64_t rowSlots   = ((rowBytes + 31) / 32 * 32) / (int64_t)sizeof(float) / 2;
+>         int64_t BR = (t.blkRows > 0) ? t.blkRows : 1;
+>         if (BR > act) BR = act;
+>         // ① acc 遍历：[W24-VP608] 按 BR 行块一次连续搬入（原为逐行 ⇒ 1.5n² 次 DMA）。
+>         //    行内 j 升序、行间独立 ⇒ 数值与逐行版逐位一致。
+>         for (int64_t i0 = 0; i0 < act; i0 += BR) {
+>             const int64_t rows = ((act - i0) < BR) ? (act - i0) : BR;
+>             {
+>                 DataCopyExtParams cpi((uint16_t)rows, (uint32_t)rowBytes, (uint32_t)rowStrideB, 0, 0);
+>                 DataCopyPadExtParams<float> pd(false, 0, 0, 0.0f);
+>                 DataCopyPad(raw[2 * rowBase], gAB[2 * ((beg + i0) * n + beg)], cpi, pd);
+>                 SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
+>                 WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
+>             }
+>             for (int64_t r = 0; r < rows; ++r) {
+>                 const int64_t ob = rowBase + r * rowSlots;
+>                 TwoFloat acc = tf_mk(0.0f);
+>                 for (int64_t j = 0; j < act; ++j)
+>                     acc = tf_add(acc, tf_mul(tf_get(cRow, ob + j), M1V2(j)));
+>                 M1U2_SET(i0 + r, tf_mul(acc, beta));
+>             }
+2432,2443c2446,2463
+<         // ② 更新遍历：逐行 DMA（读-改-写）
+<         for (int64_t i = 0; i < act; ++i) {
+<             DataCopyExtParams cpi(1, (uint32_t)(act * 2 * sizeof(float)), 0, 0, 0);
+<             DataCopyPadExtParams<float> pd(false, 0, 0, 0.0f);
+<             DataCopyPad(raw[2 * rowBase], gAB[2 * ((beg + i) * n + beg)], cpi, pd);
+<             SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
+<             WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
+<             for (int64_t j = 0; j < act; ++j) {
+<                 TwoFloat cur = tf_get(cRow, rowBase + j);
+<                 TwoFloat d1  = tf_mul(M1U2(i), M1V2(j));
+<                 TwoFloat d2  = tf_mul(M1V2(i), M1U2(j));
+<                 tf_set(cRow, rowBase + j, tf_sub(cur, tf_add(d1, d2)));
+---
+>         // ② 更新遍历：[W24-VP608] 块读 - 块内改 - 块写（原为逐行读+写 ⇒ 2·1.5n² 次 DMA）。
+>         for (int64_t i0 = 0; i0 < act; i0 += BR) {
+>             const int64_t rows = ((act - i0) < BR) ? (act - i0) : BR;
+>             {
+>                 DataCopyExtParams cpi((uint16_t)rows, (uint32_t)rowBytes, (uint32_t)rowStrideB, 0, 0);
+>                 DataCopyPadExtParams<float> pd(false, 0, 0, 0.0f);
+>                 DataCopyPad(raw[2 * rowBase], gAB[2 * ((beg + i0) * n + beg)], cpi, pd);
+>                 SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
+>                 WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
+>             }
+>             for (int64_t r = 0; r < rows; ++r) {
+>                 const int64_t ob = rowBase + r * rowSlots;
+>                 for (int64_t j = 0; j < act; ++j) {
+>                     TwoFloat cur = tf_get(cRow, ob + j);
+>                     TwoFloat d1  = tf_mul(M1U2(i0 + r), M1V2(j));
+>                     TwoFloat d2  = tf_mul(M1V2(i0 + r), M1U2(j));
+>                     tf_set(cRow, ob + j, tf_sub(cur, tf_add(d1, d2)));
+>                 }
+2447,2448c2467,2469
+<             DataCopyExtParams cpo(1, (uint32_t)(act * 2 * sizeof(float)), 0, 0, 0);
+<             DataCopyPad(gAB[2 * ((beg + i) * n + beg)], raw[2 * rowBase], cpo);
+---
+>             // UB 侧相邻行紧邻（rowSlots 已含 32B 对齐垫）；GM 侧行间隙 rowStrideB 字节。
+>             DataCopyExtParams cpo((uint16_t)rows, (uint32_t)rowBytes, 0, (uint32_t)rowStrideB, 0);
+>             DataCopyPad(gAB[2 * ((beg + i0) * n + beg)], raw[2 * rowBase], cpo);
+2849c2870,2871
+<     const int64_t aRows = (n <= 50) ? n : ((n <= 128) ? 16 : 8);
+---
+>     // [W24-VP608] n>128 的 A 搬入/Q 回写行数由 8 提到 32（DMA 次数 25→7 @n=200）。
+>     const int64_t aRows = (n <= 50) ? n : ((n <= 128) ? 16 : 32);
+2850a2873,2874
+>     // [N200OPT] 小段镜像：12n+80 个 TwoFloat（仅 n>128 用）
+>     const int64_t smallFloats = (n > 128) ? (2 * (12 * n + 80)) : 4;
+2853,2855c2877,2899
+<     const int64_t ubFloats = (n <= 50) ? (2 * n * n + n + m1Floats)
+<                                        : (n * n + aRows * n + n + m1Floats);
+<     if (ubFloats * 4 + iFloats * 4 > (int64_t)EIGH_UB_USABLE) {
+---
+>     // [W24-VP608] AB 行块行数：每行 n*2 floats（TwoFloat 的 n 列）。单块缓冲与 bkt 缓冲
+>     //   分时复用同一 TBuf（tridiag 阶段不用 bkt，bkt 阶段不用 AB），故取两者最大值。
+>     //   预算 = EIGH_UB_USABLE − (tI + tw + tM1 + tQ + tA + tSmall)，向下取整到 8 的倍数。
+>     int64_t blkRows = 0;
+>     int64_t tBktFloats = bktFloats;
+>     if (n > 128) {
+>         const int64_t reservedB = iFloats * 4 + n * 4 + m1Floats * 4 + 16 * 4
+>                                 + aRows * n * 4 + smallFloats * 4;
+>         const int64_t availB = (int64_t)EIGH_UB_USABLE - reservedB;
+>         blkRows = (availB > 0) ? (availB / (n * 2 * 4)) : 0;
+>         if (blkRows > n) blkRows = n;
+>         blkRows = blkRows / 8 * 8;
+>         const int64_t blkFloats = blkRows * n * 2;
+>         if (blkFloats > tBktFloats) tBktFloats = blkFloats;
+>     }
+>     // [W24-VP608] 守护改为按实际 InitBuffer 核算：n>128 时 Q 已在 GM，
+>     //   不再按 n² 计（旧式 n² + … 在 n=256 时虚报 271KB ⇒ 无条件 return）。
+>     const int64_t ubFloats = (n <= 50)
+>         ? (2 * n * n + n + m1Floats + iFloats)
+>         : (n <= 128)
+>             ? (n * n + aRows * n + n + m1Floats + iFloats)
+>             : (aRows * n + tBktFloats + smallFloats + n + m1Floats + 16 + iFloats);
+>     if (ubFloats * 4 > (int64_t)EIGH_UB_USABLE) {
+2900,2902c2944,2945
+<     pipe.InitBuffer(tBkt, bktFloats * sizeof(float));
+<     // [N200OPT] 小段镜像：12n+80 个 TwoFloat（仅 n>128 用）
+<     const int64_t smallFloats = (n > 128) ? (2 * (12 * n + 80)) : 4;
+---
+>     // [W24-VP608] tBkt 兼作 AB 行块缓冲（blkRows × n × 2 floats），两者分时复用。
+>     pipe.InitBuffer(tBkt, tBktFloats * sizeof(float));
+3048c3091
+<             TfCtx tGm{nullptr, ws, (n > 128) ? &Bkt : nullptr, nullptr, 0, 0};
+---
+>             TfCtx tGm{nullptr, ws, (n > 128) ? &Bkt : nullptr, nullptr, 0, 0, blkRows};

@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""build_kb.py — 把 P1 结论卡 + P2 边构建成独立检索库（不污染 Reasonix 原生记忆索引）
+
+产出：~/go/cann-kb/kb.json
+- cards: 146+ 张卡（含 campaign/status/refs/transfer）
+- edges: P2 边（邻接表）
+- vocab/idf/vectors: 稀疏 TF-IDF 向量（字符 bigram + 英文 token，零依赖）
+
+为什么不用原生记忆索引：146 张卡进 memory 会让每轮系统提示的索引膨胀数倍；
+独立 KB 只在需要时检索。
+"""
+import json
+import math
+import os
+import re
+import sys
+from collections import Counter
+
+DESKTOP = "/mnt/c/Users/汪子恒/Desktop"
+P1 = os.path.join(DESKTOP, "CANN探索树-P1")
+P2 = os.path.join(DESKTOP, "CANN探索树-P2")
+OUT = os.path.expanduser("~/go/cann-kb")
+
+CJK = re.compile(r"[\u4e00-\u9fff]")
+
+
+def tokenize(text):
+    """中文按字符 bigram，英文/数字/标识符按词；与 memory-map 的零依赖口径一致。"""
+    text = str(text).lower()
+    toks = []
+    for m in re.finditer(r"[a-z_][a-z0-9_.:/+-]{1,}|[0-9]+(?:\.[0-9]+)?", text):
+        toks.append(m.group(0))
+    cjk = "".join(CJK.findall(text))
+    for i in range(max(0, len(cjk) - 1)):
+        toks.append(cjk[i:i + 2])
+    return toks
+
+
+def card_text(c):
+    parts = [c.get("campaign", ""), c.get("kind", ""), c.get("claim", "")]
+    parts += [str(x) for x in (c.get("evidence") or [])]
+    if c.get("transfer"):
+        parts.append(json.dumps(c["transfer"], ensure_ascii=False))
+    return " ".join(parts)
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    cards = [json.loads(l) for l in open(os.path.join(P1, "cards.jsonl"), encoding="utf-8")]
+    edges = []
+    ep = os.path.join(P2, "edges.jsonl")
+    if os.path.exists(ep):
+        edges = [json.loads(l) for l in open(ep, encoding="utf-8")]
+
+    docs = [tokenize(card_text(c)) for c in cards]
+    df = Counter()
+    for d in docs:
+        for t in set(d):
+            df[t] += 1
+    N = len(docs)
+    idf = {t: math.log((N + 1) / (1 + n)) + 1.0 for t, n in df.items()}
+
+    vectors = []
+    for d in docs:
+        tf = Counter(d)
+        v = {t: (1.0 + math.log(n)) * idf.get(t, 1.0) for t, n in tf.items()}
+        norm = math.sqrt(sum(x * x for x in v.values())) or 1.0
+        vectors.append({t: x / norm for t, x in v.items()})
+
+    adj = {}
+    for e in edges:
+        adj.setdefault(e["from"], []).append({"to": e["to"], "kind": e["kind"], "reason": e.get("reason", "")})
+        adj.setdefault(e["to"], []).append({"to": e["from"], "kind": e["kind"], "reason": e.get("reason", ""), "reverse": True})
+
+    kb = {
+        "meta": {"cards": len(cards), "edges": len(edges), "idf_terms": len(idf),
+                 "source_p1": os.path.join(P1, "cards.jsonl"), "source_p2": ep},
+        "cards": cards,
+        "edges": edges,
+        "adj": adj,
+        "idf": idf,
+        "vectors": vectors,
+    }
+    p = os.path.join(OUT, "kb.json")
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(kb, f, ensure_ascii=False)
+    print(json.dumps({"out": p, "bytes": os.path.getsize(p), "cards": len(cards),
+                      "edges": len(edges), "terms": len(idf)}, ensure_ascii=False, indent=1))
+
+
+if __name__ == "__main__":
+    main()

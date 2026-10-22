@@ -1,0 +1,48 @@
+{
+  "vp": "VP-309",
+  "verdict": "PASS",
+  "evidence": [
+    "J1 C values reused read-only from instances/VP-209/evidence/c0.json..c8.json (bit-exact f32 replica, batch b3): C_lastlast = c0 +0.766981244 / c1 -0.535517752 / c6 +0.851926863 / c8 +0.271971345; R_nn = -0.01/+0.01/+0.01/+0.01 => |C/R| = 76.698 / 53.552 / 85.193 / 27.197",
+    "J1 total elements N = n*k*batch (solution array, k=4, batch=4): c0 (32,16,4,4) N=256; c1 (192,96,4,4) N=1536; c6 (32,16,4,4) N=256; c8 (768,384,4,4) N=6144",
+    "J1 pr read-only from /home/wzh/go/cannjudge/lstsq/trial-ledger.jsonl L104 (W16-baseline-via-shared-cookie, 2026-10-19T09:02) and L101 (W16-V70-normV): both give c0=1, c1=0, c6=0, c8=0 => pr vector [1.0, 0, 0, 0]",
+    "J1 N and pr=matched/total cross-validated on the platform itself via single-slot probe ledger L92 (V61 last-slot=0): c0 0.984375=252/256, c1 0.998047=1533/1536, c6 0.984375=252/256, c8 0.999674=6142/6144 (denominators m*k*batch would give 0.499 for c1 and are excluded)",
+    "J2 Spearman(|C/R|, pr) = +0.258199 over n=4 (Pearson r = +0.411098); tie-corrected exact permutation over all 24 orderings: 24/24 reach |rho| >= observed => two-sided p = 1.000; attainable |rho| range under the tied pr vector is [0.258199, 0.774597], i.e. the observed rho is the MINIMUM possible => no usable monotone signal (not a significance claim: n=4)",
+    "J2 identical rho for |C| alone (+0.258199) and for mismatch fraction 1-pr (-0.258199); inside the failing set |C/R| spans 27.20..85.19 (3.13x) with exactly zero pr variation",
+    "J2 replica fidelity (evidence/cross_case.cpp, VP-206 arithmetic order, zero real-machine): correct algorithm scores pr = 1.000000 on all four cases against Xgold.f64 under |d| <= 1e-4+1e-4*|gold| (worst relative error 0) => the same source is numerically clean on CPU, so the device pr=0 cannot be a value-magnitude effect",
+    "J3 model M1 (value-level): setting C[n-1][k-1]=0 changes exactly 4 solution elements (1 per batch) => predicted pr = c0 0.984375, c1 0.997396, c6 0.984375, c8 0.999349 (4 separate cross_case runs on /tmp/vm3-VP-209-cand/d_c0,d_c1,d_c6,d_c8; exact argv in the commands line); applied to the device baseline pr (1,0,0,0) that yields delta = c0 -0.015625, c1 0, c6 0, c8 0, ranking |delta| c0 > c1 > c6 > c8",
+    "J3 model M2 (VP-209 'zeroing removes the poison'): delta ranking c8 (+0.999349) > c1 (+0.997396) > c6 (+0.984375) > c0 (-0.015625) — opposite end ordering from M1, so the two models are separated by c0 and c8 rather than by any magnitude gradient",
+    "J3 VP-302 alignment (posts differ on disk): instances/VP-302/evidence/pred_table.json twelve_case_table agrees cell-for-cell — my M2/replica column {c0 1->0.984375, c1 1->0.997396, c6 1->0.984375, c8 1->0.999349} = VP-302's replica-scale delta, and my M1 device column {c0 0.984375, c1 0, c6 0, c8 0} = VP-302's delta-anchored pr_after_pred exactly; VP-302's j5_decision makes the same quantitative point ('c6/c8 >= 0.98' is unreachable by pure C zeroing, delta=0 once the baseline pr is 0)",
+    "J4 counterexample 1: c0 has |C/R| = 76.698 (2nd largest of 4) yet pr = 1.0, while c1 has |C/R| = 53.552 (smaller) yet pr = 0 — monotonicity violated in the strongest direction (sign reversal, not noise)",
+    "J4 counterexample 2: c6 (|C/R| = 85.193, largest) and c8 (27.197, smallest) share pr = 0 exactly, i.e. a 3.13x magnitude spread maps to zero pr spread; pr is bimodal {1.0, 0} so no magnitude axis can be linearly responsible",
+    "J4 explanation: the propagation bound kills the idea — 4 changed slots out of N caps |delta_pr| at 4/N = 1/(n*k) <= 0.015625 (64x smaller than the observed 1.0 gap); VP-209's delta_max/|x| <= 9.3e-10 shows C[n-1][k-1] cannot influence the other rows; C is 100x smaller in magnitude than the correct x, so it never falls inside the 1e-4+1e-4|x| band for any case; and V61/V62 (last slot 0 vs 1.0) give bit-identical pr on all 12 cases => the platform records only 'slot inside/outside tolerance', never the magnitude",
+    "J4 validation of the element-count model: predicted pr(C->0) matches the two on-platform single-slot probes to +0/+1/+0/+2 elements (c0 252/256 exact, c1 1533 vs 1532, c6 252/256 exact, c8 6142 vs 6140) => the pr=0 gap requires whole-vector corruption (>=1536 wrong elements on c1), which a single value cannot produce",
+    "J5 recommendation: next shot should use c0 as the sensitivity standard (base pr=1.0, a single-slot poison must show exactly 252/256=0.984375, one-sided 0.015625 signal = 24x c8's) plus c6 as the write-back discriminator (same n*k=64, base pr=0; value-level zeroing predicts it stays 0, so c6 >= 0.98 would mean the edit acted as a write-back/control-flow repair, i.e. the n02a control of VP-302); drop c8 (signal 0.000651, indistinguishable from noise); c2 (pr=0.7516=2309/3072, graded) is the only partial-credit case but its shape is UNKNOWN so its use stays qualitative",
+    "commands: g++ -std=c++17 -O2 -ffp-contract=off -fno-fast-math -o /tmp/vm3-VP-309-work/cross_case /tmp/vm3-VP-309-work/cross_case.cpp ; /tmp/vm3-VP-309-work/cross_case --dir=/tmp/vm3-VP-209-cand/d_c0 --m=32 --n=16 --k=4 --batch=4 --tag=c0 (c1 --m=192 --n=96 ; c6 --m=32 --n=16 ; c8 --m=768 --n=384) ; python3 /tmp/vm3-VP-309-work/analyze.py ; python3 /tmp/vm3-VP-309-work/print_summary.py; python3 -m json.tool instances/VP-309/evidence/cross_case.json => VALID",
+    "scope/compliance: zero real-machine quota, no submission script/endpoint called; writes only instances/VP-309/, /tmp/vm3-VP-309-* and the protocol-mandated card explore/lstsq/n09-cross-case.md; VP-209 evidence and trial-ledger.jsonl read-only"
+  ],
+  "artifacts": [
+    "instances/VP-309/evidence/cross_case.json",
+    "instances/VP-309/evidence/summary.txt",
+    "instances/VP-309/evidence/c0.json",
+    "instances/VP-309/evidence/c1.json",
+    "instances/VP-309/evidence/c6.json",
+    "instances/VP-309/evidence/c8.json",
+    "instances/VP-309/evidence/cross_case.cpp",
+    "instances/VP-309/evidence/analyze.py",
+    "instances/VP-309/evidence/print_summary.py",
+    "instances/VP-309/evidence/pr_table.py",
+    "instances/VP-309/evidence/pr_table.txt",
+    "instances/VP-309/evidence/explore-card-n09-cross-case.md",
+    "instances/VP-309/notes.md",
+    "instances/VP-309/result.json"
+  ],
+  "cost_tokens_est": 0,
+  "notes": "J1-J5 satisfied => PASS, but the hypothesis itself is FALSIFIED (dead_end branch): |C/R| magnitude carries zero monotone information about pr (rho=+0.258 = the minimum attainable under the tied pr vector, exact permutation p=1.0), and a value-level single-slot poison is bounded by |delta_pr| <= 1/(n*k) <= 0.015625, 64x short of the observed 1.0 gap. Replica evidence shows the same source is elementwise correct on CPU (pr=1.0 on all four cases) while the device reports 0 for c1/c6/c8 => the device divergence needs whole-vector corruption (UB/DataCopy/multi-core batch assignment), not a value. Practical fallout for the next shot: use c0 (must become 252/256) + c6 (must jump to >=0.98) as the K3 discriminator, drop c8 (0.000651 signal). Limits: shapes are VP-209's inferred values (validated by V61/V62 pr denominators); c8 has no CPU-sim, its dump uses regenerated per-batch seeds (documented deviation inherited from VP-209); the J3 alignment was re-checked after VP-302 landed its pred_table.json and agrees cell-for-cell (see the J3 alignment evidence line).",
+  "exploration": {
+    "node_id": "n09-cross-case",
+    "parent": "n-k3-c-last",
+    "status": "dead_end",
+    "card": "explore/lstsq/n09-cross-case.md",
+    "summary": "C 量级与 pr 失配无单调关系（rho=+0.258 为可及最小值，p=1.0），单槽毒值上界仅 1/(n*k)<=0.015625，跨不过 1.0 落差；K3 的身份判定只能靠 c0 的 0.984375 指纹或 c6 跳 ≥0.98，c8 信号过小应弃。"
+  }
+}

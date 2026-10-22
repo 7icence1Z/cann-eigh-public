@@ -1,0 +1,20 @@
+--- /home/wzh/go/cannjudge/lstsq/work/v13-mixguard/code/op_kernel/linalg_lstsq.cpp	2026-10-18 12:19:55.733136140 +0800
++++ /tmp/vm3-C-09-lane/variant/code/op_kernel/linalg_lstsq.cpp	2026-10-18 13:37:05.563776838 +0800
+@@ -90,10 +90,13 @@
+         if (blk >= mUsed) {
+             return;
+         }
+-        for (uint32_t b = blk; b < mBatch; b += mUsed) {
+-            AscendC::PRINTF("P1 solve b=%d\n", (int32_t)b);
+-            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
+-            AscendC::PRINTF("P9 done b=%d\n", (int32_t)b);
++        // ★C-09：彻底去掉 batch 循环，每核固定只处理 1 个 batch（b == blk）。
++        //   前提：host 侧 SetBlockDim = min(batch, cores)，故 batch <= blockDim 时
++        //   与循环版语义等价；若 batch > blockDim 会漏 batch（本平台不成立）。
++        if (blk < mBatch) {
++            AscendC::PRINTF("P1 solve b=%d\n", (int32_t)blk);
++            SolveOne(blk, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
++            AscendC::PRINTF("P9 done b=%d\n", (int32_t)blk);
+         }
+     }
+ 

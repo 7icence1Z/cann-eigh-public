@@ -1,0 +1,84 @@
+--- kernel.orig.cpp	2026-10-18 11:03:29.057691859 +0800
++++ lstsq/submit/code/op_kernel/linalg_lstsq.cpp	2026-10-18 11:05:10.336963647 +0800
+@@ -54,7 +54,7 @@
+         //   会重复占用 UB（真机实测 → VECTOR_CORE_EXCEPTION 507035）。
+         const uint32_t R = 8u;
+         AscendC::TPipe pipe;
+-        AscendC::TBuf<AscendC::TPosition::VECCALC> tRow, tT, tCol, tC, tV, tX, tSol;
++        AscendC::TBuf<AscendC::TPosition::VECCALC> tRow, tT, tCol, tC, tV, tX, tSol, tRes;
+         pipe.InitBuffer(tRow, ((R * mN + 7u) & ~7u) * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tT, (alignUp8(R) * mN) * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tCol, mMp * (uint32_t)sizeof(float) + 32u);
+@@ -62,6 +62,8 @@
+         pipe.InitBuffer(tV, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tX, mMp * (uint32_t)sizeof(float) + 32u);
+         pipe.InitBuffer(tSol, (mN * mK + 7u) / 8u * 32u + 32u);
++        // ★L-01：残差连续组装区，容量必须 >= mK（不能用 tV，tV 只有 mMp 个 float）
++        pipe.InitBuffer(tRes, alignUp8(mK) * (uint32_t)sizeof(float) + 32u);
+         AscendC::LocalTensor<float> ubRow = tRow.Get<float>();
+         AscendC::LocalTensor<float> ubT = tT.Get<float>();
+         AscendC::LocalTensor<float> ubCol = tCol.Get<float>();
+@@ -69,6 +71,7 @@
+         AscendC::LocalTensor<float> ubV = tV.Get<float>();
+         AscendC::LocalTensor<float> ubX = tX.Get<float>();
+         AscendC::LocalTensor<float> ubSol = tSol.Get<float>();
++        AscendC::LocalTensor<float> ubRes = tRes.Get<float>();
+ 
+         if (mA == 0x7fffffffu) {   // 运行时不成立：仅用于改变编译布局（稳定性探针）
+             AscendC::PRINTF("P m=%d n=%d k=%d b=%d\n", (int32_t)mA, (int32_t)mN, (int32_t)mK, (int32_t)mBatch);
+@@ -76,7 +79,7 @@
+         const uint32_t cores = (uint32_t)AscendC::GetBlockNum();
+         const uint32_t step = (cores == 0u) ? 1u : cores;
+         for (uint32_t b = (uint32_t)AscendC::GetBlockIdx(); b < mBatch; b += step) {
+-            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol);
++            SolveOne(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol, ubRes);
+         }
+     }
+ 
+@@ -88,7 +91,8 @@
+                                     AscendC::LocalTensor<float> ubC,
+                                     AscendC::LocalTensor<float> ubV,
+                                     AscendC::LocalTensor<float> ubX,
+-                                    AscendC::LocalTensor<float> ubSol) {
++                                    AscendC::LocalTensor<float> ubSol,
++                                    AscendC::LocalTensor<float> ubRes) {
+         const uint32_t R = 8u;   // 转置行块
+         const event_t evR = EVENT_ID0;
+         const event_t evW = EVENT_ID1;
+@@ -288,6 +292,9 @@
+         //   用 AT0/BT0（原始矩阵的列主序副本）逐列累加，不走 QᵀB 尾部公式
+         if (mA > mN) {
+             AscendC::DataCopyExtParams cpCol(1, colBytes, 0, 0, 0);
++            // ★L-01 修法：k 个残差先在 UB 内【连续】组装，循环结束后只做 1 次 DataCopyPad。
++            //   原写法逐元素 DataCopyPad(mResGm[b*k+c]) 在 c>0 时 GM 地址 = 基址 + 4*(b*k+c)，
++            //   多数 c 下非 32B 对齐 → 真机 507035（VECTOR_CORE_EXCEPTION）。
+             for (uint32_t i = mN; i < mA; ++i) {
+                 ubC.SetValue(i, 0.0f);          // ubC 作累加器
+             }
+@@ -314,16 +321,17 @@
+                     const float r = ubCol.GetValue(i) - ubC.GetValue(i);
+                     tsum_add(ss, ssC, r * r);
+                 }
+-                ubV.SetValue(0, ss + ssC);
+-                AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
+-                AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
+-                AscendC::DataCopyExtParams cp1(1, (uint32_t)sizeof(float), 0, 0, 0);
+-                AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK + (uint32_t)c], ubV, cp1);
+-                AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
+-                AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
+-                AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(evM);
+-                AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(evM);
++                ubRes.SetValue((uint32_t)c, ss + ssC);   // 连续组装，不落 GM
+             }
++            // 单次搬运 k 个残差 → mResGm[b*k]（b*k % 8 == 0 时 GM 起点 32B 对齐）
++            AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(evW);
++            AscendC::DataCopyExtParams cpAll(1, mK * (uint32_t)sizeof(float), 0, 0, 0);
++            AscendC::DataCopyPad(mResGm[(uint64_t)b * (uint64_t)mK], ubRes, cpAll);
++            AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(evD);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(evD);
++            AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(evM);
++            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(evM);
+         }
+     }
+ 

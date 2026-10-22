@@ -1,0 +1,28 @@
+===== 2026-10-19T17:10:56+08:00 dispatch VP-301 =====
+## 结论：VP-301 **PASS**（J1–J5 全满足）
+
+`result.json` 已落盘为合法 JSON，verdict=PASS，探索节点 `n01-c-bits` 登记为 done。
+
+### 关键数据（CPU 仿真，b == batch-1 == 3，`CBITS` 行）
+
+| case | shape (m,n,k,batch) | seed | bits (dec) | hex | val | 指数类 | vs VP-209 复刻 |
+|---|---|---|---|---|---|---|---|
+| c0 | 32,16,4,4 | 20261017 | 1061443810 | `0x3f4458e2` | 0.766981 | normal(−1) | **逐位一致** |
+| c6 | 32,16,4,4 | 20261018 | 1062868961 | `0x3f5a17e1` | 0.851927 | normal(−1) | **逐位一致** |
+| c1 | 192,96,4,4 | 20261017 | −1089923151 | `0xbf0917b1` | −0.535518 | normal(−1) | **逐位一致** |
+| c8 | 768,384,4,4 | 20261017 | −1097782282 | `0xbe912bf6` | −0.283539 | normal(−2) | 量级一致（4.2% 差，输入流不同） |
+
+四形状 |v| ∈ [0.2835, 0.8519] ⊂ [0.2, 1.0]、指数全部正常 ⇒ 落 **分支 A**：C[n-1][k-1] 是良性 float，毒值 −76.7 量级由回代 `x = C/R` 的 |1/R_nn| = 100 放大而来 ⇒ **K3 确认**。
+
+### 逐条判据
+- **J1** 单变量：`cp -a W16-V70-normV/code → W19-V301-cbits/code`，`diff -ru` 只命中 `op_kernel/linalg_lstsq.cpp`（+14 行）；探针严格在 `P4 QR ok` 后、`// 4) 回代` 前，仅 `DataCopyPad` 读 BT 第 k-1 列 + `GetValue(mN-1)` + union 位模式 + `PRINTF`，不写 `mWs/mSolGm/mResGm`（`evidence/diff.txt`）。
+- **J2** `build_variant.sh --build-only` → rc=0；`--m=32 --n=16 --k=4 --batch=4 --cores=4` → rc=0、4 核 exit success、`CBITS b=3 bits=1061443810 val=0.766981`、`[result] ... => PASS`（`build.log`、`sim_b4.log`）。
+- **J3** VP-206 dump driver（仅加 `--dump=`）分别编 base/var 同参数跑：**c0/c6/c1/c8 的 `sol.f32`/`res.f32` 全部 `BITIDENTICAL`**（c0/c6/c1 另含 `ws.f32`），md5 两侧相同 ⇒ 打印零副作用（`cmp_c0/c6/c1/c8.txt`）。
+- **J4** 四形状 bits 全记录并与 VP-209 复刻对照（`cbits_compare.json`：`in_0p2_1p0=true`、`class=normal`、c0/c6/c1 `bits_match_vp209=true`）。
+- **J5** 三分支判读写进 `evidence/reading.md`，实际落点=分支 A ⇒ K3 确认。
+
+### 产物
+`instances/VP-301/{result.json, notes.md, evidence/*}`（含 diff/build/4 个 sim 日志/cbits_compare.*/reading.md/4 个 cmp + 复现脚本 main_dump.cpp、build_dump_variant.sh、run_dump.sh、cmp_dump.sh），探索卡 `explore/lstsq/n01-c-bits.md`。
+
+边界合规：base `W16-V70-normV` 与 `submit/code` 时间戳未变（只读）；未提交平台、零真机额度；写操作限于 `work/W19-V301-cbits`（任务书指定变体目录）、`instances/VP-301/`、`explore/lstsq/` 与 `/tmp/vm3-VP-301-*`。
+===== 2026-10-19T17:22:25+08:00 exit rc=0 =====

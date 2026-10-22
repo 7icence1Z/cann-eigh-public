@@ -1,0 +1,33 @@
+{
+  "vp": "C-02",
+  "verdict": "PASS",
+  "evidence": [
+    "criterion1 (noinline applied): `grep -n 'void SolveOne' /tmp/vm3-C-02-lane/variant/code/op_kernel/linalg_lstsq.cpp` -> `101:    __aicore__ __attribute__((noinline)) void SolveOne(uint32_t b,`; `diff -u` vs work/v13-mixguard/code = 1 file, +1/-1, 2 diff lines, only the function signature changed (fallback 删 inline 未触发，因本地编译 rc=0)",
+    "criterion1b (PRINTF >= 7): `grep -c PRINTF /tmp/vm3-C-02-lane/variant/code/op_kernel/linalg_lstsq.cpp` -> `7`; numerical core untouched: diff 仅签名行，tsum_add/alpha/beta/回代/residuals 无改动",
+    "criterion2 (compliance): `cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py /tmp/vm3-C-02-lane/variant/code` -> EXIT=0, 输出含 `✓ 提交红线（规则1+规则2）0 违规，可提交。`（r1=0 r2=0 r3=0 于 4 个文件）",
+    "criterion3 (b4 PASS): `bash /tmp/vm3-lane/build_and_check.sh /tmp/vm3-C-02-lane/variant c02` -> `[c02/b4] rc=0 [result] attempt=1 wall_ms=199.5  sol_worst_rel=2.119e-06 margin=0.019 bad_sol=0  res_worst_rel=2.408e-07 margin=0.001 bad_res=0  => PASS`",
+    "criterion3 (b3 PASS): 同一命令 -> `[c02/b3] rc=0 [result] attempt=1 wall_ms=418.9  sol_worst_rel=2.086e-05 margin=0.050 bad_sol=0  res_worst_rel=1.718e-07 margin=0.001 bad_res=0  => PASS`; 脚本 EXIT=0",
+    "criterion4 (CHANGELOG): /tmp/vm3-C-02-lane/variant/CHANGELOG.md 存在，含 改动摘要(+1/-1, 2 diff 行)/两档结果表/真机预期信号/ falsifies 四段，副本 instances/C-02/evidence/CHANGELOG.md",
+    "编译日志无属性被忽略告警：`grep -inE 'warning|error|noinline|attribute' /tmp/vm3-lane/c02-b4.log /tmp/vm3-lane/c02-b3.log` -> 仅各 1 条无关的 plog 只读告警（ascendc_acl_stub.cpp check_interface），无 noinline/attribute/error 行",
+    "机制边界（诚实标注，非判据）：本地 harness 为 `g++ -std=c++17 -O0` CPU 仿真（local/cpu_sim/build_and_run_lstsq.sh:65-69），非 ccec；且两档均 batch==cores（b4: 4/4, b3: 3/3），每核恰好 1 次 SolveOne 迭代，故『第二次迭代寄存器/栈失效』在本地不可观测；本地 PASS 仅证明 noinline 不破坏编译与功能正确性",
+    "真机 PRINTF 形态符合预期：c02-b4.log 中每核 P0/P1/P2..P5/P9 齐全（如 `P1 solve b=0` → `P9 done b=0`），4 核 4 batch 各 1 次无重复无缺项",
+    "附加对照 (batch>cores, 每核 2 次迭代): `bash /tmp/vm3-C-02-lane/iter8_compare.sh` -> noinline `rc=0 sol_worst_rel=9.267e-06 res=2.408e-07 => PASS`; inline 基线同配置 `rc=0 sol_worst_rel=9.267e-06 res=2.408e-07 => PASS`；两版数值逐位相同 ⇒ CPU 仿真对内联与否零区分力，本地无法证实/证伪该假设（见 evidence/iter8-*.log，同核可见 `P1 solve b=1` 与 `b=5`，8 P1 / 8 P9 配对）"
+  ],
+  "artifacts": [
+    "instances/C-02/result.json",
+    "instances/C-02/notes.md",
+    "instances/C-02/evidence/c01-c1-modification.txt",
+    "instances/C-02/evidence/c02-c2-compliance.txt",
+    "instances/C-02/evidence/c02-c3-build.txt",
+    "instances/C-02/evidence/CHANGELOG.md",
+    "instances/C-02/evidence/c02-b4.log",
+    "instances/C-02/evidence/c02-b3.log",
+    "instances/C-02/evidence/c02-extra-iter8.txt",
+    "instances/C-02/evidence/iter8-noinline.log",
+    "instances/C-02/evidence/iter8-inline.log",
+    "instances/C-02/evidence/c02-final-check.txt"
+  ],
+  "cost_tokens_est": 18000,
+  "notes": "改动为 judge 第 1 条首选方案 __attribute__((noinline))，未退化为删 inline（本地 g++ 编译 rc=0 无告警）。关键局限：本地是 g++ -O0 CPU 仿真而非 ccec，且两档 batch==cores 使每核只跑 1 次迭代，故本假设的机制（第二次迭代寄存器/栈失效）在本地结构性不可观测；PASS 只覆盖『改动合规 + 不破坏功能 + 不破坏编译』，假设成立与否只能由真机 pr 判定。真机 ccec 是否支持 noinline 属性亦待平台编译验证，报错则退为 `__aicore__ void SolveOne(...)`。附加 batch=8/cores=4 对照显示 noinline 与 inline 仿真结果逐位相同（9.267e-06），进一步印证本地对假设零区分力 —— 本 PASS 是『判据全部满足』的 PASS，不是『假设被验证』的 PASS。"
+}
+
