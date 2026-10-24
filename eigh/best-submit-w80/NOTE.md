@@ -1,5 +1,8 @@
 # best-submit-w80（单核提速版，替代 best-submit-7of12）
 
+> ⚠ **历史快照。当前提交面（2026-10-25）是 `eigh/variants/w232-FINAL-8of12/`（8/12）**，
+> 见 `docs/W231-现状总览与路线判决-20261025.md`。
+
 kernel 与 `eigh/variants/w80-fast/` 逐字节相同，SHA256[:12] = 99A6C259F263。
 
 ## 相对 w77（平台实测 7/12）改了四处

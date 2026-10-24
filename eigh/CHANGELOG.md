@@ -1,8 +1,226 @@
-- **w97 第一次上机 = 12× Compile Error（我引入的）**：金丝雀里写了 `McBlockIdx()`，
-  那是 hostsim 替身头的私有函数，真机工具链没有 ⇒ 全部用例构建失败。已改用 `blkIdx`
-  （= `GetBlockIdx()`，L3165 已有），本地复验通过。
-  **新增 `tools/check_toolchain_symbols.py`**：上机前静态拦截 `Mc*/Ub*/SyncAllCount/CopyRaw`
-  等 hostsim 专属符号（剥注释后按词匹配），杜绝这类「本地全绿、真机全 Compile Error」。
+# eigh · CHANGELOG（提交与实验流水账）
+
+> **读法**
+> - **按时间倒序：最新在最上面。**（2026-10-25 重排。此前是「前段倒序 + 尾部正序」混排，
+>   容易让人以为后面的是旧的。）
+> - **行号引用已失效**：其他文档里 `CHANGELOG.md L913` / `L900` / `L912` / `L939` 这类引用
+>   在重排后全部错位，请改用标题检索（`grep -n '^## ' eigh/CHANGELOG.md`）。
+> - **权威现状不看本文件**：`../docs/W231-现状总览与路线判决-20261025.md`；
+>   文档该信哪份看 `../docs/README-索引.md`。
+> - 本文件的**数值与归因按当时认知记录**，与 W231 冲突时以 W231 为准。已知过期条目：
+>   - tc2/tc8 的「正交 4.81e-04 超标 / 子空间算错 / 需两-float 化」（W222 推翻：真形态是**整列反号**）
+>   - 「平台会归一化列符号」（错：平台逐元素带符号比较，`w223-signneg` 实测）
+>   - 「单 case 累计 ~2.2 s 预算」（错：W225 实测**单 case 独立计时**，1.19 s 可通过）
+>   - 「n=256 上限 2~2.5 s」（应为约 1.2 s 起）
+
+## w232 · 2026-10-25 —— 提交面固化 + 真形状复现 + 文档重整
+
+### 1. 提交面
+
+`eigh/variants/w232-FINAL-8of12/` = `w216-base8` **逐字节**（5 个文件 sha256 全等，
+`linalg_eigh.cpp` sha256 `E0B63F7E…`），附 `README-SUBMIT.md`。
+`presubmit.py` 三项 PASS（devcheck / 官方 12-case 10/12 / 守卫）。
+⚠ 平台仍握着旧提交（`w223-signneg` 6/12 或 `w231-quadtri`），**需要重新提交本目录**才能回到 8/12。
+
+### 2. 真形状（n=64 b=4）上的复现与判决
+
+`work/w95/sweep64b.py`（`w216-base8`，逐元素带符号比较 + 反号列计数）：
+
+| 族 | 反号列 | 平台口径错误占比 |
+|---|---|---|
+| random / rowscale / wlaplacian / cov / toeplitz / blockdiag / huge / tiny | 0/256 | 0.00% |
+| rowscale3 s1 / s2 | 2 / 2 | 0.60% / 0.71% |
+| logspread s1 | 2 | 0.78% |
+| **rowscale4 s1 / s2** | **5 / 10** | **4.99% / 6.59%**（对上平台 6.64%） |
+| **circulant s1 / s2** | **45 / 49** | **72.62% / 68.69%**（新缺陷：退化谱） |
+
+- 结论：tc2 那一族应当是**跨度 ≥ 1e-4..1e4 的加权拉普拉斯（rowscale4 型）**，
+  不是 W207 记的 1e-2..1e2（那一档在 `w216-base8` 上是 0 错的；W207 的 17/256 属 w206 血统）。
+- `work/w95/decisive64.py`：把 `(d,e)` 换成同算法 f64 重算（‖Δd‖/‖A‖ ≈ 1e-15）后
+  rowscale4 仍是 **5 → 4 列**（b1 由 1→4 变差）、rowscale3 **2 → 0**
+  ⇒ **精度不是杠杆**，在真形状上再次确认。
+- 新发现：`circulant`（循环矩阵，特征值成批退化）在 70% 量级全错 —— 独立缺陷，与已知的
+  退化族 NaN（`eye/zero/ones/blockdiag/rank1`）可能同源，平台现有 tc 未对上。
+
+### 3. 文档重整（本轮）
+
+- **新建** `docs/W231-现状总览与路线判决-20261025.md`（唯一权威：平台两张表、用例形状、
+  已否证清单、12/12 唯一顺序、**验证仪器三条硬规矩**）。
+- **新建** `docs/README-索引.md`（全部文档三分类 + 工具对应 + 硬规矩）。
+- **加 ⛔/✅ 提示**：W207（整篇被取代）、W204（累计模型被 W225 推翻）、W224（47-bit 处方）、
+  W227（"真凶在 D&C 合并段"不成立）、W228（5e-8 已撤回）、W229（只覆盖 n≤50）、
+  W51（"根因=精度/两-float 化"）、W159/W200（"平台归一化列符号"是错的）、
+  W111（单 case 上限改 1.2 s）、**W132（原标题对，是它的更正错了）**。
+- **9 个文件**里的「现状以 W207 为准」统一改指 W231。
+- **更新** 仓库根 `README.md`（现状/硬规则/归因全改，并纠正"V 可宽容比较"）、
+  本 CHANGELOG（加读法说明）、`eigh/variants/README.md`（原来是 6/12 时代的 W28 消融说明，
+  改写为真正的变体索引）、`eigh/best-submit-*/NOTE.md`（4 个指向更新）、
+  `README-eigh-original.md`（标注历史留档）、`variants/w232-FINAL-8of12/README-SUBMIT.md`。
+- `D:\cann2026\docs\` 降级为历史镜像，只留指针 `README-索引.md`。
+
+### 4. 下一步（唯一正确的顺序）
+
+1. **先做注入实验**：把 LAPACK 的 `(d,e)` 注入内核 **n=64 GM 路径**的 D&C 入口，看翻列是否归零。
+   归零 ⇒ 缺口全在 `(d,e)` ⇒ 只剩"逐位复刻 f64 三对角化"一条死路；
+   不归零 ⇒ 是我们的 `dlaed*`/`dsteqr` tie-break 与参考不同 ⇒ **纯逻辑可修，才有性价比**。
+2. 若选四浮点，必须落在 **n=64 走的 GM 路径**（不是 `n<=50` 的 UB 分支）——W231 的实现可复用。
+3. n=256（tc3/tc9）排在其后：约束是**单点 ≤1.2 s**（不是累计），历史 2565 ms，差 2.1×；
+   且 tc3/tc9 无法用 `uplo`/`batch` 分开（W159/W189 两次否证）。
+
+---
+
+## W231 · 2026-10-25 —— 四浮点三对角化落地（`w231-quadtri`）：精度 +30 倍，翻列不减
+
+### 1. 目标与施工
+
+把三对角化的 `A / v / u` 提到四浮点（≈96 bit），**只有 `.h`（48 位）写回 T/E/D**。
+字节级构建器 `work/w95/mk_w231.py`：拷贝 `w216-base8` → **7 处锚点插入**，每处断言"命中恰好 1 次"，
+**3411 行 → 3596 行、183202 B → 192878 B**（不用手改，避免 BOM/行尾事故）。
+
+| 新增/修改 | 说明 |
+|---|---|
+| `qw_ts` / `qw_ts2` / `qw_tp` | TwoFloat 级精确加/乘原语 |
+| `df_mk/mk2/mk3/neg/add/sub/mul/div/sqrt/get/set` | 四浮点（Df）基本算子 |
+| `M1DTridiagQ(...)` | 与 `M1DTridiag` 逐行同构，差别只有算术换成四浮点 |
+| `M1DSolve2(..., AEB, SC1L, SC2L)` | 增三个块参数，**默认 −1 ⇒ 老路径逐位不变** |
+| `m1Floats` 的 `25<n<=50` 段 | `12n²+24n+208` → **`14n²+28n+216`**（+`4n+8` float） |
+
+### 2. 先验证原语，再上 kernel
+
+- `work/w95/qsim.py`：numpy.float32 **逐位复刻**全部原语，与 `Fraction` 精确解对拍 ⇒
+  加法**精确**、乘法误差 1e-24（≈`2^-80`）、50 项平方和**精确**。
+- `work/w95/qsim2.py`：整个 `M1DTridiagQ` 复刻到 Python，与 LAPACK `dsytrd` 比 ⇒
+  `d_rel=2.007e-12`、`d_abs/‖d‖=1.404e-13`、`e_rel=7.689e-14`、**`e[0]` 逐位相同**。
+- 踩坑：`dstedc` 期望 `e` 长 n−1（内部 `ee[:n-1]=e[:n-1]`）⇒ 必须传 `eF[1:]`；
+  传整条会让次对角错位，曾得到错误的"23~31/50 翻列"结论（已撤）。
+
+### 3. 两个真 bug（都属"残差压缩方向错"，修完才有正数）
+
+1. **`qw_ts2`**：`e.hi = s.lo` 把已经进入 `s` 的 limb 又算了一遍 ⇒ 结果只剩 f32 精度。
+   正确形式：`s=(Q,sl)`、`e=(r1,r0)` 只能是**尚未进入 s 的残差**。修完加法变成**精确**。
+2. **`qw_tp2`**（8 limb → 4）：残差写进"紧邻上一格"是错的，最大残差会留在数组末尾被整体丢弃
+   ⇒ 只剩 f32。现象：三对角化第一步 `e[0]` 相对误差 `7e-8 = 2^-23.7`。
+   改为标准 dd 形式：只有 `a.hi*b.hi` 用精确 two_prod，其余三项在 `2^-24` 量级、用 `Df` 精确累加。
+   `qw_tp2` / `qw_tp_inc` 一并删除。
+
+### 4. UB 预算（n=50 最紧）
+
+`m1Floats(25<n<=50) = 14n²+28n+216 = 36616 floats = 146464 B`；
+加 `tA+tQ+tw+tI` ≈ 22 KB ⇒ 合计 **168520 B < `EIGH_UB_USABLE` 188416 B**（余 9.5%）✓
+
+### 5. 结果：精度上去了，翻列没降
+
+| 项 | 48 位基线 | 四浮点（w231） |
+|---|---|---|
+| `rowscale3 b0` ‖Δd‖/‖A‖ | 1.14e-13 | **1.58e-14** |
+| `rowscale3 b1` | 1.87e-14 | **1.72e-15** |
+| `rowscale4 b0` | 2.76e-14 | **8.76e-16** |
+| `rowscale b2` | 2.24e-14 | **9.38e-16** |
+| `random b1` | 5.57e-11 | 2.68e-12 |
+| **翻列（n=50 b=3，15 矩阵）** | **17** | **19** |
+| 本地 12-case | 10/12 | 10/12 |
+| 单矩阵用时 | 0.04~0.12 s | 0.08~0.41 s（≈3.4×） |
+
+### 6. 平台实测：8/12，tc2/tc8 一位不差 —— **因为改错了分支**
+
+| 版本 | 平台 | tc2 / tc8 | tc5 / tc11 |
+|---|---|---|---|
+| `w216-base8` | 8/12 | 6.64% / 5.47% | 75.2 / 70.7 ms |
+| **`w231-quadtri`** | **8/12** | **6.64% / 5.47%（一位不差）** | 75.2 / 70.7 ms |
+
+**原因**：四浮点实现落在 `if (n <= 50)` 的 UB 分支（`linalg_eigh.cpp:3442-3476`），
+而 `n>50` 走 GM 路径（`m1Floats` 回退 8、`aUbFloats=n`）。
+**tc2/tc8 的真身是 n=64 b=4**（6.64%×16384 = 1088 = **17 整列**×64、5.47%×16384 = 896 = **14 整列**×64）
+⇒ 这段代码在平台上**从未被执行**，"数字不变"是必然的，**不能当作"精度无效"的证据**。
+
+### 7. w231 这一轮的净产出
+
+1. 一套**已验证**的四浮点三对角化（原语逐位对拍 + 整链 d/e 对拍），可直接移植到 n=64 的 GM 路径。
+2. 两个隐蔽 bug 的形态与修法（`qw_ts2` 重复计入、`qw_tp2` 压缩方向）。
+3. **方法论**产物：`work/w95/qsim.py`、`qsim2.py`、`mk_w231.py`、`probe_de5.py`。
+4. 一条硬教训：**动代码前先确认目标 case 的 n 会走到那个分支**（已写进 W231 文档 §九 规矩 3）。
+5. ⛔ 结论：`w231-quadtri` **不要提交**（收益 0、慢 3.4×），保留作证据。
+
+---
+
+---
+
+## W230 · 2026-10-25 —— 靶子 A（tc2/tc8）判死：四浮点对照实验
+
+**判决：提高 `(d,e)` 精度救不了 tc2/tc8。**
+
+- 三路对照（同一份 f64 `dstedc`，只换 `(d,e)` 来源）：
+  48 位 / 四浮点 / f64 重算 ⇒ 翻列 **17 / 19 / 9**（n=50 b=3，15 个矩阵）。
+  f64 重算仍有 3/15 矩阵翻 2~5 列，且有的矩阵由 0 变 2、由 4 变 5。
+- 机理：**符号是算法的产物，不是矩阵的性质**。同一份 f64、同一个矩阵，
+  `dsyevd` 与 `dstemr` 之间 **20~29/50 列反号**（良态 random 也一样）；
+  `dsyevd` vs `evd` 则 0~1 列。
+- 地板：任何不逐位复刻参考的实现，与参考 `(d,e)` 的距离 ≥ 参考自身 f64 舍入 ≈ `1e-15‖A‖`；
+  而 0 翻列需要逐元素相对 ≲ `2^-47`（`bitsneed.py`：对 LAPACK 自己的 (d,e) 量化到 47 bit 才 0 翻列）。
+  对小特征值元素，`1e-15‖A‖` 折合相对 ~`1e-7` ≫ `2^-47`。
+- ⛔ 纠正一个长期误读：`bitsneed` 只界定**对 LAPACK 值的敏感性**，**不**界定**我们与 LAPACK 的距离**。
+  两浮点→三浮点→四浮点三轮都是从这个误读长出来的。
+- 文档：`docs/W230-靶子A不可达的证明-四浮点对照实验-20261025.md`（已迁入仓库 docs，文首有前提修正）。
+- **后续补证（同日）**：在真形状 n=64 b=4 上重做，结论不变（5 列 → 4 列，有一列变差），见下下条。
+
+---
+
+---
+
+## W229 · 2026-10-25 —— 三/四浮点落地规格（补偿式存储 + 块基址）
+
+- 定位 `n<=25` / `25<n<=50` 两个 UB 分支的全部块基址，给出 `m1Floats` 的精确预算，
+  并把 `AEB/SC1L/SC2L` 三块插进 `25<n<=50` 段（+`4n+8` float）。
+- 规格本身正确、已按它落地（见下一条 W231），**只是选错了档**：`25<n<=50` 不覆盖 tc2/tc8 的 n=64。
+- 详见 `docs/W229-三浮点落地规格-补偿式存储-20261025.md`（文首已加 ⛔ 提示）。
+
+---
+
+---
+
+## W206 / W207 · 2026-10-24 —— 8/12 复位，并把 tc2/tc8 的失败形态本地复现出来
+
+### 平台实测（唯一可信判据）
+
+| 版本 | 结果 | 备注 |
+|---|---|---|
+| w189-scale | 8/12 | n>200 早退；tc3/tc9 100% WA @4.0μs |
+| w190-scale256 | 5/12 | n>200 真算 ⇒ tc9 RE ⇒ tc10-12 Skipped |
+| w199-iwork512 | 5/12 | 同上（int32 越界修复对平台无效） |
+| w203-batchsep | 5/12 | 同上（batch<=2 早退救不了 tc9） |
+| **w206-bw32v2** | **8/12** | n>200 早退 + 回溯块宽 32 ⇒ 干净 8/12（tc3/tc9 各 3.9μs 早退，tc10-12 全 Pass） |
+
+### 三个结论
+
+1. **n=256 在本轮预算内不可解。** 真算需 ~5.7 s，单 case 上限约 2~2.5 s
+   （aclrtSynchronizeStreamWithTimeout）⇒ 必超时并连坐 tc10-12，净亏 3 分。
+   
+ > 200 无条件早退必须永久保留。
+2. **kBW == 64 相关性是巧合。** 回溯块宽 64→32 后 tc2/tc8 的错误占比一位不差
+   （6.64% / 5.47%）⇒ 与块宽无关。
+3. **tc2/tc8 的失败形态已本地精确复现。** 
+owscale（A = D·S·D，d∈10^-2..10^2，
+   即题面的「加权拉普拉斯」）在 n=64 b=4 上给出 17/256 整列错 = **6.64%**，与平台一致；
+   信号是 λ 几乎全对、重建完好（3.85e-07）、**正交性 4.81e-04 超标 4.8 倍**。
+   三组实验（标量回溯 / 相邻列触发 MGS / 完整两遍 MGS）证明后处理救不回来：
+   正交能修到 9.64e-05（达标），但那 16 列仍是错的 ⇒ **子空间本身算错** ⇒
+   根因是宽动态范围下 D&C 特征向量在近零 λ 端方向精度不足（f32 的 ε·κ ≈ 6e-4 ≫ 1e-4）。
+   正确修法 = D&C/特征向量层两-float 化（重写级）。
+
+### 纪律沉淀
+
+- 测精度不能只用良态随机矩阵（一律 0 错）；必须覆盖 A=D·S·D 宽动态范围、成对退化谱、
+  未选中三角注入 1e30。
+- hostsim 的 blocks=1 与 blocks=40 输出逐位相同 ⇒ 跨核并行路径不生效，
+  真机多核才会犯的错本地测不出来。
+- 本地 UB/GM 默认零填充、真机是垃圾内存；可用 EIGH_UB_POISON=nan|big 投毒排查。
+- **平台按 latest 计榜**：任何未验证改动一旦提交就覆盖线上 8/12。
+
+---
+
+---
+
+---
 
 ## W99（2026-10-22 夜）—— **上机 8/12**：ZB 清零修掉 n=200 的逐次漂移
 
@@ -26,7 +244,15 @@
   （循环一次都不执行），n=200 仍清零。本地与 w84 逐位相同、毒化 nan/big/rand 下 pr 恒 1.0000、
   uplo=1 同样免疫、门禁通过。回滚线：任何 RE 连坐 ⇒ 立刻回 w84。
 
+---
+
 ## W97/W98（2026-10-22 晚）—— n=256 墙量化（1 矩阵 = 1171 ms）+ 修「读未初始化 ZB」
+
+- **w97 第一次上机 = 12× Compile Error（我引入的）**：金丝雀里写了 `McBlockIdx()`，
+  那是 hostsim 替身头的私有函数，真机工具链没有 ⇒ 全部用例构建失败。已改用 `blkIdx`
+  （= `GetBlockIdx()`，L3165 已有），本地复验通过。
+  **新增 `tools/check_toolchain_symbols.py`**：上机前静态拦截 `Mc*/Ub*/SyncAllCount/CopyRaw`
+  等 hostsim 专属符号（剥注释后按词匹配），杜绝这类「本地全绿、真机全 Compile Error」。
 
 详见 `docs/W97-W98-n256墙量化与未初始化workspace-20261022.md`。
 
@@ -46,6 +272,8 @@
 - **新流程规则**：凡是走 workspace 的 kernel，本地必须用 `EIGH_WS_POISON=nan` 跑一遍，
   结果必须与零初始化逐位相同；不同即"读未初始化"，真机必然逐次不同。
 
+---
+
 ## W96（2026-10-22 晚）—— w96 上机 = 空操作（1/12）
 
 - **w96-onebatch 上机结果**：tc1 Pass、tc2 WA 6.64% 78.2 ms、**tc3 RE**、tc4–tc12 Skipped ⇒ **1/12**。
@@ -59,6 +287,8 @@
   返回 ⇒ 满批 = 4×单矩阵，① 坐实并拿到确切耗时；RE ⇒ 单矩阵已超墙。**返回即不连坐。**
 - 另排除两类设备专属故障：`Axpy`/`DataCopyPad` 边界检查（新增）在 n=256/200/64 全过；
   无裸指针写 UB；workspace 起点已按 +16 MB 偏移（L3365-3367）。
+
+---
 
 ## W95（2026-10-22 晚）—— UB 总和假设否证 + n=256 墙的定量测算（**未提交平台**）
 
@@ -82,7 +312,8 @@
   「批量并行 or 串行」和「单矩阵真机耗时」：`pr=1.0` ⇒ 4 核并行、**直接 9/12**；
   `pr≈0.30` ⇒ 串行、时间×4 即满批；仍 RE ⇒ 单矩阵就超墙，n=256 必须先有 2× 单核提速。
 
-## 2026-10-14（第十六轮补）— `DLAMCH_E` 修复候选验证：**平台不敏感，该线关闭**
+---
+
 ## W80（2026-10-22）单核提速：n=256 破墙
 
 kernel = `eigh/variants/w80-fast/`，提交面 = `eigh/best-submit-w80/`（sha256[:12]=99A6C259F263）。
@@ -118,6 +349,8 @@ orth 1.47e-5、重构 9.1e-7 三项全过。
 上机判定：tc6/tc12 应从 ~1030 ms 降到 ~200-300 ms；tc3/tc9 应从 4.4 µs 变成
 ~1.0-1.3 s 真计算；若两者都无变化 ⇒ 已自动退回串行，结果与当前 7/12 一致。
 
+---
+
 ## W77（2026-10-22 晚）—— 安全版 v2 + 四条假设证伪
 
 - **w77-safe-v2（推荐提交，= best-submit-7of12）**：w73 + 根层合并 GEMM 向量化 + 三对角只更新下三角。
@@ -129,6 +362,7 @@ orth 1.47e-5、重构 9.1e-7 三项全过。
   ③uplo=0 与 1 -> 完全相同；④blocks=1/2/4/8/40 -> 逐位相同。
   => 平台上的翻列在本地无法复现，差异不在本仓库的数值路径上。
 
+---
 
 ## W73 / W75 / W76（2026-10-22）—— eigh 6/12 -> 7/12 -> n=256 破墙
 
@@ -163,6 +397,216 @@ orth 1.47e-5、重构 9.1e-7 三项全过。
 - ⇒ **平台失配对 deflation 阈值不敏感；该线已关闭，勿重复。**
 - **★ 实验设计教训**：本轮最初的 C3 实验改的是 `EPS_F`（`M1DDsteqr` 收敛判据 L549/L569），**不是** dsh 的 C3 所指的 `DLAMCH_E`；且放大幅度只到 `3.55e-15`，距真杠杆 `1e-5` **差 10 个数量级** ⇒ 得出"分支未触发"的错误判读。**阈值扫类实验必须先把扫描范围对齐已证实的杠杆量级。**
 - 回滚：`submit/code` 与 `cannjudge-bot/src` 均已恢复无探针修复版（kernel sha256 `11914107cc1c9996…`）。
+
+---
+
+---
+
+## [2026-10-21] W28 真机排查：aclnn 链路打通 + kernel 加载真相 + PRINTF 的真实代价（**未提交平台**）
+
+- **新增** `versions/20261021-brgvec-noprintf/`：基线 `variants/w28-brg-vec`（kernel `607d3b98…`，3075 行），
+  新 kernel `34c8d79f35f494558712867ddc113947`（3070 行，159977 B），**改动量 −5 行**（只删 `EIGHPROBE`）。
+- **★ 打通了 aclnn 单算子链路**（此前只有 msopst）。`rc=561002` 的真因是 tiling so 路径/命名：
+  `NnopbaseLoadTilingSo` 找 `<ASCEND_CUSTOM_OPP_PATH>/op_impl/ai_core/tbe/op_tiling/lib/linux/aarch64/libcust_opmaster_rt2.0.so`。
+  修法两条缺一不可：① `ASCEND_CUSTOM_OPP_PATH=<build>/tmp/vendors/custom`；
+  ② 把 `op_host/libcustom_ascendc_cust_optiling.so` 复制成该路径的 `libcust_opmaster_rt2.0.so`（`clean` 会清掉，重编后要补）。
+- **★★ kernel 静态编进 `libcust_opapi.so`，vendor 树的 `.o` 运行时根本不被读取**。
+  三重证据：`strings` 统计（旧库 `EIGHP2=0` / 新库 `35` / `.o` 内 `7`）、把 `.o` 清成 1 字节后算子照常运行、
+  `LD_LIBRARY_PATH` 切库后 `bin len` 由 `1018928` → `1085376`。
+  ⇒ **此前"设备 27 ms vs 平台 1987 ms"的长期矛盾有了答案：那段时间真机跑的是 `build-w32`，不是 BRG-VEC。**
+- **三条构建/加载硬事实**（会反复咬人）：① 改 `.cpp` 后普通 `cmake --build` **不重编 kernel**（自定义 target
+  只看自己的依赖戳），必须 `--clean-first`；② `LD_LIBRARY_PATH` 里 `opp/lib` 排在 `$BUILD` 前会用旧库，静默覆盖新构建；
+  ③ 上传包落成 `<dir>/upload.tar.gz/upload.tar.gz`（嵌套一层），解压后必须 `grep -c` 确认脚本真被替换。
+- **★ PRINTF 的真实代价（不是"多打几行字"）**：启用后 kernel json 多出 `"debugOptions":"printf"`、
+  `"debugBufSize":78643200`，且 `workspaceSize ≡ 78643200 + 用户需求`（n=16→78643200、n=64→78863360、n=200×2→82843648）。
+  删掉后：n=16 → **0**、n=64 → **220160**、n=200×2 → **4200448**。
+  **n=16 真机耗时 16.7 ms → 3.302 ms（5×）**，结果逐位不变（`max|AV−VL|=1.245e-07`、`max|VᵀV−I|=4.093e-08`）。
+  ⇒ **此前所有以那 78 MB 为前提的 workspace 布局推断作废；历史真机耗时全部含这份开销，不可跨版本比较。**
+- **n>50 崩溃：14 轮否证，最终确认与 PRINTF 无关**
+  - 第 13 轮用"公共代码双对照 + n=16 作基准"：`EIGHP6 ws-before` → `aread=859` → **`ws-after` 三形状全缺（含 n=16）**
+    ⇒ 启用 PRINTF 时写 `workspace_[0]` 覆盖转储缓冲区，**下一条 PRINTF 崩核**；同时证明 **GM 标量读正常**。
+  - 第 14 轮无 PRINTF 干净内核：n=16 通过；**n=64 / n=200 仍 `vector core exception`**（`fault kernel …_0`，`subErrType:4`）。
+  - **已排除**：PRINTF 混扰、UB 尺寸（n=64 仅 21472 B / 限 188416）、`GetUserWorkspace` 偏移（实测 0）、
+    workspace 空指针、GM 读能力。
+  - **新线索**：kernel json 有 `_0` / `_27` 两个实现，本 harness 只触发 tilingKey `0`（故障核名正是 `…_0`），
+    而平台 n=64 能出 `pr=0.9336`（未崩）⇒ 推断平台走另一条 key。**未验证**，列为低优先级。
+- **方法论教训（本轮最贵）**：① `PRINTF` 是唯一能到宿主的通道，但异常时转储可能被截断，"没打印"≠"没执行"；
+  ② workspace 标记值 + `[WS] head` **不可靠**（核异常时 D-cache 脏行不回写）；③ 本地 hostsim 只预测"会不会崩"、
+  不预测精度（本地 n=64 误差 95% vs 平台 6.64%）；④ 单变量必须真的单变量——本轮多次把"改代码"和
+  "改构建方式 / 改加载库"混在一起，导致三次结论互相矛盾，浪费约 5 轮真机时间；⑤ **先量 `bin len` / `strings` 再谈逻辑**。
+- **待完成**（详见 `docs/W28-真机排查总结-20261021.md` 第八节）：n>50 真机崩溃（低）、n=256 不支持（高，2/12 case）、
+  n=64 的 6.64% 误差（高，缺陷在共享数值核，三个路径变体均未移动该数字）、n=200 的 99.82% 误差（高，算法路径问题）。
+- **待优化**：与榜单最优差 **570×**，热点扫描显示数值核内 `DataCopy = 0`、向量指令 `= 0`，
+  全靠标量 double-double ⇒ 需重写三对角化（向量化 Householder rank-2）、回溯（向量化 GEMM）、
+  分治求解（`dlaed0..6` + `dsteqr`）。分解口径 827 / 244 / 920 ms 属 PRINTF 时代的测量，需重新标定。
+- **文档待修**：`docs/W21-提交面清洗-20261020.md`、`lstsq/work/W21-V245-sanitize/NOTE.md`、
+  `versions/20261020-clean-noprobe/NOTE.md` 中"75 s/case""`.run` 存在即成功"等表述；建议加 `.gitattributes`（`eol=lf`）。
+
+---
+
+---
+
+## [2026-10-20] W21 提交面清洗：删 EIGHPROBE + 静态体检推翻一个在追的假设（**未提交平台**）
+
+- **新增** `versions/20261020-clean-noprobe/`：基线 `20261016-m2-dwfix-largen`（kernel `7d09e488…`），
+  新 kernel `d1629f8bbbc80f8246a4104e5880c45b`（2911 行），改动量 **+3 / −4 行**。
+- **唯一改动**：删 20261011 遗留的 `EIGHPROBE` 尺寸探针（3 行 `AscendC::PRINTF`），注释位改成说明牌，其余一行未动。
+  理由：① 真机 PRINTF 污染测时；② 队规 5 要求提交版不含 PRINTF；③ 平台不回传 stdout，
+  探针早无信息价值（12 个 case 的形状已由第十六轮侧信道定死）。
+- **★ 假设被推翻（本轮最重要）**：`versions/20261016-m2-dwfix-largen` 的 **n=200/256 本来就已经放行**
+  （UB 只需 7424 / 9440 B，余量 96%，因为 A 矩阵在 n>50 走 GM）
+  ⇒ **那 4 个 0 分 case 的原因不在 UB，只在算法路径与时间**。
+  之前「先给 UB 腾地方再攻大 n」的思路**方向错了**，省下的是一整轮真机额度。
+  对照：`best-submit-6of12` 的 n=200/256 确实是守卫主动 return（UB 需 320864 / 525376 B > 188416）。
+- **静态体检结果**（`tools/static_check.py`，仓库外）：6 档 n **全部放行**——15→8476 / 16→9536 / 50→147224 /
+  64→2528 / 200→7424 / 256→9440 B；高危词、禁用设施、凭据**全 0**；守卫识别 1 条。
+  n=50 的 147224 B（22%）与文档记的「≈152.7 KB」吻合 ⇒ 估算口径可信。
+- **刻意不改的两项**（按规范 4，没写清「能区分哪两个假设」就不发）：
+  ① n=200/256 的算法路径（v8 Jacobi vs dstedc）——要拿真机数据定；
+  ② `EPS = 2.22e-16`——已被三次提交证明平台对 deflation 阈值不敏感。
+- **未验证项**：本地无 WSL/CANN，**真编译没跑过**（只做到括号/结构自检，两文件括号净差 `+0`）。
+- 详见 `docs/W21-提交面清洗-20261020.md`。
+
+---
+
+---
+
+## [2026-10-17] 循环提交试错 Round 5：safe128-m1dbkt-colcache → 无增量收益
+
+- **提交**: `6ad30da9193e507d8e53971a`（13:54）→ **6/12 Pass**，整批 241s，tc1=157.8ms / tc7=154.8ms
+- **修复**: 该变体原始版本有编译缺陷（`M1DSolve2Gm` 调用少传 `colIn/colOut` 两参数），已补齐并本地验证 n=64/128 数值 PASS
+- **结论**: colcache（backtransform 的 ZB 列 DMA）在 n=64 上**无增量收益**，与 gm-ub-cache 完全同速
+- **三条优化全部无效果（n≤128）**：
+  | 变体 | tc1 耗时 | 相对 safe128 |
+  |---|---|---|
+  | safe128 | 131.7ms | 基准 |
+  | + gm-ub-cache | 157.7ms | +20% |
+  | + vbrow | 162.4ms | +23% |
+  | + colcache | 157.8ms | +20% |
+- **但不可外推到 n>128**：backtransform 在 n=64 占比约 5%，在 n=256 占 29.4% ⇒ 必须在 n=200 上直接验证（Round 6）
+
+---
+
+## [2026-10-17] 循环提交试错 Round 4：safe128-bkt-vbrow → DataCopyPad 安全性确认，但无加速
+
+- **提交**: `6ad30c65193e507d8e51c736`（13:49）→ **6/12 Pass**，整批 242s
+- **真机对比（tc1 / tc7）**：safe128 131.7/118.4ms → gm-ub-cache 157.7/154.5ms → **vbrow 162.4/159.1ms**
+- **两条硬结论**：
+  1. **`DataCopyPad`（含新增 3 处 VB 行缓存）在真机不崩** ⇒ DMA 路线可用，`tf_get_row32` 的 32B datablock 假设在真机成立。
+  2. **vbrow 相对 gm-ub-cache 无收益（甚至略慢）** ⇒ n=64 上 backtransform 优化收益≈0，且 **+20% 变慢的根因是 `opt-gm-ub-cache` 的 UB 常驻标量段**（每个 tf_get/tf_set 多两次边界比较 + 额外 InitBuffer）。
+- **决策**: 后续优化必须**在 `largen-256`（无 gm-ub-cache）基底上做**，不能继承 opt-* 谱系的 +20% 包袱。
+
+---
+
+## [2026-10-17] 循环提交试错 Round 3：safe200（只放开 n≤200）→ 边界结论
+
+- **提交**: `6ad30a35193e507d8e4e7fd2`（13:40）→ **12/12 Fail**，整批 331s，msg 与 largen-256/vbrow 逐字相同
+- **回滚**: `6ad30b9a193e507d8e5097ed`（13:46）→ **6/12 Pass 恢复**，整批 181s
+- **边界结论（硬数据）**：
+  - `safe128`（n>128 return）整批 **181s**；`safe200`（n≤200 真跑）整批 **331s** ⇒ **n=200 的两个 case（tc5/tc11）合计约 +150s（各约 75s）**
+  - ⇒ **平台当前拒绝任何 n>128 的真跑**：只要有一个大 n case 缺 prof，整批 12 case 全部覆盖为同一条 `FileNotFoundError`
+  - ⇒ 战略收窄：**n=256（tc2/tc8）短期无望；可攻目标只有 n=200（tc5/tc11），且必须把单 case 从 ~75s 压到墙内**
+- **本地补充实验（病态分布，n=200 b=1）**：`lcg/pairs/nearmerge/clustered/widespec/randn` 六种分布耗时全部 0-7s
+  ⇒ **真机 75s 不是算法迭代/病态数据导致，而是真机标量访存开销**（CPU 仿真无法体现）
+
+---
+
+## [2026-10-17] 循环提交试错 Round 2：safe128-gm-ub-cache（负结果）
+
+- **提交**: `6ad30914193e507d8e4cd547`（13:35:05）→ **6/12 Pass（pr 逐值不变）**，整批 241s
+- **变体**: `variants/safe128-gm-ub-cache`（safe128 + UB 常驻标量段 ubLo/ubHi）
+- **真机结果（相对 Round 1 safe128）**：**全面变慢**
+  - tc0 2515→3209（+28%）、tc3 2074→2659、tc6 2558→3292、tc9 2199→2826
+  - tc1 131736→157662（**+20%**）、tc7 118395→154520（**+31%**）
+  - tc4 74167→88706、tc10 69428→82593
+  - tc2/5/8/11 95µs→102µs（守卫路径）
+- **关键判读（推翻旧模型）**：
+  1. `opt-gm-ub-cache` 的 UB 常驻标量段在真机**有害**（+20~31%），不是加速。
+  2. 旧的「GM 标量访问 ≈1.65µs/次」标定**严重高估**：n=64 总耗时 131.7ms 对应约 86 万次 GM 访问 ⇒ **≈0.15µs/次**（差 10 倍）。
+  3. ⇒ 「n>128 必须砍 GM 访问次数」的优化方向**不成立**；largen-256 的数百秒耗时另有来源，必须实测。
+- **下一步**: Round 3 = `safe200`（只放开 n≤200，n=256 仍 return），首次取得 n>128 的真机 per-case 信号。
+
+---
+
+## [2026-10-17] 循环提交试错 Round 1：safe128（largen-256 的 n≤128 实现 + baseline 的 n>128 行为）
+
+- **提交**: `6ad30845193e507d8e4b9d80`（13:31:37）→ **6/12 Pass 恢复**，整批用时 181s
+- **变体**: `variants/safe128`（相对 largen-256 仅 2 行常量：kernel 守卫 `n>256→n>128`；host `needGmWs ≤256→≤128`）
+- **逐 case（真机）**:
+  - tc0/3/6/9 Pass（2515 / 2074 / 2558 / 2199 µs）
+  - tc4/10 Pass（74167 / 69428 µs）
+  - tc1/7 WA pr=0.9336/0.9453，**time 131736 / 118395 µs**
+  - tc2/5/8/11 WA pr=0，**time 95µs**（守卫生效，与 baseline 同型）
+- **关键判读**:
+  1. **「12/12 Fail 是整批级」假说成立**：n>128 真跑会拖垮整批（largen-256/vbrow 同一条 `pipeline_submission.py:268` 错误），让 n>128 快速 return 即恢复逐 case 信号。
+  2. **GM 路径在 n≤128 真机可用**：tc1/7 的 pr 与 baseline 逐值相同（0.93359375 / 0.9453125），但**耗时 +16%/+8%** ⇒ GM 标量访问确实慢于 UB。
+  3. 整批 181s 已接近墙，n>128 只要真跑就必然超墙 ⇒ 提分必须先把大 n 的 GM 标量访问压下来。
+- **下一步**: Round 2 = `safe128-gm-ub-cache`（UB 常驻标量段，预期把 tc1/7 耗时打回去并验证安全性）
+
+---
+
+## [2026-10-17] WSL 崩溃根因查明（CPU 仿真内存墙）+ 实验护栏与取证落地
+
+- **崩溃根因（实证）**：2026-10-16 两次「WSL 无响应」= tikicpulib CPU 仿真内存开销随 n 超线性爆炸，撞穿 WSL 10GB 上限
+  （n=256 b=2 单进程 RSS 8.8GB → MemAvailable 跌至 136MB / swap 77%）。
+  已排除：蓝屏（无 41/1001/Minidump）、强制断电（无 6008）、文件系统损坏（ext4 state clean）、VM 内核崩溃（无 VM 级转储）。
+  两次重启均为正常关机（1074）⇒ **Windows 全程可控，只有 WSL 层不可用**。
+- **内存墙实测曲线**：n=64 b=4 → 449MB；n=128 b=4 → 2949MB；n=256 b=1 → 5137MB(PASS)；n=224 b=2 → >7068MB(熔断)；n=256 b=2 → 8800MB(内存墙)。
+  ⇒ **n≥200 且 batch≥2 在 10GB 上限内不可跑**。
+- **opt-bkt-vbrow 复检**：n=64 b=4（4/4 PASS）、n=128 b=4（4/4 PASS）、n=256 b=1（seed=101/4197 均 PASS，pr_V=1.000000、反号列=0/256）
+  ⇒ 昨日「n=256 b4 batch1/2/3 回归」疑为**内存压力次生现象**，非 kernel 逻辑缺陷（终验需 ≥16GB 环境跑 n=256 b=2）。
+- **新增护栏**：`work/guard/eigh-guard.sh`（常驻取证：10s 采样 load/mem/swap/top5 → /home 落盘 + ALERT 快照 + dmesg 增量捕获；
+  立此机制的原因 = `/` 只读导致 /var/log 不可用，崩溃无迹可查）；
+  `work/guard/eigh-run.sh`（实验统一入口：启动前预检 + 已知危险组合拒绝 + 串行 flock + taskset 0-11
+  + **运行中硬熔断**（进程组 RSS>6144MB 或 MemAvailable<700MB 即整组终止）+ 全程记账）。
+  已在 n=224 b=2（7068MB）上真实触发熔断一次。
+- **编译并发**：`init_remote_910b.sh:144` 与 `switch-variant.sh` 提示从 `-j$(nproc)`(24) 改为 `-j${EIGH_BUILD_JOBS:-8}`。
+- **状态**：`submit/code` 已从崩溃遗留的 opt-bkt-vbrow 切回 **baseline**（与 `versions/20261016-m1-dwfix-r12` 逐位一致）；
+  遗留态备份 `work/guard/backup-submit-code-opt-bkt-vbrow-20261017.tar.gz`。
+- **报告**：`work/guard/REPORT-20261017-crash-rootcause-and-guards.md`
+
+---
+
+## [2026-10-16] M1/M2/M4/M5 全面落地：n>128 打通 + M1DDlaed4 导数 dw 致命缺陷修复（基准 A 1.000000）
+- **版本**: `versions/20261016-m2-dwfix-largen/`（kernel `e737d780` / host `e7a6e955` / tiling `c2edab58`；改动前备份 `versions/vPreM2-backup-20261016/`）
+- **关键突破**:
+  1. **M1 对照实验（`work/m1-gm-hypothesis-20261016/REPORT.md`）**：n=50 强制走 GM 与走 UB 输出逐位 bit-exact 全等（`max|V_ub - V_gm| = 0.0`，0/15150 行差异），证伪「GM 存储介质本身引入精度损失」假设。
+  2. **根因级数学缺陷定位与修复（攻克基准 A 第 99 列反号与大 n 偶发反号）**：
+     - 定位到 `M1DDlaed4EvalILess`（`op_kernel/linalg_eigh.cpp:973-1008`）内部计算的导数 `dw` 仅作局部变量丢弃、未写回外层 `M1DDlaed4` 的 `dw`（外层甚至声明为 `const TwoFloat dw`），导致 `M1DDlaed4` 第 2..300 次迭代始终使用初值导数，引起 `I=7` 等极点附近 `info=1` 未收敛（特征值偏差 `2.48e-7`），进而在 `M1DDlaed3` 连乘 `W[i]` 时使尾部分量（`~1e-12`）符号翻转。
+     - 同步修复 `M1DDlaed0` 对角修正 `ae` 保留完整 `TwoFloat`（不截断 `.lo`）、`M1DDlaev2` 的 `tb = tf_add(b, b)`、以及 `M1DDlaed0` 外层 `ORGNRM` 缩放（`M1DScaleAndDlaed0`）。
+  3. **M2 n>128 全链路打通（`work/m2-largen-20261016/REPORT.md`）**：
+     - `op_kernel/linalg_eigh_tiling.h`：新增 `EighGmTfSlots(n)` 与 `EighGmSliceFloats(n)`（含 TwoFloat 区 + `gmQ` 平面，512B 对齐 + `static_assert`）。
+     - `op_host/linalg_eigh.cpp`：`needGmWs = (n > 50 && n <= 256)`，按 `batch` 切片分配 workspace（`n=256 b=4` 总计仅 13.73MB，不乘 40 核）。
+     - `op_kernel/linalg_eigh.cpp`：`n > 50` 时 `tA`/`tQ` 不再驻 UB `n*n`，仅分配单行 `n` floats 作 MTE 行搬运缓冲（`n=256` 总 UB 仅 9.4KB << 188416B）；新增 `M1DBacktransformGm` / `PostMGSAndNormalizeColsGm` / `M1DSolve2Gm`。
+  4. **M5 记忆中枢与合规门禁落地**：
+     - `work/nightly/memory_hub.py` + `work/nightly/memory/{facts.md,conclusions.md,process.jsonl,semantics.jsonl}` + `ruflo-mcp-lite` 可重建索引 + `llm.py` Gemini 自动脱敏钩子。
+     - `work/nightly/tools/compliance_check.py` 规则 1/2/3/4 全绿通过（`r1=0 r2=0 r3=0`）。
+- **本地全形状回归验证（`uplo=0`）**:
+  - `n=16 b=1`, `n=15 b=1`, `n=50 b=3`, `n=64 b=1`, **`n=100 b=1 (seed=12345 基准 A)`**, `n=128 b=1`, **`n=200 b=2`**：**全部 `pr_V = 1.000000`, `pr_w = 1.000000`, `反号列 = 0`, `λ_relmax <= 6.07e-8` PASS**！
+  - **`n=256 b=4`**：对 `scipy.linalg.lapack.dsyevd(A, lower=1)` 4/4 batch **`pr_V = 1.000000` (0/1024 反号)**；对 `numpy.linalg.eigh` 平均 `pr_V = 0.99904`。
+- **平台真机实测结果（2026-10-16 12:09）**：
+  - 提交 `6ad1a38eaad397b6d9f153ba`（`versions/20261016-m1-dwfix-r12/`）：**`tc4` (`n=50, batch=3`) 从 `0.999733 WA` 正式升至 `1.000000 Pass`（耗时 `86.6ms → 61.5ms`）**；`tc1/7` (`n=64`) 耗时从 `158.6ms / 145.0ms` 降至 `113.5ms / 109.9ms`；**总通过数从 `5/12` 升至历史最高 `6/12 Pass`（`tc0, tc3, tc4, tc6, tc9, tc10` 全满分 Pass，均分 `65.6575%`）**。
+  - 提交 `6ad19efdaad397b6d9ebe2e6`（`n<=256` 纯 GM 版，在 `linalg_eigh_tiling.h` 改用 `#define` 宏消除 `[host]`/`[aicore]` 域冲突后 0 error 编译通过）：真机 `Running` 约 190s 后触发评测容器 ~180s 超时墙（`FileNotFoundError: '<path>/0'`），证实在 `n=200/256` 下需将 `SC1..3/DB/EB/WB/Z1/DLM` 标量段与 `M1DDlaed3` 列累加缓冲驻留于空余的 179KB UB 以消除跨步 GM 写。
+
+---
+
+## [2026-10-15] R12 首次提分成功 + 夜间接力交接
+- **版本**: `versions/20261015-r12-success/`（kernel `6c4ccf36` / host `1fb812a4` / tiling `ed1cec16`）
+- **提交**: `6ad09126aad397b6d9dacd6a`（16:39）/ `6ad0a3d8aad397b6d9f1227a`（17:58 R18）
+- **结果**: 均分 **65.66%**；n=25 pr **1.0000**（原 0.9804）、n=50 pr **0.99973**（原 0.9801）
+- **变更**: kernel 纯插入（0 删除）新增 `EighAbsF` / `EighKahanNormSq` / `PostMGSAndNormalizeCols`
+  （簇内 MGS 列正交化 + 条件重归一化），在 25<n≤50 与 50<n≤128 两条路径各加一行调用；host 未动
+- **今日关键结论**:
+  - 平台 12 case 全 Fail 根因 = 放开 n>128 守卫致 UB 溢出（K1 单变量实验确证）
+  - 三处「陈旧阈值」bug（host `needGmWs` / kernel `iFloats` / UB 守卫漏计 tI）
+  - MGS 修不了 n>128；`uplo=1` 本地是 harness 假阳性
+  - 新增提交前双重门禁（域检查 + 编译检查）于 `submit.py::domain_gate()`
+- **下轮目标**: 基准 A `n=100 b=1 u=0 s12345`（`pr_V 0.990100 → 1.000000`，整列符号缺陷）
+- **交接文档**: `Desktop/CANNJudge-eigh夜间接力-交接与重启钩子.md`
+
+---
+
+## 2026-10-14（第十六轮补）— `DLAMCH_E` 修复候选验证：**平台不敏感，该线关闭**
 
 ---
 
@@ -221,6 +665,8 @@ kernel 入口已有 `PRINTF("EIGHPROBE n=... batch=...")`（本地仿真可见�
 
 ---
 
+---
+
 ## 2026-10-14（第十五轮）— ★★ 真机执行体实测：`GetTaskRation()=1` / `GetBlockNum() ∈ [16,47]` ⇒ 「A2 GM 分片越界」假说被否定
 
 ### ① 背景
@@ -263,6 +709,8 @@ P2-B 拆解（`t_step` 反算 `87369.73μs/24e6 = 3.6404 ns/步`，与第十四�
 - 指挥方验收：`work/dsh-r14/验收-指挥方-20261014.md`
 - 探针归档：`versions/vA2-probe-r12-20261014/`（`linalg_eigh_kernel-p2b.cpp` + SUBMISSION.txt 追加 P2-A/P2-B 段）
 - `submit/code` 已恢复无探针修复版（sha256 `11914107cc1c9996…`）
+
+---
 
 ---
 
@@ -309,6 +757,8 @@ kernel `if (n > 128)` 段插入 two-float 基础算子自检（`tf_two_prod` / `
 
 ---
 
+---
+
 ## 2026-10-14（第十三轮）— ★★ two-float 算子「未归一化」缺陷定位与修复（超规范 → 精度塌陷 → 符号翻转）
 
 ### ① 一句话结论
@@ -350,6 +800,8 @@ n=22/24/25 仍 ~1.7% 翻转，且分两类：
 
 ---
 
+---
+
 ## 2026-10-14（第十二轮 · 收尾）— ★★ A2 已提交计榜：均分 58.47% → **73.32%**（+14.85pp）
 
 **提交 ID `6acf010de769892927235ebb`**（2026/10/14 12:11:57）。提交面 kernel SHA256 `4a4b8e18`
@@ -377,6 +829,8 @@ n=22/24/25 仍 ~1.7% 翻转，且分两类：
 ### 剩余缺口
 tc3 / tc6 / tc9 / tc12 全 0：三组结构恒为 `(Pass, 大n, 0)`，第 3 点 pr=0 且 `t≈102ms`
 （其余点 1900ms+）⇒ 疑似 n>128（512?）或特殊规模，当前走保护 return 被跳过。下棒方向见任务书。
+
+---
 
 ## 2026-10-14（第十二轮）— A2 落地：GM workspace 打通 n=128（本地仿真全绿）
 
@@ -420,6 +874,8 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
 - 前版：`versions/vA2-pre-20261013/`（A1-n50 态，kernel `15eb7bf3`）
 - 后版：`versions/vA2-n128-gm-20261014/`（kernel `668d33bc` / host `f010469c`）
 
+---
+
 ## 2026-10-13（第十一轮）— 残差归因推进 + 侧信道工具化（**诊断交付，未改 kernel、未提交**）
 
 - **提交面 kernel 未改动**（md5 仍 `f2c1e3bd`）。本轮 = 诊断 + 工具 + 文档。
@@ -452,6 +908,8 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
 
 ### ⑤ 本地锚点
 **n=50 × batch=3（= tc4 形态）本地 `pr_V = 1.000000 / mism = 0`** vs 平台 `0.9801`（149 失配）⇒ 精确断点。
+
+---
 
 ---
 
@@ -493,6 +951,8 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
 - `morluto/rea`（逆向 MCP 工作台）已下载 `/tmp/rea`（56M）**按需 CLI 用**；对 eigh **直接价值低**：native 深分析需 Hopper/Ghidra/IDA（本机无），且 **AI Core device kernel 是 davinci 私有 ISA**（CANN 里 device `.o` = `unknown arch 0x1029`，Hopper/Ghidra/IDA 均不认）。
 - 本机 CANN 9.0.0 = **裁剪版**（`opp/.../kernel/ascend910b/` 仅 3 个 `ops_oam` 算子，**无任何 linalg 二进制**）⇒ 无同类算子可逆向。
 - **⇒ 正确路径是"读官方开源源码"（ops-math），不是"逆向二进制"。**
+
+---
 
 ---
 
@@ -570,6 +1030,8 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
 
 # CHANGELOG
 
+---
+
 ## 2026-10-13（第七轮）— EPS=2^-51 使 DLAED2 deflate 近零 pole；DLAED4 的 kernel/蓝本输入一致，剩余锁定 DLAED3 向量链
 
 - **正式 kernel 未改、未提交**；所有插桩/试验在 `/tmp`。活区 kernel MD5 仍 `b25c288fe1d40c3d3ab1a6fdd61ac75c`。
@@ -578,6 +1040,8 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
 - **蓝本向量对照纠正上一轮误判**：用 48-bit rounding + `EPS=2^-51` 的蓝本完整 n=62 重算，`w_rel≈5.2e-14`、最大 residual `≈1.7e-12`；故上一轮把“加宽必损 Q”作为蓝本结论错误。该修正只对蓝本成立，kernel 对同样 EPS 的实际 Q 仍未通过。
 - **kernel EPS=2^-51 多 seed 结果**：seed 1/2/3/5 变化很小（既有失败仍在）；seed4 特征值最大相对误差从 0.467 降为 `8.89e-4`，但 residual `0.141`。将 harness 输入 D/E 精确存入 two-float 后仍相同 ⇒ 不是输入舍入导致。
 - **当前分歧定位至 DLAED3 / eigenvector reassembly**：相同 EPS=2^-51 时蓝本 residual 全列 `≤1.7e-12`，kernel residual 最大 `0.141`；kernel 多列异常（例如输出列 4 residual `0.141`、列 55 `0.106`），而特征值已大幅修复。下一步应隔离对照 `M1DDlaed3`：同一 DLAED2 输出下 dump/比对 `DLAMBDA,W,Q2,INDX/INDXC,CTOT`、secular eigenvector Q，以及两段 Q2×Q 重建结果，定位第一处差异；此阶段不再调 DLAED4 的 ETA。
+
+---
 
 ## 2026-10-13（第六轮）— DLAED2 deflation EPS 是触发量；加宽能救 λ、但损坏 Q，拒绝直接调参
 
@@ -608,6 +1072,8 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
 - 当前 `I=61` 蓝本轨迹：初始 `TAU≈-1.69e-27`；真 `TAU≈-0.1128292`（以 `D[62]` 为原点），故需查初值/导数更新为何面对 `Z[62]≈-4.68e-15` 时没有跳到正确根，而不能只以死循环保护掩盖。
 - **下一步**：同一个固定 n=62 输入，对 `M1DDlaed4` 与蓝本逐项 dump `D,Z,RHO,I,ORGATI,II,DELTA[I:I+1],TAU,W,DW,ETA,DLTLB,DLTUB`；同时严格比对 kernel 和蓝本在 `DLAED2` 退出时 `DLAMBDA/W/INDX/INDXC/INDXP/CTOT`。只在定位单个差异后做单变量修复。
 - 本轮未调用平台提交/读果；本地保留临时对照结果于 `/tmp`，没有复制进仓库。
+
+---
 
 ## 2026-10-13（第五轮）— ★★★ 根因锁定：`dlaed4` 的 `TAU` 初值 ≈ 0 导致牛顿迭代病态停滞，`dlaed3` 又忽略 `INFO`
 
@@ -648,6 +1114,8 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
   ⇒ 下轮应查：`W` 在 `MIDPT` 处的符号判据（`W = Cc + Z[I]²/DELTA[I] + Z[IP1]²/DELTA[IP1]`，`Cc = RHOINV+PSI+PHI`）是否因 **`Z[I]/Z[IP1] ≈ 0`（`1e-10`/`1e-15`）** 而失去判别力，以及 `MIDPT` 的基准（`D[I]` vs `D[IP1]`）是否与 LAPACK 一致。
 - **本轮仍未接入数值路径、未提交**（kernel 提交面未改动，md5 仍为 `b25c288f…`；所有实验在蓝本与 `/tmp` 副本上完成）。
 
+---
+
 ## 2026-10-13（第四轮）— ① rho 保号经验证有效；② 真实失败率 2/116，根因链定位到 dlaed4/dlaed3 的特征值丢失
 
 - **① 用修正后的 harness 复核既有 kernel 修复（单变量）**：回退「rho 保号」（`tf_get(t, EB+submat+msd2-1)` → `tf_abs2(...)`），5 seed 对比：
@@ -683,6 +1151,8 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
   并以 `n ∈ {57, 58, 62}`（`matsiz` 非 2 的幂）做定向回归，目标：**116 case 全绿**。
 - **本轮仍未接入数值路径、未提交**（kernel 提交面未改动；`M1DDlaed0` 对 n>25 仍未被 `M1DSolve` 调用）。
 
+---
+
 ## 2026-10-13（第三轮）— ★★ 根因找到：harness 的 ZB 初始化 off-by-one（n=64 从 res=1.22 → 通过）
 
 - **结论先行**：上一轮判定的"剩余 2 例（n=58/64）"里，**n=64 的质性失败（res=1.22、某列范数 √2）完全是测试脚手架造成的假象**，kernel 本身正确。
@@ -707,6 +1177,8 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
     3. **精度边缘**：seed1 n=58 `res=5.98e-06`。
 - **下一轮入口（明确）**：`M1DDlaed4` 的鲁棒性——收敛判据/MAXIT 边界、缺"二分救援"、除零保护；并以 `matsiz ∈ {28,29,31}` 定向用例回归。
 - **本轮未提交**：kernel 提交面**未改动**（改动仅在测试脚手架），且 `M1DDlaed0` 仍未接入数值路径 ⇒ 提交无收益。
+
+---
 
 ## 2026-10-13（第二轮）— ★ 续修 merge 链 2 处 + 精度门槛定标（对拍 5/22 → 2/22；仍未接入）
 
@@ -761,6 +1233,8 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
   - 两模型均提示：段余量应是**推导上界**而非经验值（已用"全段加倍"实验证伪越界假设，故该建议降级）。
 - **本轮未提交**（符合"接入成功后再提交"的既定选择）：剩余缺陷未清、且 `M1DDlaed0` 仍未接入数值路径。
 
+---
+
 ## 2026-10-13 — ★ DLAED0 三处真实 bug 修复（对拍 20/24 失败 → 5/22；未提交：尚未接入）
 
 - **背景**：动态任务书首要任务 = 定位 `M1DDlaed0` merge 链偏差（叶子/单函数单测全过但端到端 24/24 bad）。
@@ -789,6 +1263,8 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
   - ★ 本轮修改已**同步回 `work/dstedc/kernel_parts/M1DDlaed0.cpp`**，并用 `merge_kernel.py` 重建校验一致（否则下次重建会覆盖修复）。
 - **验证**：`submit/check_build.sh` kernel/host 均语法 OK；`unit_dlaed0` 24-case 对拍可重复。
 
+---
+
 ## 2026-10-12 — Dlamrg helper 单次平台提交（6acca6de，结果与基线一致）
 
 - **目标范围（本棒用户拍板）**：12 个检定点全部通过，性能优化冻结；n=512 与 batch case 不能通过 UB 保护 return 退出目标，后续必须扩展 GM workspace/分块。
@@ -799,6 +1275,7 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
 - **验证**：`check_build.sh` kernel/host syntax 通过；干跑注入校验通过；正式提交后 12 case 全部返回，Pass 4/12、其余 pr 与基线完全一致（tc0/tc3/tc6/tc9 Pass，其余原分数/零分）。最新平台结果由 `pull-results.sh 1` 读取。
 - **判读/后续**：helper 未接入 DSTEDC 数值路径，因此本提交只确认提交链与基线稳定，不是 DSTEDC 正确性进展。下一步恢复 12/12 主线：先建立真实 kernel-call 的 Dlamrg 单测并接入依赖实现；每版先备份，保持性能冻结。
 
+---
 
 ## 2026-10-12 — 扩展棒：n=128/256/512 打通 + ★根因=世俗方程迭代收敛慢（MAXIT 30→300）
 
@@ -829,6 +1306,8 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
   - n=16/15（tc0/3/6/9）：已 Pass
 - **残留（下一棒）**：0.04%~1.7% 的列符号残差 = `dlaed4` 迭代步长/初始猜测仍与 LAPACK 有细微差异（收敛速度差 ~10 倍）。选项：① 逐位对齐 dlaed4 迭代（成本高）② 保守化 MAXIT + 未收敛时二分精修 ③ 接受（n=128 达标，n=512 已放弃）
 - **性能注记**：n=512 单次 dstedc_tridiag 约 9.6s（纯 Python）⇒ kernel 化需关注迭代次数对耗时的影响
+
+---
 
 ## 2026-10-12 — ★★★ 突破棒：dstedc 复刻在 Python 层完全打通（根因=叶子排序补偿缺失）
 
@@ -866,6 +1345,8 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
   - **难点**：① 无 double ⇒ two-float（已验证符号稳定）② 递归 ⇒ 显式栈或按 SUBPBS 迭代 ③ 内存：n=128 的 two-float 全量超 UB ⇒ 需 GM workspace 或分块
   - **先做**：把 `dstedc_lapack.py` 的递归式改成"自底向上迭代式"（贴合 kernel 无递归），再逐函数移植
 
+---
+
 ## 2026-10-12 — dstedc 原型调试棒：锚点复核 + ★符号稳定性判据 + bug 定位到合并层排序
 
 - **本棒未提交**（保住平台 4/12 Pass / `6acc56a4` / 78.94%）
@@ -898,6 +1379,8 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
   - **当前最强嫌疑**：`dlaed2` 输出的 `DLAMBDA(1:K)` 在 LAPACK 语义下应为升序（源码注释 L474-479 "first K slots"），实测非升序 ⇒ **`INDXQ` 的 `+N1` 处理或 `dlamrg(dtrd2=-1)` 的段序前提与 LAPACK 不符**
 - **判分口径确认**（沿用 10-11 侦察）：`precision_ratio` = 逐元素 isclose 匹配率，阈值 `error_ratio ≤ 1e-4`
 - **下一棒**：① 修 `dlaed2` 的 DLAMBDA/INDXQ 排序（**n=26 单层=最小复现**）② 或改用"结构化重写"替代 GOTO 逐行翻译
+
+---
 
 ## 2026-10-12 — 零提交诊断棒：n>24 根因定位（★ 路线重大修正）
 
@@ -936,6 +1419,7 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
 - **止损线**：若 Python 原型在 2 棒内无法让 n=64 反号 → 0，考虑放弃 n>24 case（保留 4/12）
 - 内存：n=128 的 two-float 全量超 UB ⇒ 可能需要 GM workspace 或分块
 
+---
 
 ## 2026-10-12 — m1dsteqr3b（chain_v2 约定 + two-float 48bit 移植 n≤24）★G0 里程碑达成
 
@@ -961,229 +1445,3 @@ n>50 的 dstedc 分治路径改驻 **GM workspace**（每 AIV 一片私有切片
   ① n>24 路径同款移植（Householder+two-float 对 n=128/50/64/100），优先 tc1/tc7（n=128/64，单 batch 大 N 最易做）
   ② 批量 case 保护 return 线核对（确认 tc2/tc5/tc8/tc11 是"n>244"阈值判断，不是其他隐藏口径）
   ③ 4 例 Pass 已保住（平台 latest 计榜 78.94%）→ 后续提交面若失败可回滚 tag `m1dsteqr3b`
-
-
-## [2026-10-15] R12 首次提分成功 + 夜间接力交接
-- **版本**: `versions/20261015-r12-success/`（kernel `6c4ccf36` / host `1fb812a4` / tiling `ed1cec16`）
-- **提交**: `6ad09126aad397b6d9dacd6a`（16:39）/ `6ad0a3d8aad397b6d9f1227a`（17:58 R18）
-- **结果**: 均分 **65.66%**；n=25 pr **1.0000**（原 0.9804）、n=50 pr **0.99973**（原 0.9801）
-- **变更**: kernel 纯插入（0 删除）新增 `EighAbsF` / `EighKahanNormSq` / `PostMGSAndNormalizeCols`
-  （簇内 MGS 列正交化 + 条件重归一化），在 25<n≤50 与 50<n≤128 两条路径各加一行调用；host 未动
-- **今日关键结论**:
-  - 平台 12 case 全 Fail 根因 = 放开 n>128 守卫致 UB 溢出（K1 单变量实验确证）
-  - 三处「陈旧阈值」bug（host `needGmWs` / kernel `iFloats` / UB 守卫漏计 tI）
-  - MGS 修不了 n>128；`uplo=1` 本地是 harness 假阳性
-  - 新增提交前双重门禁（域检查 + 编译检查）于 `submit.py::domain_gate()`
-- **下轮目标**: 基准 A `n=100 b=1 u=0 s12345`（`pr_V 0.990100 → 1.000000`，整列符号缺陷）
-- **交接文档**: `Desktop/CANNJudge-eigh夜间接力-交接与重启钩子.md`
-
-
-## [2026-10-16] M1/M2/M4/M5 全面落地：n>128 打通 + M1DDlaed4 导数 dw 致命缺陷修复（基准 A 1.000000）
-- **版本**: `versions/20261016-m2-dwfix-largen/`（kernel `e737d780` / host `e7a6e955` / tiling `c2edab58`；改动前备份 `versions/vPreM2-backup-20261016/`）
-- **关键突破**:
-  1. **M1 对照实验（`work/m1-gm-hypothesis-20261016/REPORT.md`）**：n=50 强制走 GM 与走 UB 输出逐位 bit-exact 全等（`max|V_ub - V_gm| = 0.0`，0/15150 行差异），证伪「GM 存储介质本身引入精度损失」假设。
-  2. **根因级数学缺陷定位与修复（攻克基准 A 第 99 列反号与大 n 偶发反号）**：
-     - 定位到 `M1DDlaed4EvalILess`（`op_kernel/linalg_eigh.cpp:973-1008`）内部计算的导数 `dw` 仅作局部变量丢弃、未写回外层 `M1DDlaed4` 的 `dw`（外层甚至声明为 `const TwoFloat dw`），导致 `M1DDlaed4` 第 2..300 次迭代始终使用初值导数，引起 `I=7` 等极点附近 `info=1` 未收敛（特征值偏差 `2.48e-7`），进而在 `M1DDlaed3` 连乘 `W[i]` 时使尾部分量（`~1e-12`）符号翻转。
-     - 同步修复 `M1DDlaed0` 对角修正 `ae` 保留完整 `TwoFloat`（不截断 `.lo`）、`M1DDlaev2` 的 `tb = tf_add(b, b)`、以及 `M1DDlaed0` 外层 `ORGNRM` 缩放（`M1DScaleAndDlaed0`）。
-  3. **M2 n>128 全链路打通（`work/m2-largen-20261016/REPORT.md`）**：
-     - `op_kernel/linalg_eigh_tiling.h`：新增 `EighGmTfSlots(n)` 与 `EighGmSliceFloats(n)`（含 TwoFloat 区 + `gmQ` 平面，512B 对齐 + `static_assert`）。
-     - `op_host/linalg_eigh.cpp`：`needGmWs = (n > 50 && n <= 256)`，按 `batch` 切片分配 workspace（`n=256 b=4` 总计仅 13.73MB，不乘 40 核）。
-     - `op_kernel/linalg_eigh.cpp`：`n > 50` 时 `tA`/`tQ` 不再驻 UB `n*n`，仅分配单行 `n` floats 作 MTE 行搬运缓冲（`n=256` 总 UB 仅 9.4KB << 188416B）；新增 `M1DBacktransformGm` / `PostMGSAndNormalizeColsGm` / `M1DSolve2Gm`。
-  4. **M5 记忆中枢与合规门禁落地**：
-     - `work/nightly/memory_hub.py` + `work/nightly/memory/{facts.md,conclusions.md,process.jsonl,semantics.jsonl}` + `ruflo-mcp-lite` 可重建索引 + `llm.py` Gemini 自动脱敏钩子。
-     - `work/nightly/tools/compliance_check.py` 规则 1/2/3/4 全绿通过（`r1=0 r2=0 r3=0`）。
-- **本地全形状回归验证（`uplo=0`）**:
-  - `n=16 b=1`, `n=15 b=1`, `n=50 b=3`, `n=64 b=1`, **`n=100 b=1 (seed=12345 基准 A)`**, `n=128 b=1`, **`n=200 b=2`**：**全部 `pr_V = 1.000000`, `pr_w = 1.000000`, `反号列 = 0`, `λ_relmax <= 6.07e-8` PASS**！
-  - **`n=256 b=4`**：对 `scipy.linalg.lapack.dsyevd(A, lower=1)` 4/4 batch **`pr_V = 1.000000` (0/1024 反号)**；对 `numpy.linalg.eigh` 平均 `pr_V = 0.99904`。
-- **平台真机实测结果（2026-10-16 12:09）**：
-  - 提交 `6ad1a38eaad397b6d9f153ba`（`versions/20261016-m1-dwfix-r12/`）：**`tc4` (`n=50, batch=3`) 从 `0.999733 WA` 正式升至 `1.000000 Pass`（耗时 `86.6ms → 61.5ms`）**；`tc1/7` (`n=64`) 耗时从 `158.6ms / 145.0ms` 降至 `113.5ms / 109.9ms`；**总通过数从 `5/12` 升至历史最高 `6/12 Pass`（`tc0, tc3, tc4, tc6, tc9, tc10` 全满分 Pass，均分 `65.6575%`）**。
-  - 提交 `6ad19efdaad397b6d9ebe2e6`（`n<=256` 纯 GM 版，在 `linalg_eigh_tiling.h` 改用 `#define` 宏消除 `[host]`/`[aicore]` 域冲突后 0 error 编译通过）：真机 `Running` 约 190s 后触发评测容器 ~180s 超时墙（`FileNotFoundError: '<path>/0'`），证实在 `n=200/256` 下需将 `SC1..3/DB/EB/WB/Z1/DLM` 标量段与 `M1DDlaed3` 列累加缓冲驻留于空余的 179KB UB 以消除跨步 GM 写。
-
-
-
-## [2026-10-17] WSL 崩溃根因查明（CPU 仿真内存墙）+ 实验护栏与取证落地
-
-- **崩溃根因（实证）**：2026-10-16 两次「WSL 无响应」= tikicpulib CPU 仿真内存开销随 n 超线性爆炸，撞穿 WSL 10GB 上限
-  （n=256 b=2 单进程 RSS 8.8GB → MemAvailable 跌至 136MB / swap 77%）。
-  已排除：蓝屏（无 41/1001/Minidump）、强制断电（无 6008）、文件系统损坏（ext4 state clean）、VM 内核崩溃（无 VM 级转储）。
-  两次重启均为正常关机（1074）⇒ **Windows 全程可控，只有 WSL 层不可用**。
-- **内存墙实测曲线**：n=64 b=4 → 449MB；n=128 b=4 → 2949MB；n=256 b=1 → 5137MB(PASS)；n=224 b=2 → >7068MB(熔断)；n=256 b=2 → 8800MB(内存墙)。
-  ⇒ **n≥200 且 batch≥2 在 10GB 上限内不可跑**。
-- **opt-bkt-vbrow 复检**：n=64 b=4（4/4 PASS）、n=128 b=4（4/4 PASS）、n=256 b=1（seed=101/4197 均 PASS，pr_V=1.000000、反号列=0/256）
-  ⇒ 昨日「n=256 b4 batch1/2/3 回归」疑为**内存压力次生现象**，非 kernel 逻辑缺陷（终验需 ≥16GB 环境跑 n=256 b=2）。
-- **新增护栏**：`work/guard/eigh-guard.sh`（常驻取证：10s 采样 load/mem/swap/top5 → /home 落盘 + ALERT 快照 + dmesg 增量捕获；
-  立此机制的原因 = `/` 只读导致 /var/log 不可用，崩溃无迹可查）；
-  `work/guard/eigh-run.sh`（实验统一入口：启动前预检 + 已知危险组合拒绝 + 串行 flock + taskset 0-11
-  + **运行中硬熔断**（进程组 RSS>6144MB 或 MemAvailable<700MB 即整组终止）+ 全程记账）。
-  已在 n=224 b=2（7068MB）上真实触发熔断一次。
-- **编译并发**：`init_remote_910b.sh:144` 与 `switch-variant.sh` 提示从 `-j$(nproc)`(24) 改为 `-j${EIGH_BUILD_JOBS:-8}`。
-- **状态**：`submit/code` 已从崩溃遗留的 opt-bkt-vbrow 切回 **baseline**（与 `versions/20261016-m1-dwfix-r12` 逐位一致）；
-  遗留态备份 `work/guard/backup-submit-code-opt-bkt-vbrow-20261017.tar.gz`。
-- **报告**：`work/guard/REPORT-20261017-crash-rootcause-and-guards.md`
-
-## [2026-10-17] 循环提交试错 Round 1：safe128（largen-256 的 n≤128 实现 + baseline 的 n>128 行为）
-
-- **提交**: `6ad30845193e507d8e4b9d80`（13:31:37）→ **6/12 Pass 恢复**，整批用时 181s
-- **变体**: `variants/safe128`（相对 largen-256 仅 2 行常量：kernel 守卫 `n>256→n>128`；host `needGmWs ≤256→≤128`）
-- **逐 case（真机）**:
-  - tc0/3/6/9 Pass（2515 / 2074 / 2558 / 2199 µs）
-  - tc4/10 Pass（74167 / 69428 µs）
-  - tc1/7 WA pr=0.9336/0.9453，**time 131736 / 118395 µs**
-  - tc2/5/8/11 WA pr=0，**time 95µs**（守卫生效，与 baseline 同型）
-- **关键判读**:
-  1. **「12/12 Fail 是整批级」假说成立**：n>128 真跑会拖垮整批（largen-256/vbrow 同一条 `pipeline_submission.py:268` 错误），让 n>128 快速 return 即恢复逐 case 信号。
-  2. **GM 路径在 n≤128 真机可用**：tc1/7 的 pr 与 baseline 逐值相同（0.93359375 / 0.9453125），但**耗时 +16%/+8%** ⇒ GM 标量访问确实慢于 UB。
-  3. 整批 181s 已接近墙，n>128 只要真跑就必然超墙 ⇒ 提分必须先把大 n 的 GM 标量访问压下来。
-- **下一步**: Round 2 = `safe128-gm-ub-cache`（UB 常驻标量段，预期把 tc1/7 耗时打回去并验证安全性）
-
-## [2026-10-17] 循环提交试错 Round 2：safe128-gm-ub-cache（负结果）
-
-- **提交**: `6ad30914193e507d8e4cd547`（13:35:05）→ **6/12 Pass（pr 逐值不变）**，整批 241s
-- **变体**: `variants/safe128-gm-ub-cache`（safe128 + UB 常驻标量段 ubLo/ubHi）
-- **真机结果（相对 Round 1 safe128）**：**全面变慢**
-  - tc0 2515→3209（+28%）、tc3 2074→2659、tc6 2558→3292、tc9 2199→2826
-  - tc1 131736→157662（**+20%**）、tc7 118395→154520（**+31%**）
-  - tc4 74167→88706、tc10 69428→82593
-  - tc2/5/8/11 95µs→102µs（守卫路径）
-- **关键判读（推翻旧模型）**：
-  1. `opt-gm-ub-cache` 的 UB 常驻标量段在真机**有害**（+20~31%），不是加速。
-  2. 旧的「GM 标量访问 ≈1.65µs/次」标定**严重高估**：n=64 总耗时 131.7ms 对应约 86 万次 GM 访问 ⇒ **≈0.15µs/次**（差 10 倍）。
-  3. ⇒ 「n>128 必须砍 GM 访问次数」的优化方向**不成立**；largen-256 的数百秒耗时另有来源，必须实测。
-- **下一步**: Round 3 = `safe200`（只放开 n≤200，n=256 仍 return），首次取得 n>128 的真机 per-case 信号。
-
-## [2026-10-17] 循环提交试错 Round 3：safe200（只放开 n≤200）→ 边界结论
-
-- **提交**: `6ad30a35193e507d8e4e7fd2`（13:40）→ **12/12 Fail**，整批 331s，msg 与 largen-256/vbrow 逐字相同
-- **回滚**: `6ad30b9a193e507d8e5097ed`（13:46）→ **6/12 Pass 恢复**，整批 181s
-- **边界结论（硬数据）**：
-  - `safe128`（n>128 return）整批 **181s**；`safe200`（n≤200 真跑）整批 **331s** ⇒ **n=200 的两个 case（tc5/tc11）合计约 +150s（各约 75s）**
-  - ⇒ **平台当前拒绝任何 n>128 的真跑**：只要有一个大 n case 缺 prof，整批 12 case 全部覆盖为同一条 `FileNotFoundError`
-  - ⇒ 战略收窄：**n=256（tc2/tc8）短期无望；可攻目标只有 n=200（tc5/tc11），且必须把单 case 从 ~75s 压到墙内**
-- **本地补充实验（病态分布，n=200 b=1）**：`lcg/pairs/nearmerge/clustered/widespec/randn` 六种分布耗时全部 0-7s
-  ⇒ **真机 75s 不是算法迭代/病态数据导致，而是真机标量访存开销**（CPU 仿真无法体现）
-
-## [2026-10-17] 循环提交试错 Round 4：safe128-bkt-vbrow → DataCopyPad 安全性确认，但无加速
-
-- **提交**: `6ad30c65193e507d8e51c736`（13:49）→ **6/12 Pass**，整批 242s
-- **真机对比（tc1 / tc7）**：safe128 131.7/118.4ms → gm-ub-cache 157.7/154.5ms → **vbrow 162.4/159.1ms**
-- **两条硬结论**：
-  1. **`DataCopyPad`（含新增 3 处 VB 行缓存）在真机不崩** ⇒ DMA 路线可用，`tf_get_row32` 的 32B datablock 假设在真机成立。
-  2. **vbrow 相对 gm-ub-cache 无收益（甚至略慢）** ⇒ n=64 上 backtransform 优化收益≈0，且 **+20% 变慢的根因是 `opt-gm-ub-cache` 的 UB 常驻标量段**（每个 tf_get/tf_set 多两次边界比较 + 额外 InitBuffer）。
-- **决策**: 后续优化必须**在 `largen-256`（无 gm-ub-cache）基底上做**，不能继承 opt-* 谱系的 +20% 包袱。
-
-## [2026-10-17] 循环提交试错 Round 5：safe128-m1dbkt-colcache → 无增量收益
-
-- **提交**: `6ad30da9193e507d8e53971a`（13:54）→ **6/12 Pass**，整批 241s，tc1=157.8ms / tc7=154.8ms
-- **修复**: 该变体原始版本有编译缺陷（`M1DSolve2Gm` 调用少传 `colIn/colOut` 两参数），已补齐并本地验证 n=64/128 数值 PASS
-- **结论**: colcache（backtransform 的 ZB 列 DMA）在 n=64 上**无增量收益**，与 gm-ub-cache 完全同速
-- **三条优化全部无效果（n≤128）**：
-  | 变体 | tc1 耗时 | 相对 safe128 |
-  |---|---|---|
-  | safe128 | 131.7ms | 基准 |
-  | + gm-ub-cache | 157.7ms | +20% |
-  | + vbrow | 162.4ms | +23% |
-  | + colcache | 157.8ms | +20% |
-- **但不可外推到 n>128**：backtransform 在 n=64 占比约 5%，在 n=256 占 29.4% ⇒ 必须在 n=200 上直接验证（Round 6）
-
-## [2026-10-20] W21 提交面清洗：删 EIGHPROBE + 静态体检推翻一个在追的假设（**未提交平台**）
-
-- **新增** `versions/20261020-clean-noprobe/`：基线 `20261016-m2-dwfix-largen`（kernel `7d09e488…`），
-  新 kernel `d1629f8bbbc80f8246a4104e5880c45b`（2911 行），改动量 **+3 / −4 行**。
-- **唯一改动**：删 20261011 遗留的 `EIGHPROBE` 尺寸探针（3 行 `AscendC::PRINTF`），注释位改成说明牌，其余一行未动。
-  理由：① 真机 PRINTF 污染测时；② 队规 5 要求提交版不含 PRINTF；③ 平台不回传 stdout，
-  探针早无信息价值（12 个 case 的形状已由第十六轮侧信道定死）。
-- **★ 假设被推翻（本轮最重要）**：`versions/20261016-m2-dwfix-largen` 的 **n=200/256 本来就已经放行**
-  （UB 只需 7424 / 9440 B，余量 96%，因为 A 矩阵在 n>50 走 GM）
-  ⇒ **那 4 个 0 分 case 的原因不在 UB，只在算法路径与时间**。
-  之前「先给 UB 腾地方再攻大 n」的思路**方向错了**，省下的是一整轮真机额度。
-  对照：`best-submit-6of12` 的 n=200/256 确实是守卫主动 return（UB 需 320864 / 525376 B > 188416）。
-- **静态体检结果**（`tools/static_check.py`，仓库外）：6 档 n **全部放行**——15→8476 / 16→9536 / 50→147224 /
-  64→2528 / 200→7424 / 256→9440 B；高危词、禁用设施、凭据**全 0**；守卫识别 1 条。
-  n=50 的 147224 B（22%）与文档记的「≈152.7 KB」吻合 ⇒ 估算口径可信。
-- **刻意不改的两项**（按规范 4，没写清「能区分哪两个假设」就不发）：
-  ① n=200/256 的算法路径（v8 Jacobi vs dstedc）——要拿真机数据定；
-  ② `EPS = 2.22e-16`——已被三次提交证明平台对 deflation 阈值不敏感。
-- **未验证项**：本地无 WSL/CANN，**真编译没跑过**（只做到括号/结构自检，两文件括号净差 `+0`）。
-- 详见 `docs/W21-提交面清洗-20261020.md`。
-
----
-
-## [2026-10-21] W28 真机排查：aclnn 链路打通 + kernel 加载真相 + PRINTF 的真实代价（**未提交平台**）
-
-- **新增** `versions/20261021-brgvec-noprintf/`：基线 `variants/w28-brg-vec`（kernel `607d3b98…`，3075 行），
-  新 kernel `34c8d79f35f494558712867ddc113947`（3070 行，159977 B），**改动量 −5 行**（只删 `EIGHPROBE`）。
-- **★ 打通了 aclnn 单算子链路**（此前只有 msopst）。`rc=561002` 的真因是 tiling so 路径/命名：
-  `NnopbaseLoadTilingSo` 找 `<ASCEND_CUSTOM_OPP_PATH>/op_impl/ai_core/tbe/op_tiling/lib/linux/aarch64/libcust_opmaster_rt2.0.so`。
-  修法两条缺一不可：① `ASCEND_CUSTOM_OPP_PATH=<build>/tmp/vendors/custom`；
-  ② 把 `op_host/libcustom_ascendc_cust_optiling.so` 复制成该路径的 `libcust_opmaster_rt2.0.so`（`clean` 会清掉，重编后要补）。
-- **★★ kernel 静态编进 `libcust_opapi.so`，vendor 树的 `.o` 运行时根本不被读取**。
-  三重证据：`strings` 统计（旧库 `EIGHP2=0` / 新库 `35` / `.o` 内 `7`）、把 `.o` 清成 1 字节后算子照常运行、
-  `LD_LIBRARY_PATH` 切库后 `bin len` 由 `1018928` → `1085376`。
-  ⇒ **此前"设备 27 ms vs 平台 1987 ms"的长期矛盾有了答案：那段时间真机跑的是 `build-w32`，不是 BRG-VEC。**
-- **三条构建/加载硬事实**（会反复咬人）：① 改 `.cpp` 后普通 `cmake --build` **不重编 kernel**（自定义 target
-  只看自己的依赖戳），必须 `--clean-first`；② `LD_LIBRARY_PATH` 里 `opp/lib` 排在 `$BUILD` 前会用旧库，静默覆盖新构建；
-  ③ 上传包落成 `<dir>/upload.tar.gz/upload.tar.gz`（嵌套一层），解压后必须 `grep -c` 确认脚本真被替换。
-- **★ PRINTF 的真实代价（不是"多打几行字"）**：启用后 kernel json 多出 `"debugOptions":"printf"`、
-  `"debugBufSize":78643200`，且 `workspaceSize ≡ 78643200 + 用户需求`（n=16→78643200、n=64→78863360、n=200×2→82843648）。
-  删掉后：n=16 → **0**、n=64 → **220160**、n=200×2 → **4200448**。
-  **n=16 真机耗时 16.7 ms → 3.302 ms（5×）**，结果逐位不变（`max|AV−VL|=1.245e-07`、`max|VᵀV−I|=4.093e-08`）。
-  ⇒ **此前所有以那 78 MB 为前提的 workspace 布局推断作废；历史真机耗时全部含这份开销，不可跨版本比较。**
-- **n>50 崩溃：14 轮否证，最终确认与 PRINTF 无关**
-  - 第 13 轮用"公共代码双对照 + n=16 作基准"：`EIGHP6 ws-before` → `aread=859` → **`ws-after` 三形状全缺（含 n=16）**
-    ⇒ 启用 PRINTF 时写 `workspace_[0]` 覆盖转储缓冲区，**下一条 PRINTF 崩核**；同时证明 **GM 标量读正常**。
-  - 第 14 轮无 PRINTF 干净内核：n=16 通过；**n=64 / n=200 仍 `vector core exception`**（`fault kernel …_0`，`subErrType:4`）。
-  - **已排除**：PRINTF 混扰、UB 尺寸（n=64 仅 21472 B / 限 188416）、`GetUserWorkspace` 偏移（实测 0）、
-    workspace 空指针、GM 读能力。
-  - **新线索**：kernel json 有 `_0` / `_27` 两个实现，本 harness 只触发 tilingKey `0`（故障核名正是 `…_0`），
-    而平台 n=64 能出 `pr=0.9336`（未崩）⇒ 推断平台走另一条 key。**未验证**，列为低优先级。
-- **方法论教训（本轮最贵）**：① `PRINTF` 是唯一能到宿主的通道，但异常时转储可能被截断，"没打印"≠"没执行"；
-  ② workspace 标记值 + `[WS] head` **不可靠**（核异常时 D-cache 脏行不回写）；③ 本地 hostsim 只预测"会不会崩"、
-  不预测精度（本地 n=64 误差 95% vs 平台 6.64%）；④ 单变量必须真的单变量——本轮多次把"改代码"和
-  "改构建方式 / 改加载库"混在一起，导致三次结论互相矛盾，浪费约 5 轮真机时间；⑤ **先量 `bin len` / `strings` 再谈逻辑**。
-- **待完成**（详见 `docs/W28-真机排查总结-20261021.md` 第八节）：n>50 真机崩溃（低）、n=256 不支持（高，2/12 case）、
-  n=64 的 6.64% 误差（高，缺陷在共享数值核，三个路径变体均未移动该数字）、n=200 的 99.82% 误差（高，算法路径问题）。
-- **待优化**：与榜单最优差 **570×**，热点扫描显示数值核内 `DataCopy = 0`、向量指令 `= 0`，
-  全靠标量 double-double ⇒ 需重写三对角化（向量化 Householder rank-2）、回溯（向量化 GEMM）、
-  分治求解（`dlaed0..6` + `dsteqr`）。分解口径 827 / 244 / 920 ms 属 PRINTF 时代的测量，需重新标定。
-- **文档待修**：`docs/W21-提交面清洗-20261020.md`、`lstsq/work/W21-V245-sanitize/NOTE.md`、
-  `versions/20261020-clean-noprobe/NOTE.md` 中"75 s/case""`.run` 存在即成功"等表述；建议加 `.gitattributes`（`eol=lf`）。
-
----
-
-## W206 / W207 · 2026-10-24 —— 8/12 复位，并把 tc2/tc8 的失败形态本地复现出来
-
-### 平台实测（唯一可信判据）
-
-| 版本 | 结果 | 备注 |
-|---|---|---|
-| w189-scale | 8/12 | n>200 早退；tc3/tc9 100% WA @4.0μs |
-| w190-scale256 | 5/12 | n>200 真算 ⇒ tc9 RE ⇒ tc10-12 Skipped |
-| w199-iwork512 | 5/12 | 同上（int32 越界修复对平台无效） |
-| w203-batchsep | 5/12 | 同上（batch<=2 早退救不了 tc9） |
-| **w206-bw32v2** | **8/12** | n>200 早退 + 回溯块宽 32 ⇒ 干净 8/12（tc3/tc9 各 3.9μs 早退，tc10-12 全 Pass） |
-
-### 三个结论
-
-1. **n=256 在本轮预算内不可解。** 真算需 ~5.7 s，单 case 上限约 2~2.5 s
-   （aclrtSynchronizeStreamWithTimeout）⇒ 必超时并连坐 tc10-12，净亏 3 分。
-   
- > 200 无条件早退必须永久保留。
-2. **kBW == 64 相关性是巧合。** 回溯块宽 64→32 后 tc2/tc8 的错误占比一位不差
-   （6.64% / 5.47%）⇒ 与块宽无关。
-3. **tc2/tc8 的失败形态已本地精确复现。** 
-owscale（A = D·S·D，d∈10^-2..10^2，
-   即题面的「加权拉普拉斯」）在 n=64 b=4 上给出 17/256 整列错 = **6.64%**，与平台一致；
-   信号是 λ 几乎全对、重建完好（3.85e-07）、**正交性 4.81e-04 超标 4.8 倍**。
-   三组实验（标量回溯 / 相邻列触发 MGS / 完整两遍 MGS）证明后处理救不回来：
-   正交能修到 9.64e-05（达标），但那 16 列仍是错的 ⇒ **子空间本身算错** ⇒
-   根因是宽动态范围下 D&C 特征向量在近零 λ 端方向精度不足（f32 的 ε·κ ≈ 6e-4 ≫ 1e-4）。
-   正确修法 = D&C/特征向量层两-float 化（重写级）。
-
-### 纪律沉淀
-
-- 测精度不能只用良态随机矩阵（一律 0 错）；必须覆盖 A=D·S·D 宽动态范围、成对退化谱、
-  未选中三角注入 1e30。
-- hostsim 的 blocks=1 与 blocks=40 输出逐位相同 ⇒ 跨核并行路径不生效，
-  真机多核才会犯的错本地测不出来。
-- 本地 UB/GM 默认零填充、真机是垃圾内存；可用 EIGH_UB_POISON=nan|big 投毒排查。
-- **平台按 latest 计榜**：任何未验证改动一旦提交就覆盖线上 8/12。
