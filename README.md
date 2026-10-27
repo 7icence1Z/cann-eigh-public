@@ -32,20 +32,26 @@ docs/
 eigh/                    # eigh 算子工程：variants/（全部变体）/ best-submit-*/ / attempts/ / CHANGELOG.md
 lstsq/                   # lstsq 算子工程：best-submit-1of12 / work/ / trial-ledger.jsonl
 cannlab-真机/            # CANNLab 上机实况、两组并行与接替方案、交接
-op_host/ op_kernel/      # 仓库根的历史模板；当前提交取 eigh/best-submit-11of12/
+op_host/ op_kernel/      # 仓库根的历史模板；当前提交取 eigh/best-submit-12of12/
 关机快照-20261019.md     # W15 收工时的完整状态（额度/账号/坑位）
 ```
 
-## 当前状态（2026-10-26 · 平台11/12）
+## 当前状态（2026-10-27 · 平台12/12 达成）
 
-**当前最优：W310，平台11/12。** tc9首次通过；仅tc3 Wrong Answer 0.10%/523ms，其余11点Pass。当前工程为`eigh/best-submit-11of12/`；W295保留在`eigh/best-submit-10of12/`作回退。先实现12/12，再完成每个测试点低于100ms；agent不自动提交平台。
+**当前最优：W353，平台12/12，全部错误占比 0.00%。** 当前工程为`eigh/best-submit-12of12/`；
+W329（tc3 WA 0.10%）保留在`eigh/best-submit-11of12/`作 1× 阈值对照，W295 在`best-submit-10of12/`。
 
-- 当前工程：[best-submit-11of12](eigh/best-submit-11of12/NOTE.md)，7/7文件与W310 ZIP一致。
-- 平台逐点表与实现：[W310完整记录](docs/W310-平台11of12与边界行精度修复-20261026.md)；[文档索引](docs/README-索引.md)。
-- W310相对W295：tc3错误3.03%→0.10%，tc9 3.12%→Pass；原10个通过点保持，无RE/Skipped。
-- 关键修复：子合并首末边界行保留TwoFloat，其余行仍f32向量化；不改tol、DELTA符号或列相位规则。
-- 当前实验从W310继续，W295留作回退；QL重放的历史快速路径与平台符号不匹配，不能凭自建样例通过恢复为提交方案。
-- tc3残留与一列反号量级吻合，但尚无平台输入/golden；先完成12/12，再压低所有点至100ms内。当前无独立真机，不启动环境、不自动提交。
+- 当前工程：[best-submit-12of12](eigh/best-submit-12of12/NOTE.md)，源码 [variants/w353-tol-half](eigh/variants/w353-tol-half/NOTE.md)；
+  提交包 `work/w353/w353-tol-half.zip`（SHA256 `F501E7E4…3CC95A`），kernel SHA256 `F09F2A49…2A1CD737`。
+- 平台逐点表与实现：[W353完整记录](docs/W353-平台12of12达成-20261027.md)；诊断链 [W352 80位真值审计](docs/W352-80位真值分类审计-20261027.md)；[文档索引](docs/README-索引.md)。
+- W353相对W329**只改一行**：`M1DDlaed2` 的 `DLAMCH_E` `2^-52 → 2^-53`（收缩阈值 `tol` 整体 0.5×）。
+  tc3 由 WA0.10% 变 Pass，其余 11 点错误占比仍 0.00%（0.5× 只放回本该保留的那一列）。
+- 定位依据：tc3 的 0.10% = 恰好一列反号；80 位反幂迭代真值证明我们的 z 精度 0.1%~1.4%、
+  逐合并降维判定与真值零差异 ⇒ 该列 `m=rho·|z|/tol` 压在 1 附近，被我们 z 的 ~1% 误差压到阈值下。
+  阈值三点扫描（0.5×/1×/4× = 0.00%/0.10%/0.20%）确认其落在 `(0.5,1]`。
+- **下一阶段唯一目标：性能**。6 个大点 tc2/3/6/8/9/12 = 152/601/991/149/519/951ms，
+  平台最优 0.49~2.2ms（差 100×~800×）；小点 tc1/4/7/10 已在 3.3× 内。
+  提速顺序按用户指定：先 tc6/12，再 tc3/9，最后 tc2/5/8/11。当前无独立真机，不启动环境。
 
 ## 快速开始
 

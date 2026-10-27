@@ -1,75 +1,77 @@
-# `eigh/variants/` —— 变体目录索引
+# `eigh/variants/`：变体索引
 
-> 权威现状：`../../docs/W231-现状总览与路线判决-20261025.md`
-> 文档该信哪份：`../../docs/README-索引.md`
-> 本目录存放**全部试验变体**（每个变体 = 一份完整的 `linalg_eigh.cpp` + tiling 头 + `NOTE.md`）。
-> 只有极少数是"提交面"，其余都是负结果/探针，**默认不要提交**。
+更新：2026-10-27。**当前 best 为 W353，平台12/12（全部 0.00%）。**
+源码：[w353-tol-half](w353-tol-half/NOTE.md)；归档：[best-submit-12of12](../best-submit-12of12/NOTE.md)。
+W353 = W329 只把 `M1DDlaed2` 的 eps 由 `2^-52` 改为 `2^-53`（收缩阈值 0.5×）。
+12/12 已达成，下一阶段只做性能：6 个大点 152/601/991/149/519/951ms → 每点 <100ms；
+不自动提交平台，不使用 host 代算。
 
-## 一、当前最优归档（2026-10-26）
+## 当前基座与近期结果
 
-| 目录 | 平台 | 说明 |
+| 目录 | 状态 | 已确认结果与用途 |
 |---|---|---|
-| `w310-boundary-rows/` | **11/12，当前最优** | tc9首次Pass，仅tc3 WA0.10%；归档`../best-submit-11of12/` |
-| `w295-comp/` | 10/12，历史回退 | tc3/9 WA3.03%/3.12%；保留`../best-submit-10of12/` |
-| `w297-tolcmp/` | 本地指标同W295 | W310的精确比较基座，已由W310接替 |
-| `w279-bulk-coherent/` | 历史10/12 | tc2/8首次通过；不是当前best目录内容 |
-| `w289-paired-ql/` | 历史平台8/12 | QL相位与平台符号口径不匹配，见W291；不恢复提交 |
-| `w287-ql-residual/`、`w288-ql200/` | 历史自建样例路线 | 自建数值通过不能当作平台通过，暂不作提交方案 |
-| `w245-smallvec/` | 历史8/12 | `../best-submit-8of12/`回退记录 |
-| `w280-host-marker/`、`w281-host-independent/` | 历史诊断 | 用户已退出host代算路线，不进入best-submit |
+| [w353-tol-half](w353-tol-half/NOTE.md) | **当前最优，平台12/12** | tc3 由 WA0.10% 变 Pass；全部 0.00%；6 个大点仍 152~991ms。后续从这里做性能 |
+| [w329-w326-tolw310](w329-w326-tolw310/NOTE.md) | 1× 阈值对照，平台11/12 | tc3 0.10%/596ms；保留作阈值对照基座（= best-submit-11of12） |
+| [w345-separated-bulk-axpy](w345-separated-bulk-axpy/NOTE.md) | **待平台验证** | 固定n256三对角化乘加舍入；双模型下D/E及反射子相同，默认模型输出逐位保留；可能增加用时 |
+| [w342-signed-rowmode](w342-signed-rowmode/NOTE.md) | 平台11/12，未提分 | tc3仍0.10%/599ms，tc9 Pass/521ms；修复合法大尺度λ反例，但不替换best |
+| [w336-scalednorm](w336-scalednorm/NOTE.md) | 平台11/12，未提分 | tc3仍0.10%/601ms，tc9 Pass/521ms；安全范数修复保留为数值修复，不替换best |
+| [w334-tiny-tail](w334-tiny-tail/NOTE.md) | 平台11/12，未提分 | tc3仍0.10%/610ms，tc9 Pass/529ms；尾递推没有消除残留，不替换best |
+| [w335-vsign256-probe](w335-vsign256-probe/NOTE.md) | **诊断完成，平台10/12** | tc3 99.83%、tc9 99.94%；确认n>200的V符号敏感，不再提交该探针 |
+| [w328-tftri200-vec](w328-tftri200-vec/NOTE.md) | **平台9/12，n200路径已撤回** | tc6/12约98%错误，tc3 0.20%；本地逐位一致不能证明设备正确，不再作提交基座 |
+| [w326-qtri64-vec](w326-qtri64-vec/NOTE.md) | n64优化已由W329实测确认 | 四浮点向量化保留在W329；独立原包仍含大四倍阈值，不默认提交 |
+| [w324-child-gemm](w324-child-gemm/NOTE.md) | 组件已并入W329 | n64/n200子合并向量化，边界保留TwoFloat；不作为最新整包 |
+| [w322-secular-ub](w322-secular-ub/NOTE.md) | 组件已并入W329 | GM逻辑访问减少不等于已证明提速，历史W46/W47曾证实只换介质无收益 |
+| [w321-native-tol](w321-native-tol/NOTE.md) | 阈值已在W329回退 | 本地NumPy的64×eps规则不等于判题机规则，本地代理12/12未转化为平台12/12 |
+| [w310-boundary-rows](w310-boundary-rows/NOTE.md) | 历史11/12 | 首次tc9 Pass，tc3 0.10%/523ms；当前best目录已不是W310源码 |
+| [w295-comp](w295-comp/NOTE.md) | 历史10/12回退 | tc3/9为3.03%/3.12%；归档[best-submit-10of12](../best-submit-10of12/NOTE.md) |
+| [w297-tolcmp](w297-tolcmp/NOTE.md) | 历史数值基座 | 已由W310/W329接替 |
+| `w279-bulk-coherent` | 历史10/12 | tc2/8首次通过，不等于当前best内容 |
+| `w245-smallvec` | 历史8/12 | 保留best-submit-8of12历史记录 |
 
-最新逐点数据与因果证据见`../../docs/W310-平台11of12与边界行精度修复-20261026.md`。目标先12/12，再每点<100ms。agent不自动提交平台；用户当前无独立真机。
+当前实测见[W329](../../docs/W329-W326阈值回退与真机回归-20261026.md)、[W334](../../docs/W334-尾递推校正平台复测-20261026.md)；诊断边界见[W332复核](../../docs/W332-W329基座与边界行证据复核-20261026.md)。
 
-## 二、⛔ 绝对不要提交
+## 诊断结论的边界
 
-| 目录 | 平台 | 原因 |
-|---|---|---|
-| `w223-signneg/` | 6/12 | 整列取反实验，把 tc6/tc12 也打坏了 |
-| `w225-n256/`、`w217-n256/`、`w190-scale256/`、`w199-iwork512/`、`w203-batchsep/` | 5/12 | 放开 n=256 ⇒ 单点超时 ⇒ tc9 RE ⇒ tc10–12 连坐 Skipped |
-| `w231-quadtri/` | 8/12 | 四浮点试验。平台数字与基线**一位不差**，因为它只改 `25<n<=50`，而 tc2/tc8 是 **n=64**，从未执行到；仅作证据保留 |
-| `w211a-noscale/`、`w211b-pow2scale/`、`w211c-condscale/` | 0~8/12 | 归一化三连，`w211c` 直接把 tc1 打成 Runtime Error（代码膨胀） |
+- `mk_kc.py`默认仍编译W297。分析当前问题必须显式指定W329并记录哈希，未绑定源码的旧`z≈1e-10`表不能当作当前W329证据。
+- 当前W329 seed7三列z约5e-15～8e-15；极小负DELTA可是真实位移，不能直接当成随机抵消残差并强制定号。
+- W335已确认n>200的V符号参与平台判分；**W353已证明原0.10%就是一个阈值边界列**：
+  该列 `m=rho·|z|/tol∈(0.5,1]`，0.5× 阈值后全 12 点 0.00%。本地符号代理仍不等于隐藏数据。
+- 本地门禁、W/V逐位一致不能替代CANN编译及设备验证，W328已提供反例。每点<100ms仍未达成。
+- 自写hostsim不是官方CPU孪生；devcheck仅为静态规则检查。工具链检查及官方文档依据见[W346](../../docs/W346-官方孪生调试与自写模型边界-20261026.md)。
 
-## 三、按性质分类
+## 仅保留作证据的路线
 
-| 类别 | 代表目录 | 用途 |
-|---|---|---|
-| **当前最优** | `w279-bulk-coherent`、`best-submit-10of12` | 平台10/12；其余best-submit-*为历史归档 |
-| **负结果（保留作证据）** | `w208-orth`、`w209-orth2`、`x-scalarbt`、`w210-dsteqr`、`w211*`、`w231-quadtri` | 记录旧实验的局部失败，不代表tc2/8不可修复 |
-| **探针** | `x-q0probe`、`x-q0probe8`、`x-dumpz`、`x-dumpt`、`x-vecprobe`、`w108-probe107`、`w127/129/131-probe-sign64`、`w170-tc3only`、`w215-n256-min` | 取侧信道 / 分离根因 |
-| **消融与参数扫描** | `_mg*`、`_g512`、`_mvk`、`_r2k`、`_uv`、`w77-safe-v2`、`w78-canon`、`w80-*`、`w82-gm512`、`w86-g256`、`w95-*`、`w96-*`、`w97-halfbatch`、`w99-zbzero100` … | 性能/块宽扫描，多数已被取代 |
-| **历史版本** | `w37`~`w45` 等早期 | 只作对照 |
+| 目录或路线 | 原因 |
+|---|---|
+| `w289-paired-ql`、`w287-ql-residual`、`w288-ql200` | 自建QL数值通过没有转化为平台收益；W289实测8/12，不恢复为默认路径 |
+| `w280-host-marker`、`w281-host-independent` | host求解仅为诊断，用户已退出该提交路线 |
+| `w223-signneg` | 历史整体取反探针，平台6/12，不作提分版 |
+| `w225-n256`、`w217-n256`、`w190-scale256`、`w199-iwork512`、`w203-batchsep` | 历史慢路径曾超时并连坐Skipped，不代表当前n256必须早退 |
+| `w231-quadtri` | 当时未覆盖目标分支，不能据此否定后来已实测有效的n64四浮点路线 |
+| `w211a-noscale`、`w211b-pow2scale`、`w211c-condscale` | 历史缩放负结果，包含tc1 RE，不作为当前基座 |
+| `_mg*`、`_g512`、`_mvk`、`_r2k`、`_uv`、`w77*`、`w78*`、`w80*`、`w82*`、`w95*`等 | 旧消融/参数扫描，逐个查NOTE及后续平台记录，不能只按编号选提交版 |
 
-> `NOTE.md` 是每个变体的原始记录，**按当时的认知写的**。若与 W231 冲突，以 W231 为准；
-> 已知含过期结论的有：`w206-bw32v2/NOTE.md`（tc2 的正交/子空间归因）、
-> `w223-signneg/NOTE.md`（符号可修的前提）、`w231-quadtri/NOTE.md`（"四浮点有收益"未成立）。
+NOTE保留当时认知；冲突时以[文档索引](../../docs/README-索引.md)列出的最新实测与源码哈希为准。
 
-## 四、新增变体前必须确认的两件事
+## 新变体验证
 
-1. **目标 case 的 n 会走到你改的那条分支吗？**
-   `m1Floats` / `aUbFloats` / `qbFloats` 的分支边界是 `n≤25`、`25<n≤50`、`n>50`（GM 路径），
-   `n>200` 一律早退。本轮就栽在这里：改了 `25<n≤50`，而目标是 n=64。
-   查法：`grep -n 'm1Floats\|aUbFloats\|if (n <= 50)' 变体/linalg_eigh.cpp`。
-2. **本地能不能复现平台的失败量级？**
-   良态随机矩阵一律 0 错，必须用 `rowscale4`（`d=10^U[-4,4]`）、`circulant`、`clust8` 等病态族，
-   并用**逐元素带符号**比较（`work/w95/sweep64b.py` 是现成的：报反号列数 + 平台口径错误占比）。
+1. 核对best的platform-result.json和源码哈希，确认目标分支实际执行。当前n256已开放，不沿用旧“n>200全早退”前提。
+2. 同时报λ、有限性、正交/重构、带符号与允许变号误差。两版相同的NaN不是通过；病态族不直接等同隐藏测试。
+3. 提交包无BOM，保留7文件哈希及ZIP回读校验。设备验证前不得用hostsim耗时推断NPU速度。
 
-## 五、构建与自查
-
-```bash
-# 字节级构建（不要用 Set-Content，BOM 会导致 tc1 Runtime Error）
-python D:\cann2026\work\w95\mk_w231.py          # 以 w231 为例：copy + 锚点插入，每次断言命中 1 处
-
-# 提交前自查（devcheck + 官方 12-case + 守卫）
-python D:\cann2026\work\w95\presubmit.py D:\cann2026\cann-eigh-w27\eigh\variants\<变体目录>
+```powershell
+$env:PYTHONUTF8='1'
+$env:PYTHONIOENCODING='utf-8'
+python D:\cann2026\work\w95\presubmit.py D:\cann2026\cann-eigh-w27\eigh\variants\w329-w326-tolw310 --expect=12 --expect-plat=8
 ```
 
----
+W329门禁为题面12/12、代理8/12，实际平台11/12。诊断包必须有明确判读方式，不当作best。
 
 ## 附：历史 —— `w28-abl-A1..A4` 大 n 四级消融（2026-10-21，**已失效，仅存档**）
 
 > 这份内容原本是本目录的 README，但描述的是 6/12 时代的 n=200 消融实验
 > （当时 n=200 单 case ≈75 s、n=256 判"短期无望"）。**现状完全不是这样了**：
-> 现在 n=200 是 1018 ms 且 Pass，n=256 是 `n>200` 早退的 3.7 μs。
+> 当前以W329实测为准：n200约1秒且Pass，n256已完整执行，不再是早退路径。
 > 保留原文是为了查"当时为什么那么判"。
 
 **这四个变体对 n=200 的答案是错的（pr ≈ 0），永远不要当成提交候选。**

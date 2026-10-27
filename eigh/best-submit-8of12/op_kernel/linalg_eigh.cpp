@@ -315,6 +315,11 @@ __aicore__ inline TwoFloat tf_sqrt(TwoFloat a) {
     // 修正：骨架里先 tf_sub_f(a, r1.hi) 再 tf_sub(resid, r1) 把 r1 连减两次 → lo 全错。
     //   正确：resid = a - y²，lo 取牛顿一阶修正 resid/(2y)，恢复 ~48bit 精度。
     TwoFloat r;
+    // [w234] 精确零必须直接返回 0：否则 y0=sqrt(0)=0 后 num/y0 = 0/0 = NaN。
+    //   修复来源 = w180-lapy2 L318-320（w103->w111 的修法，w216/w232 回退时丢失）。
+    //   调用方 M1DTridiag/M1DTridiagPar 在 tf_sqrt **之后** 才判 `nrm.hi == 0`（L2457/L2373），
+    //   零列因此跳不过去，NaN 整例扩散（对角/单位/全 1/秩亏/零行零列）。
+    if (a.hi == 0.0f && a.lo == 0.0f) { TwoFloat z; z.hi = 0.0f; z.lo = 0.0f; return z; }
     const float y0 = SqrtScalar(a.hi);           // 初值: f32 精度
     const float num = a.hi + a.lo;               // hi 主导
     const float y1 = 0.5f * (y0 + num / y0);
@@ -532,6 +537,26 @@ __aicore__ inline void M1DDlasr(const TfCtx& t, int64_t ZB, int64_t CB, int64_t 
         const int64_t i2 = i1 + 1;
         TwoFloat c  = tf_get(t, CB + i1);
         TwoFloat sn = tf_get(t, SB + i1);
+        if (t.ub != nullptr && (ldZ == 15 || ldZ == 16) && ZB == ldZ * ldZ) {
+            // The original A block is dead after reduction; use it as aligned vector scratch.
+            LocalTensor<float> x = (*t.ub)[0], y = (*t.ub)[16];
+            LocalTensor<float> ax = (*t.ub)[32], by = (*t.ub)[48];
+            for (int64_t k = 0; k < ldZ; ++k) {
+                const float av = tf_get(t, ZB + k * ldZ + i1 - 1).hi;
+                const float bv = tf_get(t, ZB + k * ldZ + i2 - 1).hi;
+                x.SetValue(k, av); y.SetValue(k, bv);
+                ax.SetValue(k, c.hi * av); by.SetValue(k, c.hi * bv);
+            }
+            SetFlag<HardEvent::S_V>(EVENT_ID5); WaitFlag<HardEvent::S_V>(EVENT_ID5);
+            AscendC::Axpy(ax, y, sn.hi, (uint32_t)ldZ);
+            AscendC::Axpy(by, x, -sn.hi, (uint32_t)ldZ);
+            SetFlag<HardEvent::V_S>(EVENT_ID5); WaitFlag<HardEvent::V_S>(EVENT_ID5);
+            for (int64_t k = 0; k < ldZ; ++k) {
+                tf_set(t, ZB + k * ldZ + i1 - 1, tf_mk(ax.GetValue(k)));
+                tf_set(t, ZB + k * ldZ + i2 - 1, tf_mk(by.GetValue(k)));
+            }
+            continue;
+        }
         for (int64_t k = 1; k <= ldZ; ++k) {
             TwoFloat a = tf_get(t, ZB + (k - 1) * ldZ + (i1 - 1));
             TwoFloat b = tf_get(t, ZB + (k - 1) * ldZ + (i2 - 1));
@@ -2571,6 +2596,32 @@ __aicore__ inline void M1DSortZ(const TfCtx& t, int64_t DB, int64_t ZB, int64_t 
 __aicore__ inline void M1DBacktransform(const TfCtx& t, int64_t ZB, int64_t VB,
                                         int64_t TB, int64_t n, LocalTensor<float>& Qout,
                                         int64_t SC3 = -1) {
+    if (t.ub != nullptr && SC3 < 0 && (n == 15 || n == 16) && ZB == n * n) {
+        LocalTensor<float> tile = (*t.ub)[0];
+        LocalTensor<float> dot = (*t.ub)[n * 16];
+        for (int64_t r = 0; r < n; ++r)
+            for (int64_t c = 0; c < n; ++c)
+                tile.SetValue(r * 16 + c, tf_get(t, ZB + r * n + c).hi);
+        SetFlag<HardEvent::S_V>(EVENT_ID5); WaitFlag<HardEvent::S_V>(EVENT_ID5);
+        for (int64_t k = n - 3; k >= 0; --k) {
+            const float beta = tf_get(t, TB + k).hi;
+            if (beta == 0.0f) continue;
+            const int64_t beg = k + 1;
+            SetFlag<HardEvent::V_S>(EVENT_ID5); WaitFlag<HardEvent::V_S>(EVENT_ID5);
+            for (int64_t c = 0; c < n; ++c) dot.SetValue(c, tile.GetValue(beg * 16 + c));
+            SetFlag<HardEvent::S_V>(EVENT_ID5); WaitFlag<HardEvent::S_V>(EVENT_ID5);
+            for (int64_t r = beg + 1; r < n; ++r)
+                AscendC::Axpy(dot, tile[r * 16], tf_get(t, VB + k * n + r).hi, (uint32_t)n);
+            AscendC::Axpy(tile[beg * 16], dot, -beta, (uint32_t)n);
+            for (int64_t r = beg + 1; r < n; ++r)
+                AscendC::Axpy(tile[r * 16], dot, -beta * tf_get(t, VB + k * n + r).hi, (uint32_t)n);
+        }
+        SetFlag<HardEvent::V_S>(EVENT_ID5); WaitFlag<HardEvent::V_S>(EVENT_ID5);
+        for (int64_t r = 0; r < n; ++r)
+            for (int64_t c = 0; c < n; ++c)
+                Qout.SetValue(r * n + c, tile.GetValue(r * 16 + c));
+        return;
+    }
     // [E2E-n64-20261013] 栈上 out[] 原为 [26]（硬编码 n≤25）⇒ n>25 越界。SC3 ≥ 0 时改从 UB scratch 段取（需 n 槽）。
     TwoFloat outSa[26];
     const bool oUB = (SC3 >= 0);
