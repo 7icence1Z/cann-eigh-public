@@ -3616,6 +3616,296 @@ __aicore__ inline void M1DSmSolve(LocalTensor<float>& Sm, LocalTensor<float>& Q,
     for (int64_t i = 0; i < n; ++i) Wt.SetValue(i, Sm.GetValue(dO + i));
 }
 
+
+// ===================== [W474] n <= 200 all-UB direct path =====================
+// [W474] The W471 single-tile path needs 3*n*pad floats of vector scratch plus
+//   n*pad for the matrix because it keeps A, Zt and the row-major V resident at
+//   the same time.  At n = 200 that is 480 KB against 184 KB of UB.  The three
+//   tiles are however never live at the same time: the tridiagonalisation owns
+//   the matrix tile, the QR accumulation owns the eigenvector tile, and the back
+//   transform owns the row-major one.  Sequencing them into a single n*n tile
+//   (the caller's Q buffer) leaves only the phase-1 reflectors homeless, and
+//   those are exactly n*n floats of the per-core GM slice (EighGmSliceFloats is
+//   > 2*n*n + 2*n for every n <= 256), so one 2D copy out and n/kN200UbRows 2D
+//   copies back is the entire cost of going from n <= 64 to n <= 200.
+constexpr bool    kN200Ub     = true;
+constexpr int64_t kN200UbMaxN = 200;
+constexpr int64_t kN200UbRows = 12;   // reflector rows re-read per GM->UB copy
+
+// Vector scratch for the n2Ub path: v | t1 | t2 | d | e | tau | rn, pad each.
+__aicore__ inline int64_t M1DN2Floats(int64_t n) { return 7 * M1DSmPad(n); }
+// GM reflector staging tile (folded into szFloats by the caller).
+__aicore__ inline int64_t M1DN2Stage(int64_t n) { return kN200UbRows * n; }
+
+__aicore__ inline void M1DN2Solve(LocalTensor<float>& Sm, LocalTensor<float>& Q,
+                                  LocalTensor<float>& Wt, LocalTensor<float>& Stg,
+                                  const GlobalTensor<float>& gA,
+                                  __gm__ float* gmSpill, int64_t n, uint32_t uplo) {
+    const int64_t pad = M1DSmPad(n);             // the caller gates on pad == n
+    const uint32_t np = static_cast<uint32_t>(pad);
+    const event_t evS = EVENT_ID4;
+    const int64_t V0 = 0;
+    const int64_t T1 = pad;
+    const int64_t T2 = 2 * pad;
+    const int64_t DO = 3 * pad;
+    const int64_t EO = 4 * pad;
+    const int64_t RO = 5 * pad;
+    const int64_t RN = 6 * pad;
+    LocalTensor<float> A = Q;                    // one tile for all three roles
+
+    // ---- 1. load the used triangle, mirror it in place ---------------------
+    {
+        DataCopyExtParams cpIn(static_cast<uint16_t>(n), static_cast<uint32_t>(n * 4), 0, 0, 0);
+        DataCopyPadExtParams<float> padp(false, 0, 0, 0.0f);
+        DataCopyPad(A, gA, cpIn, padp);
+        SetFlag<HardEvent::MTE2_S>(EVENT_ID0); WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
+        for (int64_t i = 0; i < n; ++i) {
+            for (int64_t j = 0; j <= i; ++j) {
+                const float val = (uplo == 0) ? A.GetValue(i * pad + j) : A.GetValue(j * pad + i);
+                A.SetValue(i * pad + j, val);
+                A.SetValue(j * pad + i, val);
+            }
+        }
+    }
+
+    // ---- 2. f32 Householder tridiagonalisation ----------------------------
+    // Row k of the tile holds v (v[k+1] == 1 implied, leading entries zeroed) so
+    // that "A v" and "v^T A" are the same row accumulation.
+    for (int64_t k = 0; k + 2 < n; ++k) {
+        const float dk = A.GetValue(k * pad + k);
+        const float x0 = A.GetValue(k * pad + k + 1);
+        float acc = 0.0f;
+        for (int64_t l = k + 2; l < n; ++l) {
+            const float xl = A.GetValue(k * pad + l);
+            acc += xl * xl;
+        }
+        const float xn = SqrtScalar(acc);
+        Sm.SetValue(DO + k, dk);
+        if (xn == 0.0f) {                        // column already reduced
+            Sm.SetValue(EO + k, x0);
+            Sm.SetValue(RO + k, 0.0f);
+            continue;
+        }
+        const float hy = M1DSmHyp(x0, xn);
+        const float beta = (x0 >= 0.0f) ? -hy : hy;
+        const float lead = x0 - beta;
+        const float tau = (beta - x0) / beta;
+        Sm.SetValue(EO + k, beta);
+        Sm.SetValue(RO + k, tau);
+        SetFlag<HardEvent::S_V>(evS); WaitFlag<HardEvent::S_V>(evS);
+        AscendC::Muls(A[k * pad], A[k * pad], 1.0f / lead, np);
+        SetFlag<HardEvent::V_S>(evS); WaitFlag<HardEvent::V_S>(evS);
+        A.SetValue(k * pad + k + 1, 1.0f);
+        SetFlag<HardEvent::S_V>(evS); WaitFlag<HardEvent::S_V>(evS);
+        AscendC::Duplicate(A[k * pad], 0.0f, static_cast<uint32_t>(k + 1));
+        AscendC::Muls(Sm[T1], A[(k + 1) * pad], 1.0f, np);
+        for (int64_t c = k + 2; c < n; ++c) {
+            const float vc = A.GetValue(k * pad + c);
+            AscendC::Axpy(Sm[T1], A[c * pad], vc, np);
+        }
+        SetFlag<HardEvent::V_S>(evS); WaitFlag<HardEvent::V_S>(evS);
+        float vty = 0.0f;
+        for (int64_t l = k + 1; l < n; ++l)
+            vty += A.GetValue(k * pad + l) * Sm.GetValue(T1 + l);
+        SetFlag<HardEvent::S_V>(evS); WaitFlag<HardEvent::S_V>(evS);
+        AscendC::Muls(Sm[T2], Sm[T1], tau, np);
+        AscendC::Axpy(Sm[T2], A[k * pad], -0.5f * tau * tau * vty, np);
+        AscendC::Duplicate(Sm[T2], 0.0f, static_cast<uint32_t>(k + 1));
+        SetFlag<HardEvent::V_S>(evS); WaitFlag<HardEvent::V_S>(evS);
+        for (int64_t i = k + 1; i < n; ++i) {
+            const float vi = A.GetValue(k * pad + i);
+            const float wi = Sm.GetValue(T2 + i);
+            AscendC::Axpy(A[i * pad], Sm[T2], -vi, np);
+            AscendC::Axpy(A[i * pad], A[k * pad], -wi, np);
+        }
+    }
+    SetFlag<HardEvent::V_S>(evS); WaitFlag<HardEvent::V_S>(evS);
+    Sm.SetValue(DO + n - 2, A.GetValue((n - 2) * pad + (n - 2)));
+    Sm.SetValue(EO + n - 2, A.GetValue((n - 2) * pad + (n - 1)));
+    Sm.SetValue(DO + n - 1, A.GetValue((n - 1) * pad + (n - 1)));
+    Sm.SetValue(EO + n - 1, 0.0f);
+    // [W474] keep a copy of the tridiagonal: the QR overwrites d/e in place and
+    // the Rayleigh refinement in 3b needs the matrix the rotations diagonalise.
+    // V0 and T2 are the two scratch rows the tridiagonalisation has finished with.
+    SetFlag<HardEvent::V_S>(evS); WaitFlag<HardEvent::V_S>(evS);
+    AscendC::Muls(Sm[V0], Sm[DO], 1.0f, np);       // original d
+    AscendC::Muls(Sm[T2], Sm[EO], 1.0f, np);       // original e
+    SetFlag<HardEvent::V_S>(evS); WaitFlag<HardEvent::V_S>(evS);
+
+    // ---- 2b. spill the reflector rows (0 .. n-3) to the GM slice ----------
+    GlobalTensor<float> gSp;
+    gSp.SetGlobalBuffer(gmSpill, n * n);
+    {
+        SetFlag<HardEvent::S_MTE3>(evS); WaitFlag<HardEvent::S_MTE3>(evS);
+        DataCopyExtParams cpSp(static_cast<uint16_t>(n), static_cast<uint32_t>(n * 4), 0, 0, 0);
+        DataCopyPad(gSp, A, cpSp);
+        SetFlag<HardEvent::MTE3_S>(evS); WaitFlag<HardEvent::MTE3_S>(evS);
+    }
+
+    // ---- 3. implicit QR on the tridiagonal, eigenvectors in A -------------
+    // One implicit QR step on the block [L, t]; the rotation chase runs ascending
+    // from (L, L+1) to (t-1, t) so that e[i-1] = r reproduces the shifted
+    // tridiagonal (a descending QL chase does not deflate - see W471 NOTE).
+    // Decisions stay scalar; one rotation is 5 vector instructions on rows
+    // i and i+1, applied in the transposed layout A[r][c] = V[c][r].
+    AscendC::Duplicate(A, 0.0f, static_cast<uint32_t>(n * pad));
+    SetFlag<HardEvent::V_S>(evS); WaitFlag<HardEvent::V_S>(evS);
+    for (int64_t c = 0; c < n; ++c) A.SetValue(c * pad + c, 1.0f);
+    SetFlag<HardEvent::S_V>(evS); WaitFlag<HardEvent::S_V>(evS);
+    for (int64_t t = n - 1; t >= 1; --t) {
+        int64_t iter = 0;
+        bool done = false;
+        while (!done) {
+            int64_t L = t;
+            while (L >= 1) {
+                const float dd = M1DSmAbs(Sm.GetValue(DO + L - 1)) + M1DSmAbs(Sm.GetValue(DO + L));
+                if (M1DSmAbs(Sm.GetValue(EO + L - 1)) + dd == dd) break;
+                --L;
+            }
+            if (L == t) { done = true; break; }
+            if (iter++ >= kSmallUbMaxIter) break;
+            const float et1 = Sm.GetValue(EO + t - 1);
+            const float dlt = Sm.GetValue(DO + t - 1) - Sm.GetValue(DO + t);
+            const float rr = M1DSmHyp(dlt, 2.0f * et1);
+            float g = Sm.GetValue(DO + L) - Sm.GetValue(DO + t) +
+                      2.0f * et1 * et1 / (((dlt >= 0.0f) ? rr : -rr) + dlt);
+            float s = 1.0f, c = 1.0f, p = 0.0f;
+            bool zero = false;
+            float dnext = Sm.GetValue(DO + L + 1);
+            for (int64_t i = L; i < t; ++i) {
+                const float ei = Sm.GetValue(EO + i);
+                const float f = s * ei;
+                const float b = c * ei;
+                const float r = M1DSmHyp(f, g);
+                if (i > L) Sm.SetValue(EO + i - 1, r);
+                if (r == 0.0f) {
+                    Sm.SetValue(DO + i, Sm.GetValue(DO + i) - p);
+                    zero = true;
+                    break;
+                }
+                s = f / r; c = g / r;
+                const float di = Sm.GetValue(DO + i);
+                const float d1 = dnext;
+                if (i + 2 <= t) dnext = Sm.GetValue(DO + i + 2);
+                g = di - p;
+                const float r2 = (d1 - g) * s + 2.0f * c * b;
+                p = s * r2;
+                Sm.SetValue(DO + i, g + p);
+                g = c * r2 - b;
+                // Accumulate the transposed rotation in ascending order: sweep j
+                // contributes R_j^T, so A ends as (R_1..R_k)^T = V^T.
+                AscendC::Muls(Sm[T1], A[i * pad], c, np);
+                AscendC::Axpy(Sm[T1], A[(i + 1) * pad], s, np);
+                AscendC::Muls(A[(i + 1) * pad], A[(i + 1) * pad], c, np);
+                AscendC::Axpy(A[(i + 1) * pad], A[i * pad], -s, np);
+                AscendC::Muls(A[i * pad], Sm[T1], 1.0f, np);
+            }
+            if (!zero) {
+                Sm.SetValue(DO + t, Sm.GetValue(DO + t) - p);
+                Sm.SetValue(EO + t - 1, g);
+            }
+        }
+    }
+
+    // ---- 3b. Rayleigh quotient refinement of the eigenvalues --------------
+    // The QR returns d to O(eps * sweeps); z^T T z with the saved tridiagonal is
+    // second order accurate for an almost unit eigenvector and costs 3 scalar
+    // reads per row, i.e. 3*n^2 reads for the whole spectrum.
+    SetFlag<HardEvent::V_S>(evS); WaitFlag<HardEvent::V_S>(evS);
+    for (int64_t c = 0; c < n; ++c) {
+        float zr = A.GetValue(c * pad);
+        float acc = Sm.GetValue(V0) * zr * zr;
+        float nrm = zr * zr;
+        for (int64_t r = 0; r + 1 < n; ++r) {
+            const float zn = A.GetValue(c * pad + r + 1);
+            acc += 2.0f * Sm.GetValue(T2 + r) * zr * zn;
+            acc += Sm.GetValue(V0 + r + 1) * zn * zn;
+            nrm += zn * zn;
+            zr = zn;
+        }
+        Sm.SetValue(DO + c, (nrm > 0.0f) ? (acc / nrm) : acc);
+    }
+
+    // ---- 4. ascending sort of (d, A rows) ---------------------------------
+    for (int64_t i = 0; i < n; ++i) {
+        int64_t mi = i;
+        float best = Sm.GetValue(DO + i);
+        for (int64_t j = i + 1; j < n; ++j) {
+            const float x = Sm.GetValue(DO + j);
+            if (x < best) { best = x; mi = j; }
+        }
+        if (mi != i) {
+            Sm.SetValue(DO + mi, Sm.GetValue(DO + i));
+            Sm.SetValue(DO + i, best);
+            SetFlag<HardEvent::S_V>(evS); WaitFlag<HardEvent::S_V>(evS);
+            AscendC::Muls(Sm[T1], A[i * pad], 1.0f, np);
+            AscendC::Muls(A[i * pad], A[mi * pad], 1.0f, np);
+            AscendC::Muls(A[mi * pad], Sm[T1], 1.0f, np);
+            SetFlag<HardEvent::V_S>(evS); WaitFlag<HardEvent::V_S>(evS);
+        }
+    }
+
+    // ---- 5. in-place transpose + row normalisation -> row-major V ---------
+    SetFlag<HardEvent::V_S>(evS); WaitFlag<HardEvent::V_S>(evS);
+    for (int64_t c = 0; c < n; ++c) {
+        float ss = 0.0f;
+        for (int64_t rr = 0; rr < n; ++rr) {
+            const float z = A.GetValue(c * pad + rr);
+            ss += z * z;
+        }
+        const float nrm = SqrtScalar(ss);
+        Sm.SetValue(RN + c, (nrm > 0.0f) ? (1.0f / nrm) : 0.0f);
+    }
+    for (int64_t i = 0; i < n; ++i) {
+        A.SetValue(i * pad + i, A.GetValue(i * pad + i) * Sm.GetValue(RN + i));
+        for (int64_t j = i + 1; j < n; ++j) {
+            const float aij = A.GetValue(i * pad + j);
+            const float aji = A.GetValue(j * pad + i);
+            A.SetValue(i * pad + j, aji * Sm.GetValue(RN + j));
+            A.SetValue(j * pad + i, aij * Sm.GetValue(RN + i));
+        }
+    }
+
+    // ---- 6. back transform V = H_0 H_1 ... H_{n-3} Z ----------------------
+    // Row k of the reflector matrix is re-read from the spill, kN200UbRows rows
+    // per copy, walking down from k = n-3 (the order the product consumes them).
+    {
+        int64_t hi = n - 2;
+        while (hi > 0) {
+            int64_t lo = (hi > kN200UbRows) ? (hi - kN200UbRows) : 0;
+            int64_t cnt = hi - lo;
+            {
+                DataCopyExtParams cpB(static_cast<uint16_t>(cnt), static_cast<uint32_t>(n * 4), 0, 0, 0);
+                DataCopyPadExtParams<float> padp(false, 0, 0, 0.0f);
+                DataCopyPad(Stg, gSp[lo * n], cpB, padp);
+                SetFlag<HardEvent::MTE2_S>(evS); WaitFlag<HardEvent::MTE2_S>(evS);
+            }
+            for (int64_t k = hi - 1; k >= lo; --k) {
+                const float tk = Sm.GetValue(RO + k);
+                if (tk == 0.0f) continue;
+                int64_t rowK = (k - lo) * n;
+                SetFlag<HardEvent::S_V>(evS); WaitFlag<HardEvent::S_V>(evS);
+                AscendC::Muls(Sm[T1], A[(k + 1) * pad], 1.0f, np);
+                for (int64_t rr = k + 2; rr < n; ++rr) {
+                    const float vr = Stg.GetValue(rowK + rr);
+                    AscendC::Axpy(Sm[T1], A[rr * pad], vr, np);
+                }
+                SetFlag<HardEvent::V_S>(evS); WaitFlag<HardEvent::V_S>(evS);
+                for (int64_t rr = k + 1; rr < n; ++rr) {
+                    const float vr = Stg.GetValue(rowK + rr);
+                    SetFlag<HardEvent::S_V>(evS); WaitFlag<HardEvent::S_V>(evS);
+                    AscendC::Axpy(A[rr * pad], Sm[T1], -tk * vr, np);
+                }
+            }
+            hi = lo;
+        }
+    }
+    SetFlag<HardEvent::V_S>(evS); WaitFlag<HardEvent::V_S>(evS);
+    for (int64_t i = 0; i < n; ++i) Wt.SetValue(i, Sm.GetValue(DO + i));
+}
+// =========================== end of [W474] block ============================
+
+
 constexpr bool kUbVecTridiag = true;   // [W438-2c] small-n tridiag goes UB f32 vector
 constexpr bool kUbVecBack     = true;   // [W438-2b] n=17..50 back-transform goes vector
 
@@ -6634,6 +6924,11 @@ __aicore__ inline void KernelLinalgEigh<DT_A>::Process() {
     // [W471] n <= 64 takes the single-tile all-UB path (no D&C pipeline).
     const bool smUb = kSmallUb && (n >= 1) && (n <= kSmallUbMaxN);
 
+    // [W474] n in (64, 200] takes the same all-UB direct path, but with a single
+    //   n*n tile: the phase-1 reflectors are spilled to the per-core GM slice.
+    //   M1DSmPad(n) == n keeps every row stride equal to n (no de-pad pass).
+    const bool n2Ub = kN200Ub && (n > kSmallUbMaxN) && (n <= kN200UbMaxN) &&
+                      (M1DSmPad(n) == n);
 
 
 
@@ -6641,11 +6936,12 @@ __aicore__ inline void KernelLinalgEigh<DT_A>::Process() {
 
 
 
-    const int64_t m1Floats = smUb ? 8 : ((n <= 25) ? (6 * n * n + 10 * n + 16)
+
+    const int64_t m1Floats = (smUb || n2Ub) ? 8 : ((n <= 25) ? (6 * n * n + 10 * n + 16)
                                       : (n <= 50) ? (12 * n * n + 24 * n + 208)
                                                   : 8);
-    const int64_t aUbFloats = smUb ? 8 : ((n <= 50) ? (n * n) : n);
-    const int64_t qUbFloats = smUb ? (n * n) : ((n <= 50) ? (n * n) : n);
+    const int64_t aUbFloats = (smUb || n2Ub) ? 8 : ((n <= 50) ? (n * n) : n);
+    const int64_t qUbFloats = (smUb || n2Ub) ? (n * n) : ((n <= 50) ? (n * n) : n);
     const int64_t iFloats   = (n <= 256) ? (6 * (n + 8)) : 8;
     const int64_t RBv      = 4;
 
@@ -6658,14 +6954,14 @@ __aicore__ inline void KernelLinalgEigh<DT_A>::Process() {
     //   tile+dot, hence 2*n*kcS50 + kcS50 (n=50: 5 656 floats = 22 624 B; total UB
     //   170 512 B, 17 904 B left). qbFloats for n=64/128/200/256 is unchanged.
     const int64_t kcS50    = ((n + 7) / 8) * 8;
-    const int64_t qbFloats = smUb ? 8
+    const int64_t qbFloats = (smUb || n2Ub) ? 8
                                   : (n == 64) ? 23680
                                        : (n <= 50) ? (n * kcS50 * (kUbVecTridiag ? 2 : 1) + kcS50)
                                                    : (n * ((kBW + 7) / 8) * 8);
     // [W439] 2n -> 3n: accNext[n] (= vectors[2n]) caches the next pass-A column;
     // n=256 costs +1 024 B out of the 29 280 B of remaining UB, and secFits
     // (n >= 128 secular tile) still holds at n = 128/200/256 -- see make_w439.py.
-    const int64_t szFloats = 3 * n;
+    const int64_t szFloats = n2Ub ? M1DN2Stage(n) : (3 * n);
     const int64_t svFloats = (n <= 50) ? 8 : (((kBW + 7) / 8) * 8);
     // [W434] = W392's summed-secular tile on w432's budget.
     //   plane stride SP = ((n+9)/8)*8 floats (32 B aligned); layout:
@@ -6683,11 +6979,11 @@ __aicore__ inline void KernelLinalgEigh<DT_A>::Process() {
     // [W436] gate on the ROOT size n, not on the merge size k: at n >= 128 the
     // large merges amortise the ~300-op chunk body, and every small merge inside a
     // big problem still wins; at n <= 64 it is a net loss on the device.
-    const bool    secFits   = (n >= 128) && (n <= 256) &&
+    const bool    secFits   = (n >= 128) && (n <= 256) && !n2Ub &&
         (secBaseB + secWant * 4 <= (int64_t)EIGH_UB_USABLE) && (4 * secAddB <= secRoomB);
     const int64_t secFloats = secFits ? secWant : 8;   // 8 => mirror off, scalar fallback
     // [W471] single tile for the n <= 64 path: 3*n*pad + 6*pad floats.
-    const int64_t smFloats = smUb ? M1DSmFloats(n) : 8;
+    const int64_t smFloats = smUb ? M1DSmFloats(n) : (n2Ub ? M1DN2Floats(n) : 8);
     if (n > 256 || ((aUbFloats + qUbFloats + n + m1Floats + qbFloats + szFloats + svFloats + secFloats + smFloats) * 4 + iFloats * 4) > (int64_t)EIGH_UB_USABLE) {
         return;
     }
@@ -6706,10 +7002,10 @@ __aicore__ inline void KernelLinalgEigh<DT_A>::Process() {
     (void)tol;
 
 #if defined(ASCENDC_CPU_DEBUG) && ASCENDC_CPU_DEBUG == 1
-    if (n > 50 && !smUb && GetSubBlockNum() <= 1) {
+    if (n > 50 && !smUb && !n2Ub && GetSubBlockNum() <= 1) {
         return;
     }
-    if (n > 50 && !smUb && blkIdx >= blkNum) {
+    if (n > 50 && !smUb && !n2Ub && blkIdx >= blkNum) {
         return;
     }
 #endif
@@ -6750,6 +7046,11 @@ __aicore__ inline void KernelLinalgEigh<DT_A>::Process() {
     LocalTensor<float> Sm = tSm.Get<float>();
     // [W471] runtime UB assertion: the small tile must really hold the plan.
     if (smUb && (Sm.GetSize() < M1DSmFloats(n) || Q.GetSize() < n * n || W.GetSize() < n)) {
+        return;
+    }
+    // [W474] same runtime assertion for the 64 < n <= 200 single-tile path.
+    if (n2Ub && (Sm.GetSize() < M1DN2Floats(n) || Q.GetSize() < n * n ||
+                 W.GetSize() < n || tSzV.GetSize() < M1DN2Stage(n))) {
         return;
     }
 
@@ -6891,6 +7192,34 @@ __aicore__ inline void KernelLinalgEigh<DT_A>::Process() {
             __gm__ float* const wsB = reinterpret_cast<__gm__ float*>(wsUser) + (b % blkNum) * EighGmSliceFloats(n);
             __gm__ float* const gmQ = wsB + 2 * EighGmTfSlots(n);
 
+            if (n2Ub) {
+                // [W474] single-tile direct path: wsB doubles as the reflector spill.
+                M1DN2Solve(Sm, Q, W, tSzV, gA, wsB, n, uplo);
+                {
+                    SetFlag<HardEvent::S_MTE3>(evt1);
+                    WaitFlag<HardEvent::S_MTE3>(evt1);
+                    DataCopyExtParams cpW(1, (uint32_t)(n * 4), 0, 0, 0);
+                    DataCopyPad(gW, W, cpW);
+                }
+                // [W424] column sign canonicalisation, same rule as the small path.
+                for (int64_t c = 0; c < n; ++c) {
+                    int64_t pick = 0; float best = -1.0f;
+                    for (int64_t i = 0; i < n; ++i) {
+                        float x = Q.GetValue(i * n + c);
+                        float av = (x < 0.0f ? -x : x);
+                        if (av > best) { best = av; pick = i; }
+                    }
+                    if (Q.GetValue(pick * n + c) < 0.0f)
+                        for (int64_t i = 0; i < n; ++i) Q.SetValue(i * n + c, -Q.GetValue(i * n + c));
+                }
+                {
+                    SetFlag<HardEvent::S_MTE3>(evt1);
+                    WaitFlag<HardEvent::S_MTE3>(evt1);
+                    DataCopyExtParams cpV(static_cast<uint16_t>(n), (uint32_t)(n * 4), 0, 0, 0);
+                    DataCopyPad(gV, Q, cpV);
+                }
+            } else {
+
             __gm__ float* const redGm = gmQ + n * n;
             TfCtx tGm{nullptr, wsB};
             LocalTensor<int32_t> it = tI.Get<int32_t>();
@@ -6983,6 +7312,7 @@ __aicore__ inline void KernelLinalgEigh<DT_A>::Process() {
                 }
             }
             }
+            }   // [W474] end of the !n2Ub branch
         }
 
 
