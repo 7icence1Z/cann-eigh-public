@@ -36,17 +36,18 @@ docs/
   W2xx / W19x / W16x / W11x ...          # 判分情报与实验报告（按波次）
   题目原文-eigh-实对称特征分解.md        # 判分判据的原始出处
 eigh/                    # eigh 算子工程：variants/（全部变体）/ best-submit-*/ / attempts/ / CHANGELOG.md
-                         #   当前最优 = variants/w471-smallub/（真机 639 071 µs，12/12，榜上第三，ID 1005601）
-                         #   上一代提交包 best-submit-12of12-v2/（w428-n64-bulk）已作废，见其 STATUS-SUPERSEDED.md
+                         #   当前提交包 = best-submit-12of12-v2/（w471-smallub，v2 判题机 12/12，639 071 µs，榜上第三）
 lstsq/                   # lstsq 算子工程：best-submit-1of12 / work/ / trial-ledger.jsonl
 cannlab-真机/            # CANNLab 上机实况、两组并行与接替方案、交接
-op_host/ op_kernel/      # 仓库根的历史模板；当前提交取 eigh/variants/w471-smallub/（打包后为 project 目录）
+op_host/ op_kernel/      # 仓库根的历史模板；当前提交取 eigh/best-submit-12of12-v2/
 关机快照-20261019.md     # W15 收工时的完整状态（额度/账号/坑位）
 ```
 
 ## 当前状态（2026-10-29 · `eigh__v2`：平台 12/12，合计 639 071 µs，**榜上第三**）
 
-**当前最优 → [variants/w471-smallub](eigh/variants/w471-smallub/NOTE.md)**，提交 ID **1005601**，
+**当前最优 → [best-submit-12of12-v2](eigh/best-submit-12of12-v2/NOTE.md)**（可直接编译提交的包，
+kernel md5 `7e789b893f48cf995e173fa2c1a4991c`），源码 [variants/w471-smallub](eigh/variants/w471-smallub/NOTE.md)，
+提交 ID **1005601**，
 12/12 全部 `precision_ratio = 1.00`，合计 **639 071 µs**（今日起点 2 068 859 µs ⇒ **3.24×**）。
 **权威现状 → [W480-状态总览与变体台账-20261029](docs/W480-状态总览与变体台账-20261029.md)**；
 争第一路线 → [W470-提速十倍方案调研](docs/W470-提速十倍方案调研.md)；
@@ -63,8 +64,7 @@ op_host/ op_kernel/      # 仓库根的历史模板；当前提交取 eigh/varia
   绕开 262 KB 装不进 UB 的死路）。前提：hostsim 补 `ReduceSum/Compare/Select/Sqrt` 等原语（真机 CANN 9.0 有，本地 shim 缺）。
 - **已判死**（勿重试）：叶子 `kSmlsiz` 25→12（真机挂起两次）；w445+w446 叠加（更 12/12 Fail）；
   多核屏障；DMA 暂存整族；GM/DMA 流量优化（−54 % 流量只换 −2 %）。
-- ⛔ 上一代 `best-submit-12of12-v2`（W428，994619，2 068 859 µs）已作废，见其 `STATUS-SUPERSEDED.md`；
-  换机后「每点 0.3125」的根因仍是**列符号 argmax 口径**（W424），新路径必须继续遵守。
+- 换机后「每点 0.3125」的根因仍是**列符号 argmax 口径**（W424），新路径必须继续遵守。
 
 ## 快速开始
 
