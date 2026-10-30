@@ -1,5 +1,8 @@
 # W279：平台10/12与行块向量化进展
 
+> ⚠ **说明段与 `w279-bulk-coherent, w293-dlarfg, w294-tfbulk, w296-par48, w298-snapdelta, w300-ilsign, w301-interlace, w302-snapline, w303-signonly` 完全相同** —— 高度疑似从底座复制、未按本变体更新。
+> 说明段只作线索，**不要当作本变体的权威描述**；下面 `VREC:AUTO` 段里的 md5 / 底座 diff / 真机提交才是可信事实。
+
 ## 最新平台结果（2026-10-26，用户回传）
 
 **W279平台10/12，无Runtime Error或Skipped。** tc2/8首次通过，tc9完整返回，tc10–12保住。tc3/9仍WA，不能宣称12/12。

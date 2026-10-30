@@ -1,5 +1,8 @@
 # w106-tridiagfast —— 三对角化 GM 标量访问 11.35 M → 0.100 M（n>200 专用）
 
+> ⚠ **说明段与 `w106-tridiagfast` 完全相同** —— 高度疑似从底座复制、未按本变体更新。
+> 说明段只作线索，**不要当作本变体的权威描述**；下面 `VREC:AUTO` 段里的 md5 / 底座 diff / 真机提交才是可信事实。
+
 底座 `w100-g256zb`。**只改三对角化**（`n>200` 走新快路），n≤200 与 w100 **逐位相同**。
 `linalg_eigh.cpp` +195 −8 行：新增 `M1DTridiagFast`（约 150 行）、`tfF_get/tfF_set`，
 `M1DTridiagPar` 加一个 `ubAux` 形参（复用回溯的 `tQbV` tile，**UB 占用不变 147 168 B**）。

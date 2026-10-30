@@ -45,10 +45,16 @@ namespace optiling {
         }
         tiling->numBlocks = static_cast<uint32_t>(num_cores_aiv);
 
-        context->SetBlockDim(num_cores_aiv);
+        // [W486g] 单变量对照：SetBlockDim 40 -> 20，其余一字不动。
+        //   `numSlices == 1`（batch = 1）时只有 block 0 真的干活，多开的核纯粹在
+        //   唤醒/收尾上白花时间；kernel 侧 parOk == false，不做矩阵内并行，所以砍核
+        //   不影响任何一个数字（见 NOTE.md 的风险分析）。
+        context->SetBlockDim(num_cores_aiv / 2);
         size_t *currentWorkspace = context->GetWorkspaceSizes(1);
         {
-            const bool needGmWs = (tiling->n > 50 && tiling->n <= 256);
+            // [W483ws] 治疗组：n <= 64 是纯 UB 路线（aLine/smUb），从不碰 workspace，
+            //   所以把这 32 MB 的申请直接去掉；n >= 65 保持原样（D&C 路径还要用）。
+            const bool needGmWs = (tiling->n > 64 && tiling->n <= 256);
             const size_t batchSize = (tiling->batch > 0) ? static_cast<size_t>(tiling->batch) : 1u;
             const size_t numSlices = batchSize < static_cast<size_t>(num_cores_aiv) ? batchSize : static_cast<size_t>(num_cores_aiv);
             const size_t perSlice = static_cast<size_t>(EighGmSliceFloats(static_cast<int64_t>(tiling->n))) * sizeof(float);
