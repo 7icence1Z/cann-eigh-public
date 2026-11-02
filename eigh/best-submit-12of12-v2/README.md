@@ -1,3 +1,5 @@
+> ⛔ 已被 [`../best-submit-28.40/`](../best-submit-28.40/NOTE.md) 取代（2026-11-02）。以下为原始构建说明。
+
 # 算子编译
 
 安装 CANN Toolkit 9.0 或兼容版本及 CMake，然后执行：

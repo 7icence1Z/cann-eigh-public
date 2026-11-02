@@ -37,7 +37,7 @@ docs/
   W415-新评测机故障-证据链-20261028.md  # ⛔ 故障期证据（评测机已修复，不再复现）
   W2xx / W19x / W16x / W11x ...          # 判分情报与实验报告（按波次，绝大多数已过期）
 eigh/                    # eigh 算子工程：variants/（全部变体，每个带 NOTE.md + RESULT.md）/ attempts/ / CHANGELOG.md
-                         #   ⚠ 仓内 variants 全是历史。当前出货包在仓外：work\w549\qls1c\pkg（见下方「当前状态」）
+                         #   ⚠ 仓内 variants 全是历史；当前提交包的仓内快照 = eigh/best-submit-28.40/（见「当前状态」）
 lstsq/                   # lstsq 算子工程：best-submit-1of12 / work/ / trial-ledger.jsonl
 cannlab-真机/            # CANNLab 上机实况、两组并行与接替方案、交接
 op_host/ op_kernel/      # 仓库根的历史模板，不参与当前提交（判题只收 4 个文件，见 AGENTS.md §3.2）
@@ -56,7 +56,7 @@ op_host/ op_kernel/      # 仓库根的历史模板，不参与当前提交（�
 - **当前榜面**：我们 **28.40 分、rank 3**；榜首 **66.63**、第 2 名 **44.72**。
   缺口 **16.32 分**，换算成平台分要再涨 **1.575×**。
 - **当前出货包**：`work\w549\qls1c\pkg`（kernel **345 034 B**，md5 `5659eba08d0d7d2eb4720f0353bf57de`，
-  SID `6ae7af8b1dac5d235be6c6d5`，Pass **12/12**，平台分 28.40）。它在仓库之外，仓内 `eigh/variants/` 只剩历史。
+  SID `6ae7af8b1dac5d235be6c6d5`，Pass **12/12**，平台分 28.40）。**仓内快照 = `eigh/best-submit-28.40/`**（四个判题文件与上面 md5 逐字节一致，逐点表见其 `NOTE.md`）；`eigh/variants/` 里对应源码是 `w549-qls1c/`。
 - **逐格 ratio（每形状两格等权）**：n=15 **0.6586** · n=16 **0.6637** · n=50 **0.3475** · n=64 **0.3097** ·
   n=200 **0.0547** · n=256 **0.0057**。八个小格（n≤64）贡献 Σ 的 **3.9400**，四个大格（n=200/256）只有 **0.1209**。
 - **★ 两件算术决定了该打哪里**（`work\w549\BUDGET.md` §12.9 / §12.11 / §12.14）：

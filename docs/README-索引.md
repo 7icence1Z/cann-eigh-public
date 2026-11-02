@@ -212,7 +212,7 @@ W200/W206/CANNJudge-*/lstsq-W2*，以及 `W28-真机打通记录` 里的上传�
 3. **提交前必跑两道闸**：`work\w540\includecheck.py <包>`（判题只上传 4 个文件，自造头文件必 CE，§3.2）+
    看字节（**≈390 KB 以上是编译时间悬崖**，§3.3）。**当前出货包不在仓库里**：
    `work\w549\qls1c\pkg`（345 034 B，md5 `5659eba08d0d7d2eb4720f0353bf57de`，SID `6ae7af8b…c6d5`，Pass 12/12）。
-   `eigh/best-submit-*/` 与 `eigh/variants/` 全部是历史快照（`best-submit-12of12-v2` = W428 那一代，早已被超过）。
+   `eigh/best-submit-*/` 与 `eigh/variants/` 全部是历史快照（`best-submit-12of12-v2` = W428 那一代，早已被超过；**当前 = `best-submit-28.40/`**，榜面 28.40 / rank 3）。
    两条仍然有效的约束：**输出必须做 argmax 列符号规范化**（W424）；
    改这些目录时**不许把文件转成 CRLF**（`.gitattributes` 已按 `-text` 锁定）。
 4. **分数只认 API `score`，不要自己乘**（`7.21667×Σ` 与 `score` 差 12%，见 §〇 与 `AGENTS.md` §0e/§1.1）；
