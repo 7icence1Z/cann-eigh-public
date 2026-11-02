@@ -11,16 +11,16 @@
 
 | # | tc | n | status | time µs | tbest µs | ratio |
 |---|---|---|---|---|---|---|
-| 1 | tc01 | 15 | Compile Error | - | 40.74 | - |
-| 2 | tc02 | 64 | Compile Error | - | 199.38 | - |
+| 1 | tc01 | 15 | Compile Error | - | 38.67 | - |
+| 2 | tc02 | 64 | Compile Error | - | 164.43 | - |
 | 3 | tc03 | 256 | Compile Error | - | 1,097.69 | - |
-| 4 | tc04 | 16 | Compile Error | - | 37.54 | - |
-| 5 | tc05 | 50 | Compile Error | - | 138.68 | - |
+| 4 | tc04 | 16 | Compile Error | - | 35.06 | - |
+| 5 | tc05 | 50 | Compile Error | - | 114.01 | - |
 | 6 | tc06 | 200 | Compile Error | - | 788.67 | - |
-| 7 | tc07 | 15 | Compile Error | - | 40.81 | - |
-| 8 | tc08 | 64 | Compile Error | - | 193.46 | - |
+| 7 | tc07 | 15 | Compile Error | - | 38.48 | - |
+| 8 | tc08 | 64 | Compile Error | - | 161.22 | - |
 | 9 | tc09 | 256 | Compile Error | - | 1,112.39 | - |
-| 10 | tc10 | 16 | Compile Error | - | 37.40 | - |
-| 11 | tc11 | 50 | Compile Error | - | 139.94 | - |
+| 10 | tc10 | 16 | Compile Error | - | 35.01 | - |
+| 11 | tc11 | 50 | Compile Error | - | 116.17 | - |
 | 12 | tc12 | 200 | Compile Error | - | 810.64 | - |
 
