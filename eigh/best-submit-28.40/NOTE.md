@@ -1,5 +1,7 @@
 # best-submit-28.40 —— 平台 **28.40 分 / rank 3**，12/12 PASS（2026-11-02）
 
+> ⛔ **已被 [`../best-submit-34.34/`](../best-submit-34.34/NOTE.md) 取代（2026-11-03，榜面 34.34，SID `6ae9416d1dac5d235bb962fd`）。本目录仅作回退点保留。**
+
 > **这是仓内当前唯一的提交包**，取代 `../best-submit-12of12-v2/`（W502，10-30 那代，榜面 26.68）。
 > 判题机 `eigh__v2`，problem `6ae1a7d01dac5d235b315a19`。
 > 仓外同源出货包 = `work\w549\qls1c\pkg`；仓内源码变体 = [`../variants/w549-qls1c/`](../variants/w549-qls1c/NOTE.md)。

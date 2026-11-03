@@ -1,7 +1,8 @@
 # best-submit-28.40 · 算子编译
 
+> ⛔ **已被 [`../best-submit-34.34/`](../best-submit-34.34/NOTE.md) 取代（2026-11-03，榜面 28.40 → 34.34）。本目录仅作回退点保留。**
 > **状态**：平台 **28.40 分 / rank 3**，12/12 PASS，SID `6ae7af8b1dac5d235be6c6d5`（2026-11-01）。
-> 这是仓内**当前唯一**的提交包，取代 `../best-submit-12of12-v2/`（26.68）。
+> 它当年取代 `../best-submit-12of12-v2/`（26.68）。
 > 逐点用时、身份核对、血缘与回退链全在 [`NOTE.md`](NOTE.md)。
 > ⚠️ 本目录受 `.gitattributes` 的 `-text -whitespace` 保护，勿转 CRLF。
 
