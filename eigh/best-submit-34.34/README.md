@@ -1,7 +1,8 @@
 # best-submit-34.34 · 算子编译
 
 > **状态**：平台 **34.34 分 / rank 4**，**12/12 PASS**，SID **`6ae9416d1dac5d235bb962fd`**（2026-11-03）。
-> 这是仓内**当前唯一**的提交包，取代 [`../best-submit-28.40/`](../best-submit-28.40/NOTE.md)（11-02，28.40）。
+> ⛔ **已被 [`../best-submit-37.96/`](../best-submit-37.96/NOTE.md) 取代（2026-11-05，榜面 34.34 → 37.96）。本目录仅作回退点保留。**
+> 它当年取代 [`../best-submit-28.40/`](../best-submit-28.40/NOTE.md)（11-02，28.40）。
 > 身份核对、12 格逐点、分数口径、血缘与回退链全在 [`NOTE.md`](NOTE.md)。
 > kernel md5 **`58dcfc508c1def90dc5311b3d8998aef`**（367 396 B）；仓外同源包 `work\w607\pkg_vT`。
 > ⚠️ 本目录受 `.gitattributes` 的 `-text -whitespace` 保护，勿转 CRLF。
