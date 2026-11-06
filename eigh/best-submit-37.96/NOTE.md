@@ -1,6 +1,7 @@
 # best-submit-37.96 —— 平台 **37.96 分 / rank 3**，12/12 PASS（2026-11-05）
 
-> **这是仓内当前唯一的提交包**，取代 [`../best-submit-34.34/`](../best-submit-34.34/NOTE.md)（11-03，34.34）。
+> ⚠️ **已被 [`../best-submit-38.43/`](../best-submit-38.43/NOTE.md) 取代**（2026-11-06，平台 38.36 / rank 5）；本包仍是**已知 Pass 的回退目标**，可随时重交恢复。
+> 它当年取代 [`../best-submit-34.34/`](../best-submit-34.34/NOTE.md)（11-03，34.34）。
 > 判题机 `eigh__v2`，problem `6ae1a7d01dac5d235b315a19`，contest `2026_electronic`。
 > 仓外同源出货包 = `work\w770\pkgB`。
 >
