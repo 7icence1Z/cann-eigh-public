@@ -1,0 +1,148 @@
+# 本文件由 work\w476\refresh_diff.py 生成：基线 6b0ab79c（真机 12/12）-> 本目录的包
+# 基线 md5 6b0ab79c0c36fe41af8ed850d64c01e7 ；本包 md5 cde3b27458de101ab38e19f8e850a79e
+
+--- linalg_eigh.devpass.cpp
++++ linalg_eigh.cpp
+@@ -3647,6 +3647,13 @@
+ //   M1DSmHyp 里的比较分支在这个循环里是要付分支预测代价的。
+ __aicore__ inline float M1DAHyp(float a, float b) { return SqrtScalar(a * a + b * b); }
+ 
++// [W476-V2] QL chase 里每旋转一次就要一次 hypot；旋转系数只要 1 ulp 精度，
++//   裸 sqrt 省掉 SqrtScalar 里那趟除法（n=64 约 4000 次调用）。
++__aicore__ inline float M1DAHypF(float a, float b) {
++    const float t = a * a + b * b;
++    return (t <= 0.0f) ? 0.0f : sqrt(t);
++}
++
+ __aicore__ inline void M1DALineSolve(LocalTensor<float>& Sm, LocalTensor<float>& Q,
+                                      LocalTensor<float>& Wt, const GlobalTensor<float>& gA,
+                                      int64_t n, uint32_t uplo) {
+@@ -3669,7 +3676,7 @@
+     LocalTensor<float> Z  = Sm[tZ];
+     LocalTensor<float> Vp = Sm[tV];
+     if (pad == n) { Vp = Q; }                // pad == n 时省掉一次去 padding
+-    float dS[64], eS[64], tS[64], cS[64];
++    float dS[64], eS[64], tS[64], cS[64], yS[64];
+ 
+     if (n <= 0) { return; }
+     if (n == 1) {
+@@ -3705,17 +3712,24 @@
+ 
+     // ---- 1. f32 Householder 三对角化（整行秩 2 更新，4 路部分和破链）-------------
+     for (int64_t k = 0; k + 2 < n; ++k) {
+-        // ||A[k][k+2..n-1]||^2
+-        AscendC::Muls(Sm[T1], Sm[tA + k * pad], 1.0f, np);
+-        AscendC::Duplicate(Sm[T1], 0.0f, static_cast<uint32_t>(k + 2));
+-        AscendC::Mul(Sm[T1], Sm[T1], Sm[T1], np);
+-        AscendC::ReduceSum(Sm[R0], Sm[T1], Sm[P3], static_cast<int32_t>(np));
++        // [W476-V2] 范数不再用 ReduceSum：反射子尾部的 n-k-1 个分量本来就得读成标量，
++        //   干脆在标量单元上顺手累加 ||x||^2（4 路部分和破链），省 1 次 ReduceSum + 3 条向量指令。
+         SetFlag<HardEvent::V_S>(evS);
+         WaitFlag<HardEvent::V_S>(evS);
+         const float dk = Sm.GetValue(tA + k * pad + k);
+         const float x0 = Sm.GetValue(tA + k * pad + k + 1);
+-        const float xn = SqrtScalar(Sm.GetValue(R0));
+         dS[k] = dk;
++        float xn2a = 0.0f, xn2b = 0.0f, xn2c = 0.0f, xn2d = 0.0f;
++        for (int64_t l = k + 2; l < n; ++l) {
++            const float vc = Sm.GetValue(tA + k * pad + l);
++            cS[l] = vc;                       // 反射子顺便缓存，后面的更新不再重复标量读
++            const int64_t sw = (l - k) & 3;
++            if (sw == 0)      { xn2a += vc * vc; }
++            else if (sw == 1) { xn2b += vc * vc; }
++            else if (sw == 2) { xn2c += vc * vc; }
++            else              { xn2d += vc * vc; }
++        }
++        const float xn = SqrtScalar((xn2a + xn2b) + (xn2c + xn2d));
+         if (xn == 0.0f) { eS[k] = x0; tS[k] = 0.0f; continue; }
+         const float sg   = (x0 >= 0.0f) ? 1.0f : -1.0f;
+         const float tn   = M1DAHyp(x0, xn);       // ||x||（含 x0，dlarfg 的 beta 口径）
+@@ -3726,9 +3740,9 @@
+         eS[k] = beta;
+         tS[k] = tauU;
+         // v 就地建在第 k 行上：lane 0..k 清 0，lane k+1 = lead，其后保留 A[k][l]。
+-        // 回代要用反射子，所以它必须留在 tile 里（这也是省掉一次整行拷贝的写法）。
+         AscendC::Duplicate(Sm[tA + k * pad], 0.0f, static_cast<uint32_t>(k + 1));
+         Sm.SetValue(tA + k * pad + k + 1, lead);
++        cS[k + 1] = lead;
+         SetFlag<HardEvent::S_V>(evS);
+         WaitFlag<HardEvent::S_V>(evS);
+         // y = A(:,k+1:n) * v
+@@ -3737,31 +3751,37 @@
+         AscendC::Duplicate(Sm[P2], 0.0f, np);
+         AscendC::Duplicate(Sm[P3], 0.0f, np);
+         for (int64_t l = k + 2; l < n; ++l) {
+-            const float vc = Sm.GetValue(tA + k * pad + l);
+             const int64_t sw = (l - k - 1) & 3;
+-            if (sw == 0)      { AscendC::Axpy(Sm[P0], Sm[tA + l * pad], vc, np); }
+-            else if (sw == 1) { AscendC::Axpy(Sm[P1], Sm[tA + l * pad], vc, np); }
+-            else if (sw == 2) { AscendC::Axpy(Sm[P2], Sm[tA + l * pad], vc, np); }
+-            else              { AscendC::Axpy(Sm[P3], Sm[tA + l * pad], vc, np); }
++            if (sw == 0)      { AscendC::Axpy(Sm[P0], Sm[tA + l * pad], cS[l], np); }
++            else if (sw == 1) { AscendC::Axpy(Sm[P1], Sm[tA + l * pad], cS[l], np); }
++            else if (sw == 2) { AscendC::Axpy(Sm[P2], Sm[tA + l * pad], cS[l], np); }
++            else              { AscendC::Axpy(Sm[P3], Sm[tA + l * pad], cS[l], np); }
+         }
+         AscendC::Add(Sm[P1], Sm[P1], Sm[P2], np);
+         AscendC::Add(Sm[P3], Sm[P3], Sm[P0], np);
+         AscendC::Add(Sm[P0], Sm[P3], Sm[P1], np);         // y
+         AscendC::Duplicate(Sm[P0], 0.0f, static_cast<uint32_t>(k + 1));
+-        // vty = v^T y
+-        AscendC::Mul(Sm[T3], Sm[tA + k * pad], Sm[P0], np);
+-        AscendC::ReduceSum(Sm[R0], Sm[T3], Sm[P1], static_cast<int32_t>(np));
++        // [W476-V2] vty = v^T y 也改标量点积：y 的 n-k 个标量反正要为 w_i 读一遍，
++        //   顺手算掉 vty，于是三对角化里一次 ReduceSum 都不剩（原来每 k 两次）。
+         SetFlag<HardEvent::V_S>(evS);
+         WaitFlag<HardEvent::V_S>(evS);
+-        const float cf = -0.5f * tauU * tauU * Sm.GetValue(R0);
++        float vtyA = 0.0f, vtyB = 0.0f;
++        for (int64_t i = k + 1; i < n; ++i) {
++            const float yi = Sm.GetValue(P0 + i);
++            yS[i] = yi;
++            if ((i - k) & 1) { vtyA += cS[i] * yi; } else { vtyB += cS[i] * yi; }
++        }
++        const float cf = -0.5f * tauU * tauU * (vtyA + vtyB);
+         // w = tau*y + cf*v
+         AscendC::Muls(Sm[T3], Sm[P0], tauU, np);
+         AscendC::Axpy(Sm[T3], Sm[tA + k * pad], cf, np);
+-        // A(i,k+1:) -= v_i w + w_i v
+-        for (int64_t i = k + 1; i < n; ++i) { cS[i] = Sm.GetValue(tA + k * pad + i); }
++        // A(i,k+1:) -= v_i w + w_i v；v_i 用 cS 缓存、w_i 用标量式 tau*y_i + cf*v_i 重算，
++        //   这样不必去标量读刚被向量写过的 T3（那需要额外一对 V_S）。
++        for (int64_t i = k + 1; i < n; ++i) {
++            const float wi = tauU * yS[i] + cf * cS[i];
++            AscendC::Axpy(Sm[tA + i * pad], Sm[tA + k * pad], -wi, np);
++        }
+         for (int64_t i = k + 1; i < n; ++i) { AscendC::Axpy(Sm[tA + i * pad], Sm[T3], -cS[i], np); }
+-        for (int64_t i = k + 1; i < n; ++i) { cS[i] = Sm.GetValue(T3 + i); }
+-        for (int64_t i = k + 1; i < n; ++i) { AscendC::Axpy(Sm[tA + i * pad], Sm[tA + k * pad], -cS[i], np); }
+     }
+     dS[n - 2] = Sm.GetValue(tA + (n - 2) * pad + (n - 2));
+     dS[n - 1] = Sm.GetValue(tA + (n - 1) * pad + (n - 1));
+@@ -3798,10 +3818,23 @@
+                 const float ei = eS[i];
+                 const float f  = s * ei;
+                 const float b  = c * ei;
+-                const float r  = M1DAHyp(f, g);
++                const float tt = f * f + g * g;   // 注意：外层循环变量就叫 t，别遮蔽
++                const float r0 = (tt <= 0.0f) ? 0.0f : sqrt(tt);
++                if (r0 == 0.0f) {
++                    if (i > L) { eS[i - 1] = 0.0f; }
++                    dS[i] -= p;
++                    zero = true;
++                    break;
++                }
++                float inv = 1.0f / r0;
++                // [W476-V2N] 一次 rsqrt 型牛顿（注意系数是 1.5/0.5，不是倒数牛顿的 2.0！）：
++                //   裸 sqrt 的 r 有 2~3 ulp 偏差，c^2+s^2 = tt/r^2 每转偏一点、2500 转线性累积把
++                //   V 的正交性顶到 1e-4 判据上（真机 n=50 precision_ratio=0.996 就是这么来的）。
++                //   误差按 η -> -η^2/2 收敛，1 步就从 1.5e-7 打到 ~1e-14；5 flop，不额外花除法。
++                //   （写成 y*(2-t*y^2) 是 1/t 的牛顿、对 1/sqrt 的种子只把误差翻个号，别写错。）
++                inv = inv * (1.5f - 0.5f * ((tt * inv) * inv));
++                const float r = tt * inv;
+                 if (i > L) { eS[i - 1] = r; }
+-                if (r == 0.0f) { dS[i] -= p; zero = true; break; }
+-                const float inv = 1.0f / r;
+                 s = f * inv;
+                 c = g * inv;
+                 const float di = dS[i];
