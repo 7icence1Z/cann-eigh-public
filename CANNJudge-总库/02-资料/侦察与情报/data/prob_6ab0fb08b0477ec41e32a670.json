@@ -1,0 +1,132 @@
+{
+ "_id": "6ab0fb08b0477ec41e32a670",
+ "ID": 2134,
+ "contest_id": "6aa3bb4f2d3dd2c5aeab7eef",
+ "user_id": "6a915aaf98561350244a424d",
+ "name": "firecandidatedecodefusion",
+ "canonical_name": "firecandidatedecodefusion",
+ "version_no": 1,
+ "version_label": "v1",
+ "title": "目标候选框解码与置信度融合算子 FireCandidateDecodeFusion",
+ "desc": "## 赛题背景\r\n输电线路是电力系统的“大动脉”，其安全稳定运行直接关系到国计民生。然而，输电通道多穿越山林、荒野等复杂环境，极易受到山火威胁。山火产生的高温、浓烟不仅会直接烧蚀导线、金具，更会严重降低空气绝缘强度，引发线路跳闸、断线甚至大面积停电事故。输电通道山火识别通常由上游视觉模型完成目标特征提取和候选目标预测。模型推理完成后，还需要将网络输出的候选预测量转换为统一的目标框坐标，并融合目标置信度与“山火”类别置信度，才能形成可供后续 NMS、TopK 或风险判断使用的候选结果。\r\n在边缘侧部署中，候选框解码、Sigmoid、坐标变换和分数融合往往由多个通用算子串联完成，容易产生中间 Tensor 写回、Global Memory 搬运和 Kernel 启动开销。本题抽取这一段独立、规则固定且可单独评测的计算环节，要求必须使用昇腾 Ascend C 在 NPU 上实现高性能融合算子。\r\n\r\n## 算子功能\r\n任意上游检测模型或自研视觉模型，只要在进入本算子前将其候选预测结果转换为本题规定的标准化候选预测格式，均可使用本算子。该标准化转换由上游模型、图编排模块或前处理模块完成，不属于本题实现范围。\r\n本算子仅接收标准化后的 raw_pred 和 priors，并严格按照本题规定的 Sigmoid、坐标解码与置信度融合公式计算输出。\r\n固定计算路径为：Sigmoid 激活 → 中心坐标解码 → 宽高解码 → 目标置信度与山火类别置信度融合 → 候选结果写回。NMS、TopK、阈值过滤以及模型前端特征提取均不属于本算子。\r\n\r\n## 核心定义与约束\r\n\r\n### 3.1 适用模型与算子边界\r\n适用上游模型：任意能够输出符合本题标准化候选预测格式的目标检测模型。\r\n本算子边界固定为“候选预测量解码 + 山火置信度融合”。上游模型必须完成主干/颈部网络及候选预测生成；下游可继续进行 NMS、TopK 或业务告警，但不属于本题。\r\n\r\n### 3.2 输入输出与属性总览\r\n\r\n| 类型 | 参数名 | 类型 | 维度形状 | 支持数据类型 | 数据格式 | 备注 |\r\n| --- | --- | --- | --- | --- | --- | --- |\r\n| INPUT（必选） | raw_pred | tensor | [B,N,6] | float16/float32 | ND | 每候选[tx,ty,tw,th,obj_logit,fire_logit] |\r\n| INPUT（必选） | priors | tensor | [N,5] | float32 | ND | 每候选[gx,gy,stride,anchor_w,anchor_h]；gx/gy为网格坐标 |\r\n| OUTPUT（必选） | decoded | tensor | [B,N,5] | float16/float32 | ND | 每候选[x,y,w,h,fire_score]；坐标为像素值 |\r\n\r\n\r\n### 3.3 关键输入约束\r\n- B ∈ [1,8]；N ∈ [1,32768]，N可以不是32或64的整数倍，必须正确处理尾块。\r\n- raw_pred 与 priors 的 N 必须一致，按相同候选索引一一对应，不允许重排。\r\n- raw_pred 为连续 ND Tensor；priors 为连续 ND Tensor；所有输入为有限实数，不含 NaN、+Inf、-Inf。\r\n- stride > 0；anchor_w > 0；anchor_h > 0；gx、gy为非负网格坐标。\r\n- 本题固定为单一山火类别，因此只保留一个 fire_logit，不引入多类别 TopK 等额外逻辑。\r\n\r\n### 3.4 数学公式与计算规则\r\n对任意 Batch 索引 b 和候选索引 n，raw_pred[b,n,:] 必须且只能使用 priors[n,:]=[gx,gy,stride,anchor_w,anchor_h] 进行解码。priors 在 Batch 维度共享，不得使用其他候选索引的先验参数，不得重排候选顺序。\r\n对每个候选，定义 sigmoid(z)=1/(1+exp(-z))。令 sx=sigmoid(tx)、sy=sigmoid(ty)、sw=sigmoid(tw)、sh=sigmoid(th)。\r\n中心坐标解码：\r\n**x=(2×sx-0.5+gx)×stride；y=(2×sy-0.5+gy)×stride**\r\n宽高解码：\r\n**w=(2×sw)^2×anchor_w×stride；h=(2×sh)^2×anchor_h×stride**\r\n这里 anchor_w、anchor_h 定义为网格尺度下的先验宽高，因此最终输出 w、h 为像素单位。\r\n置信度融合：\r\n**obj_score=sigmoid(obj_logit)；fire_score_cls=sigmoid(fire_logit)；**\r\n**最终 fire_score=obj_score×fire_score_cls。**\r\n输出顺序固定为 [x,y,w,h,fire_score]，按 Batch → Candidate 顺序展开。算子不得在内部进行置信度过滤、NMS、TopK、排序或阈值截断。\r\n\r\n### 3.5 输出要求\r\n- 输出形状固定为[B,N,5]，decoded 的数据类型与 raw_pred 一致：raw_pred 为 float16 时 decoded 为 float16；raw_pred 为 float32 时 decoded 为 float32。priors 固定为 float32。\r\n- x、y为候选框中心点像素坐标，w、h为像素宽高，fire_score取[0,1]范围。\r\n- 输出候选数量始终保持N，不得因低置信度而删除候选。\r\n- 输出顺序必须与raw_pred中的候选顺序一致。\r\n\r\n## 规则要求\r\n\r\n### 4.1 开发与正确性要求\r\n- 必须使用昇腾 Ascend C 实现；核心计算必须在 NPU Kernel 中完成，禁止 CPU 回退。\r\n- 可使用 Vector API、Tiling、Local Memory/Buffer、DataCopy 与流水机制实现向量化和数据复用。\r\n- 无论 raw_pred 的输入类型为何，tx、ty、tw、th、obj_logit、fire_logit 和 priors 均必须以 float32 完成 Sigmoid、坐标解码、平方、乘法和置信度融合。\r\n- 当 raw_pred 为 float16 时，参考实现首先将 raw_pred 转换为 float32，完成全部计算后，再将 decoded 的五个元素转换为 float16；float32 输入时 decoded 保持 float32。\r\n- float32：逐元素与 float32 参考实现比较，坐标和分数 atol<=1e-5、rtol<=1e-5。\r\n- float16：decoded 与“float32 参考结果转换为 float16 后”的结果比较，atol<=3e-3、rtol<=3e-3；Sigmoid、平方、坐标解码和分数融合均按 float32 中间精度执行。\r\n- 必须准确处理候选数量N非32/64整倍数时的尾块。\r\n\r\n### 4.2 性能要求\r\n- 重点考察 B=1、4、8 与 N=4096、16384、32768 的 Kernel 时延。\r\n- 应尽量在一次加载后完成 Sigmoid、坐标解码和分数融合，减少 Global Memory 中间结果落地。\r\n- 重点关注向量化、片上缓存、尾块安全和多核负载均衡。\r\n\r\n### 4.3 禁止事项\r\n- 禁止调用完整目标检测模型替代本算子。\r\n- 禁止在本算子内部实现 Backbone、Neck、训练、NMS、TopK、阈值过滤或排序。\r\n- 禁止修改题目规定的输入格式、解码公式、候选顺序和输出语义。\r\n- 禁止 CPU 回退。\r\n\r\n## 示例说明\r\n以下示例使用B=1、N=1、float32，priors=[gx=0,gy=0,stride=32,anchor_w=2,anchor_h=2]。\r\n\r\n| 示例 | raw_pred | 解码关键量 | 输出 |\r\n| --- | --- | --- | --- |\r\n| 1 全零 | [0,0,0,0,0,0] | sx=sy=sw=sh=0.5；obj=fire_cls=0.5；x=y=16，w=h=64 | [16,16,64,64,0.25] |\r\n| 2 正偏移 | [2,2,0,0,2,2] | 中心向右下偏移；score≈0.7758 | 按公式逐元素与参考实现一致 |\r\n| 3 负偏移 | [-2,-2,-1,-1,-2,-2] | 中心向左上偏移；w/h缩小；score≈0.0142 | 按公式逐元素与参考实现一致 |\r\n| 4 尾块 | B=3，N=33 | 最后1个候选单独处理，无越界 | [3,33,5] |",
+ "code_template": "custom_template",
+ "cann_version": "9.0.0",
+ "create_time": "2026-09-21T09:38:16.461Z",
+ "score_mode": 1,
+ "use_baseline": false,
+ "iterations": 5,
+ "difficulty": 2,
+ "tags": [],
+ "testcases": [
+  {
+   "testcase_id": {
+    "_id": "6ab0fb08b0477ec41e32a679",
+    "type": "default",
+    "baseline": null,
+    "ID": 17027
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fb08b0477ec41e32a67d",
+    "type": "default",
+    "baseline": null,
+    "ID": 17028
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fb08b0477ec41e32a681",
+    "type": "default",
+    "baseline": null,
+    "ID": 17029
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fb08b0477ec41e32a685",
+    "type": "default",
+    "baseline": null,
+    "ID": 17030
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fb08b0477ec41e32a689",
+    "type": "default",
+    "baseline": null,
+    "ID": 17031
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fb08b0477ec41e32a68d",
+    "type": "default",
+    "baseline": null,
+    "ID": 17032
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fb08b0477ec41e32a691",
+    "type": "default",
+    "baseline": null,
+    "ID": 17033
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fb08b0477ec41e32a695",
+    "type": "default",
+    "baseline": null,
+    "ID": 17034
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fb08b0477ec41e32a699",
+    "type": "default",
+    "baseline": null,
+    "ID": 17035
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fb08b0477ec41e32a69d",
+    "type": "default",
+    "baseline": null,
+    "ID": 17036
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fb08b0477ec41e32a6a1",
+    "type": "default",
+    "baseline": null,
+    "ID": 17037
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fb08b0477ec41e32a6a5",
+    "type": "default",
+    "baseline": null,
+    "ID": 17038
+   }
+  }
+ ],
+ "ranking_submission_mode": "latest",
+ "theory_show_answer": false,
+ "theory_max_attempts": null,
+ "theory_quota_days": 1,
+ "theory_quota_limit": 50,
+ "theory_pass_score": 60,
+ "theory_shuffle_questions": false,
+ "theory_shuffle_options": false,
+ "theory_selection_mode": "fixed",
+ "theory_questions": [],
+ "theory_quota_reset_at": "2026-09-21T09:38:16.462Z",
+ "theory_selection_rules": [],
+ "__v": 1,
+ "version_root_id": "6ab0fb08b0477ec41e32a670"
+}

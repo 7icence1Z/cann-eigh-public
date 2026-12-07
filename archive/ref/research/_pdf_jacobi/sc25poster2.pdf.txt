@@ -1,0 +1,100 @@
+High Performance Batch SVD using GPUs
+                                                                                                                                                                                                                                            Ahmad Abdelfattah
+
+
+
+Abstract                                                                                                                                                        Design Highlights
+We consider the problem of computing the singular value decomposition (SVD) on many                                                                             ● Batch Hermitian eigensolver (HEEVJ):
+relatively-small matrices using GPUs. This is an essential component in various scientiﬁc                                                                         ○ Used to orthogonalize a batch of block-column pairs
+applications, including computational chemistry, low-rank approximations, and others. Our                                                                         ○ Implements a two-sided Jacobi algorithm in shared memory
+                                                                                                                                                                  ○ The value nb must be carefully tuned to respect the shared memory capacity
+approach is based on the parallel one-sided Jacobi algorithm, which has a large degree of
+                                                                                                                                                                ● Gram matrix computation
+parallelism, and also heavily relies on compute-bound level-3 BLAS operations, such as matrix
+                                                                                                                                                                  ○ A baseline implementation require a batch Hermitian rank-k update (HERK)
+multiply. Our approach uses two design strategies. The ﬁrst one targets very small matrices
+                                                                                                                                                                  ○ Batch HERK is not supported in all backends: use batch GEMM instead
+using a single GPU kernel for the entire SVD operation. The second design strategy uses a                                                                       ● Left and Right Vector Updates:
+blocked version of the parallel Jacobi algorithm, which supports matrices of arbitrary                                                                            ○ Baseline implementation uses batch GEMM, which dominates the execution time asymptotically
+dimensions. The proposed solution supports any matrix shape (square, tall-skinny, or                                                                                  (up to 67% in some cases)
+short-wide), requires no limitations on the matrix dimensions, and delivers superior                                                                              ○ A custom vector update kernel is developed, which delivers a 2.1𝙓 speedup against the baseline
+performance against state-of-the-art solutions. This work is set to be released in the MAGMA                                                                          updates (and more than 50% reduction in solution time, asymptotically)
+library.                                                                                                                                                        ● Masked Batch Operations:
+                                                                                                                                                                  ○ A batch SVD solver may converge at different rates for different problems
+                                                                                                                                                                  ○ The batch HEEVJ can be partially masked-off for converged problems
+Algorithmic Background                                                                                                                                            ○ Similarly, the batch vector updates can be masked-off if the corresponding block-column pair(s)
+                                                                                                                                                                      are already mutually orthogonal
+We consider the one-sided Jacobi algorithm for                                                                                                                    ○ Saves ~12% of the solution time, asymptotically
+solving the batch reduced SVD problem.
+1) Implicitly solves G = ATA = VTDV (G is never
+   fully explicitly computed)                                                                 One-sided Jacobi Algorithm                                        Performance on relatively-large square problems
+2) Multiply A ✕ V = U 𝚺 (V is obtained through a                                              Function [U, 𝚺, V] = GESVJ(Am✕n)
+                                                                                                  V = I                                                         ● Speedups:1.7𝙓 - 8.8𝙓 against WcycleSVD, 1.1𝙓 - 4.7𝙓 against KBLAS, 7𝙓 - 170.8𝙓 against rocSOLVER
+   series of Jacobi rotations)                                                                    while ( not converge ) {
+                                                                                                      // begin Jacobi sweep                                     ● WcycleSVD sometimes fails the orthogonality check for the left vectors
+3) Each rotation annihilates one off-diagonal                                                         for each pair (i, j), i < j {
+   element in G by solving a 2✕2 symmetric                                                                gii = AiT Ai
+   eigenvalue problem                                                                                     gjj = AjT Aj
+                                                                                                          gij = ATi Aj
+4) Several independent off-diagonal elements can                                                          if |gij| ≥ k.𝜖.sqrt(giigjj) {
+   be considered in parallel (parallel Jacobi)                                                                 Gij = [gii gij; gij gjj]
+5) We use a round-robin parallel ordering to                                                                   Solve Gij = JT D J
+   generate independent off-diagonals                                                                          A = A J
+                                                                                                               V = V J
+6) Block Jacobi: targets an off-diagonal block                                                            }
+   instead of one element at a time                                                                   }
+                                                                                                  }
+                                                                                                  // Finalize values and vectors
+                                                                                                  for i in 1:n {
+                                                                                                      𝞼i = ‖ai‖2
+                                                                                                      Ui = ai / 𝞼i
+                                                                                                  }
+                                                                                                  // Sort 𝚺 and reorder U and V
+                                                                                                                                                                Performance on Rectangular Shapes
+                                                                                                                                                                ● Speedups: 5𝙓 - 9𝙓 against KBLAS, 14.7𝙓 - 49.6𝙓 against rocSOLVER
+Accuracy Requirements & Other GPU Solvers                                                                                                                       ● WcycleSVD did not produce accurate results in this test
+All the following errors should be at most 𝓞(10-15)                                                                                                             ● KBLAS has a limit on the number of rows, also uses a batch QR factorization as a pre-processing step
+● e1 = ‖A - U𝚺VT‖/(‖A‖ ✕ max(M,N)), e2 = ‖I - UTU‖/(M), e3 = ‖I - VVT‖/(N)
+
+                                       cuSOLVER                            rocSOLVER                    KBLAS[1]          WcycleSVD[2]      MAGMA (this work)
+
+ Algorithm                            Jacobi-based              Bidiagonalization + QR Algorithm      Jacobi-based        Jacobi-based        Jacobi-based
+
+ Precisions                    FP32/FP64, real/complex              FP32/FP64, real/complex        FP32/FP64, real only   FP64, real only      FP32/FP64,
+                                                                                                                                               real/complex
+
+ Limitations on size                 M and N ≤ 32(1)                             M ≥ N(1)           M ≥ N, M ≤ 1024(1)     M ≤ 1024(2)           None(1)
+ (1)
+       All matrices must fit in GPU memory (along with any required workspace)
+ (2)
+       Sometimes fails accuracy checks for supported dimensions
+
+
+
+
+Very Small Problems
+● MAGMA uses a parallel scalar Jacobi algorithm that runs entirely in shared memory                                                                             Future Directions
+● Speedups: 1.4𝙓 - 2.6𝙓 against KBLAS, 2.2𝙓 - 33.9𝙓 against cuSOLVER, 77𝙓 - 514.7𝙓 against rocSOLVER
+                                                                                                                                                                ● Explore performance optimizations for computing the Gram matrix
+                                                                                                                                                                ● Study the impact of the QR factorization on performance and convergence of the Jacobi method
+
+Parallel-blocked Jacobi Algorithm                                                                                                                               ● Extend the HEEVJ implementation to relax the constraints on the range of values for nb
+
+● AM✕N is partitioned into block columns of width nb
+● Independent pairs of block-columns are orthogonalized
+                                                                                                                                                                ACKNOWLEDGEMENTS                                              REFERENCES
+                                                                                                                                                                This work was partially supported by the Exascale Computing   1.   Wajih Halim Boukaram, George Turkiyyah, Hatem Ltaief, David E.
+                                                                                                                                                                Project (17-SC-20-SC), a collaborative effort of the U.S.          Keyes, “Batched QR and SVD algorithms on GPUs with
+                                                                                                                                                                Department of Energy Ofﬁce of Science and the National             applications in hierarchical matrix compression,” Parallel
+                                                                                                                                                                Nuclear Security Administration.                                   Computing, Volume 74, 2018, Pages 19-33, ISSN 0167-8191,
+                                                                                                                                                                                                                                   https://doi.org/10.1016/j.parco.2017.09.001
+                                                                                                                                                                This work used resources on the Frank cluster at the
+         ● Example using four block                                                                                                                             Performance Research Laboratory, University of Oregon.        2.   Junmin Xiao, Yunfei Pang, Qing Xue, Chaoyang Shui, Ke Meng,
+           columns
+                                                                                                                                                                                                                                   Hui Ma, "W-Cycle SVD: A Multilevel Algorithm for Batched SVD
+         ● A sweep = 3 iterations                                                                                                                               This work used resources from the Experimental Computing
+         ● [0]{ (0, 1), (2, 3)}                                                                                                                                                                                                    on GPUs," SC22: International Conference for High Performance
+         ● [1]{(0, 2), (1, 3)}                                                                                                                                  Laboratory at Oak Ridge National Laboratory.
+         ● [2]{(0, 3), (1, 2)}                                                                                                                                                                                                     Computing, Networking, Storage and Analysis, Dallas, TX, USA,
+                                                                                                                                                                                                                                   2022, pp. 1-16, https://ieeexplore.ieee.org/document/10046109
+

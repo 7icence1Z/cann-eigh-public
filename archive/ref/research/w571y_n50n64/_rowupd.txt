@@ -1,0 +1,96 @@
+3187     }
+3188 
+3189     if (needSlow) {
+3190         for (int64_t j = 0; j < mr; ++j) {
+3191             AscendC::Duplicate(SmU[tCoef + j * span], static_cast<uint32_t>(4 * j), np);
+3192         }
+3193     }
+3194 
+3195     const bool fastCoef = ((span % 8) == 0) && (span <= 64);
+3196 
+3197     if (span <= 16) {
+3198     if (fastCoef) {
+3199         for (int64_t j = 0; j < mr; ++j) {
+3200             AscendC::Duplicate(SmU[tCoef8 + j * 8], static_cast<uint32_t>(4 * j), 8u);
+3201         }
+3202     }
+3203     } else {
+3204     if (fastCoef && buildTab8) {
+3205         for (int64_t j = 0; j < mr; ++j) {
+3206             AscendC::Duplicate(SmU[tCoef8 + j * 8], static_cast<uint32_t>(4 * j), 8u);
+3207         }
+3208     }
+3209     }
+3210 
+3211     SetFlag<HardEvent::S_V>(ev);
+3212     WaitFlag<HardEvent::S_V>(ev);
+3213 
+3214     if (span <= 16) {
+3215 
+3216     for (int64_t d = 1; d < mr; d <<= 1) {
+3217         int64_t m2 = mr - d;
+3218         if (m2 > d) { m2 = d; }
+3219         AscendC::Gather(Sm[tRep + d * span], Sm[tRep], SmU[tRep], 0u,
+3220                         static_cast<uint32_t>(m2 * span));
+3221     }
+3222     } else {
+3223     if (needRep && !(k621Rep && (span == 16))) {
+3224 
+3225     for (int64_t d = 1; d < mr; d <<= 1) {
+3226         int64_t m2 = mr - d;
+3227         if (m2 > d) { m2 = d; }
+3228         AscendC::Gather(Sm[tRep + d * span], Sm[tRep], SmU[tRep], 0u,
+3229                         static_cast<uint32_t>(m2 * span));
+3230     }
+3231     }
+3232     }
+3233 }
+3234 
+3235 __aicore__ inline void M1DRowUpd(LocalTensor<float>& obj,
+3236                                  LocalTensor<float>& Sm, LocalTensor<uint32_t>& SmU,
+3237                                  int64_t dstBase, int64_t dstStride,
+3238                                  int64_t vecBase,
+3239                                  int64_t coefBase, int64_t coefStride,
+3240                                  int64_t cnt, int64_t span, int64_t mr,
+3241                                  int64_t tRep, int64_t tCoef, int64_t tCoefD, int64_t tVec,
+3242                                  int64_t tCoef8) {
+3243     const uint32_t np = static_cast<uint32_t>(span);
+3244 
+3245     const int64_t mrUse = (cnt >= mr) ? mr : ((cnt > 0) ? cnt : 1);
+3246 
+3247     const bool repOk = ((span % 8) == 0) && (span <= 64) && (cnt > 0);
+3248 
+3249     if (!repOk) {
+3250         AscendC::Gather(Sm[tVec], Sm[vecBase], SmU[tRep], 0u,
+3251                         static_cast<uint32_t>(mrUse) * np);
+3252     }
+3253     for (int64_t j = 0; j < cnt; j += mr) {
+3254         const int64_t  mc = ((cnt - j) < mr) ? (cnt - j) : mr;
+3255         const uint32_t cl = static_cast<uint32_t>(mc) * np;
+3256         if (repOk && (mc > 0) && (mc <= 255)) {
+3257             AscendC::Gather(Sm[tCoefD], Sm[coefBase + j * coefStride], SmU[tCoef8], 0u,
+3258                             static_cast<uint32_t>(mc) * 8u);
+3259             AscendC::BinaryRepeatParams rp;
+3260             rp.dstBlkStride  = 1;
+3261             rp.src0BlkStride = 1;
+3262             rp.src1BlkStride = 0;
+3263             rp.dstRepStride  = static_cast<uint8_t>(dstStride / 8);
+3264             rp.src0RepStride = 0;
+3265             rp.src1RepStride = 1;
+3266             AscendC::MulAddDst(obj[dstBase + j * dstStride], Sm[vecBase], Sm[tCoefD],
+3267                                static_cast<uint64_t>(np), static_cast<uint8_t>(mc), rp);
+3268         } else {
+3269             AscendC::Gather(Sm[tCoefD], Sm[coefBase + j * coefStride], SmU[tCoef], 0u, cl);
+3270             AscendC::MulAddDst(obj[dstBase + j * dstStride], Sm[tVec], Sm[tCoefD], cl);
+3271         }
+3272     }
+3273 }
+3274 
+3275 constexpr int64_t kInvitMaxClus  = 3;
+3276 constexpr float   kInvitClusEps  = 1.0e-3f;
+3277 constexpr float   kInvitPivGuard = 1.0e-10f;
+3278 constexpr int64_t kInvitIter     = 2;
+3279 
+3280 __aicore__ inline int64_t M1DInvitKmax(int64_t n, const float* lam, float eps) {
+3281     if (n < 2) { return 1; }
+3282     float w = lam[n - 1] - lam[0];

@@ -1,0 +1,132 @@
+{
+ "_id": "6ab10035b0477ec41e358e1a",
+ "ID": 2140,
+ "contest_id": "6aa3bb4f2d3dd2c5aeab7eef",
+ "user_id": "6a915aaf98561350244a424d",
+ "name": "pinv",
+ "canonical_name": "pinv",
+ "version_no": 1,
+ "version_label": "v1",
+ "title": "潮流计算算子 pinv",
+ "desc": "## 算子说明\r\n\r\n### 算子功能\r\n\r\n线性化潮流灵敏度模型把节点注入功率与电压、相角的关系在工作点附近近似为 `Δy ≈ A Δx`。其中 `A` 往往不是方阵，也可能秩亏缺，此时用 Moore–Penrose 广义逆构造最小范数意义下的灵敏度关系是常见做法。\r\n\r\n本算子接收（一批）矩阵 `A`，按阈值截断奇异值后重建伪逆，形状由 `(m, n)` 变为 `(n, m)`。\r\n\r\n计算规则：\r\n\r\n```\r\nA = U diag(σ) Vᵀ                           A ∈ R^{m×n}, σ₁ ≥ … ≥ σ_min(m,n) ≥ 0\r\nthreshold = max(atol, σ₁ · rtol)\r\nσ⁺_i = 1/σ_i   (σ_i > threshold)；σ⁺_i = 0  (σ_i ≤ threshold)\r\nA⁺ = V diag(σ⁺) Uᵀ                         A⁺ ∈ R^{n×m}\r\n```\r\n\r\n所有不满足 `σ_i > threshold` 的奇异值（包括非零值）一律置零，该截断是算子定义的一部分。\r\n\r\n### 输入输出规格\r\n\r\n| 张量 | 形状 | 数据类型 | 含义 |\r\n|------|------|---------|------|\r\n| A | [\\*, m, n] | float32 | 输入矩阵（`*` 为零个或多个 batch 维） |\r\n| A⁺ | [\\*, n, m] | float32 | 阈值截断伪逆 |\r\n\r\n维度约束：m, n ∈ [1, 512]，batch 维大小 ∈ [1, 64]。允许 `A` 秩亏缺（rank < min(m, n)），但输入数据需保证保留与被丢弃的奇异值之间有明确间隔：保留的奇异值满足 `σ ≥ 1e-2 · σ₁`，被丢弃的奇异值满足 `σ ≤ 0.1 · max(atol, σ₁·rtol)`；阈值附近的奇异值会使截断判定在数值上不稳定，故要求谱间隔。\r\n\r\n支持范围：固定 `hermitian=False`（SVD 路径）；`atol`/`rtol` 只支持标量。\r\n\r\n### 属性参数\r\n\r\n| 参数 | 类型 | 默认值 | 含义 |\r\n|------|------|--------|------|\r\n| atol | float | 0.0 | 绝对截断阈值 |\r\n| rtol | float / None | None | 相对截断阈值（相对最大奇异值） |\r\n| hermitian | bool | False | 是否按对称输入处理，本题固定 False |\r\n\r\n截断阈值严格为 `max(atol, σ₁ · rtol)`。`rtol` 的默认规则：未给出 `rtol` 时，若 `atol` 为默认的 0，则 `rtol = max(m, n) · ε`；若显式给出 `atol > 0`，则 `rtol = 0`，此时阈值退化为 `atol`；`rtol` 给出时按给定值计算。`ε` 为输入 dtype 的机器精度。\r\n\r\n### 功能示例\r\n\r\n取 `A = diag(2, 0)`，`σ₁ = 2`，默认 `rtol = 2ε`，阈值约 `4.8e-7`：`σ = 2` 被保留，`σ = 0` 被丢弃，故 `A⁺ = diag(0.5, 0)`；把对角元换成 `diag(2, 0.5)`，全部奇异值保留，`A⁺ = diag(0.5, 2)`。该示例用于确认阈值判定与零奇异值处理正确。\r\n\r\n### 任务要求\r\n\r\n针对不同 shape 规模和 batch 配置，设计算子逻辑，保证算子精度正确：逐元素满足 atol ≤ 1e-4、rtol ≤ 1e-4。\r\n\r\n在保证正确性的前提下，充分发挥系统的计算能力和数据搬运能力，优化算子效率。\r\n\r\n**禁止事项**：禁止调用完整的伪逆实现、CPU回退、忽略阈值截断。",
+ "code_template": "custom_template",
+ "cann_version": "9.0.0",
+ "create_time": "2026-09-21T10:00:21.116Z",
+ "score_mode": 1,
+ "use_baseline": false,
+ "iterations": 5,
+ "difficulty": 4,
+ "tags": [],
+ "testcases": [
+  {
+   "testcase_id": {
+    "_id": "6ab9d9f4694b590c3c938866",
+    "type": "default",
+    "baseline": null,
+    "ID": 17316
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab9d9f4694b590c3c93886a",
+    "type": "default",
+    "baseline": null,
+    "ID": 17317
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab9d9f4694b590c3c93886e",
+    "type": "default",
+    "baseline": null,
+    "ID": 17318
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab9d9f4694b590c3c938872",
+    "type": "default",
+    "baseline": null,
+    "ID": 17319
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab9d9f4694b590c3c938876",
+    "type": "default",
+    "baseline": null,
+    "ID": 17320
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab9d9f4694b590c3c93887a",
+    "type": "default",
+    "baseline": null,
+    "ID": 17321
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab9d9f4694b590c3c93887e",
+    "type": "default",
+    "baseline": null,
+    "ID": 17322
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab9d9f4694b590c3c938882",
+    "type": "default",
+    "baseline": null,
+    "ID": 17323
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab9d9f4694b590c3c938886",
+    "type": "default",
+    "baseline": null,
+    "ID": 17324
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab9d9f4694b590c3c93888a",
+    "type": "default",
+    "baseline": null,
+    "ID": 17325
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab9d9f4694b590c3c93888e",
+    "type": "default",
+    "baseline": null,
+    "ID": 17326
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab9d9f4694b590c3c938892",
+    "type": "default",
+    "baseline": null,
+    "ID": 17327
+   }
+  }
+ ],
+ "ranking_submission_mode": "latest",
+ "theory_show_answer": false,
+ "theory_max_attempts": null,
+ "theory_quota_days": 1,
+ "theory_quota_limit": 50,
+ "theory_pass_score": 60,
+ "theory_shuffle_questions": false,
+ "theory_shuffle_options": false,
+ "theory_selection_mode": "fixed",
+ "theory_questions": [],
+ "theory_quota_reset_at": "2026-09-21T10:00:21.117Z",
+ "theory_selection_rules": [],
+ "__v": 1,
+ "version_root_id": "6ab10035b0477ec41e358e1a"
+}

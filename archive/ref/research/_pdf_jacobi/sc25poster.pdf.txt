@@ -1,0 +1,63 @@
+                                  High Performance Batch SVD using GPUs
+                                                                               Ahmad Abdelfattah
+                                                                               ahmad@icl.utk.edu
+                                                                             University of Tennessee
+                                                                            Knoxville, Tennessee, USA
+CCS Concepts                                                                                    Jacobi algorithm, which tries to orthogonalize independent pairs
+• Mathematics of computing → Mathematical software per-                                         of block-columns of 𝐴. The algorithm can be summarized in three
+formance; Solvers.                                                                              stages. First, for every pair (𝑖, 𝑗) of block columns, we compute the
+                                                                                                corresponding Gram matrix 𝐺𝑖 𝑗 = [𝐴𝑖 𝐴 𝑗 ]𝑇 × [𝐴𝑖 𝐴 𝑗 ]. Second, a
+Keywords                                                                                        Hermitian eigen-solver is used to factorize 𝐺𝑖 𝑗 = 𝑉𝑖𝑇𝑗 𝐷𝑖 𝑗 𝑉𝑖 𝑗 . Third,
+Singular Value Decomposition (SVD), GPU Computing, One-sided                                    the 𝑉𝑖 𝑗 matrix is used to update the corresponding block-columns
+Jacobi Algorithm                                                                                of 𝐴 as well as the matrix of right singular vectors. The first and
+                                                                                                third stages of the algorithm can directly benefit from the optimized
+ACM Reference Format:
+                                                                                                level-3 BLAS routines in the vendor libraries. However, we also
+Ahmad Abdelfattah. 2025. High Performance Batch SVD using GPUs. In
+                                                                                                show that customized kernels used for these computational stages
+SC’25: The International Conference for High Performance Computing, Net-
+working, Storage, and Analysis, November 16-21, 2025, St. Louis, MO. ACM,                       offer significant performance gains against standard kernels. We
+New York, NY, USA, 1 page. https://doi.org/XXXXXXX.XXXXXXX                                      also propose that customized kernels accept a “mask” input that is
+                                                                                                used to cancel a certain operation in the batch if the corresponding
+1     Poster Summary                                                                            SVD problem has already converged.
+                                                                                                   There are four competitive solvers against which we compare
+We consider the problem of computing the singular value decompo-
+                                                                                                our work.
+sition (SVD) of many relatively-small matrices using GPUs. This is
+an essential component in various scientific applications, including                               (1) rocSOLVER: is developed by AMD. Its batch SVD solver is
+computational chemistry, low-rank approximations, hierarchical                                          based on a bi-diagonalization stage followed by an iterative
+matrices, and others. Standard algorithms in the LAPACK library                                         SVD solver. It supports all standard precisions (single, double,
+often rely on reducing the matrix to a bi-diagonal form, followed by                                    single-complex, double-complex). Our tests show that they
+an SVD solver, such as the implicit QR algorithm or the Divide-and-                                     support arbitrary dimensions satisfying 𝑚 ≥ 𝑛.
+Conquer algorithm, which iteratively reduce the bi-diagonal struc-                                 (2) cuSOLVER: is developed by NVIDIA. Its batch SVD solver is
+ture to a diagonal form, thus revealing the singular values. However,                                   Jacobi-based, and supports all standard precisions. However,
+these algorithms are not trivial to adapt for optimizations on het-                                     it does not support dimensions greater than 32.
+erogeneous systems with GPUs. Instead, we consider the one-sided                                   (3) KBLAS: is an open-source library implementing a subset
+Jacobi algorithm, which operates directly on the original matrix. We                                    of BLAS and LAPACK algorithms. Its batch SVD solver is
+also focus on the problem of solving several relatively small matri-                                    Jacobi-based, supports only real precisions, and requires that
+ces at the same time concurrently (e.g., a batch solver). For an SVD                                    𝑚 ≤ 1024.
+problem 𝐴𝑚×𝑛 = 𝑈 Σ𝑉 𝑇 , the one-sided Jacobi algorithm implicitly                                  (4) WcycleSVD: is an open source Jacobi-based SVD solver. It is
+solves the Hermitian eigenvalue problem 𝐺 = 𝐴𝑇 𝐴 = 𝑉 𝑇 𝐷𝑉 . The                                         implemented only in double precision and requires 𝑚 ≤ 1024.
+𝑉 matrix is never computed explicitly, but is rather computed as                                        We point out that this solver sometimes fails the orthogonal-
+sequences of Jacobi rotations. Post-multiplying 𝐴 with these rota-                                      ity check for the singular vectors on supported dimensions.
+tions reveals the product 𝐴¯ = 𝑈 Σ, for which the singular values Σ                                Our proposed batch SVD solver 1) supports all standard pre-
+can be computed using the column-wise 2-norm of 𝐴.      ¯                                       cisions (single, double, single-complex, and double-complex), 2)
+    We use two different designs of the algorithm depending on the                              supports arbitrary dimensions (both 𝑚 ≥ 𝑛 and 𝑚 < 𝑛), and 3)
+matrix size. If the matrix is small enough to fit in the shared mem-                            outperforms all the above solvers on a wide range of dimensions.
+ory of the GPU, we use a parallel-scalar version of the algorithm,                              On a GH200 GPU, our solver is up to 33.9× faster than cuSOLVER,
+which runs entirely in the shared memory of the GPU, iteratively                                up to 9× against KBLAS, and up to 8.8× against WcycleSVD. On the
+annihilating off-diagonal entries of the 𝐺 matrix using parallel inde-                          MI300A GPU, our solver is up to 514.7× against rocSOLVER. The
+pendent Jacobi rotations. The second design uses a parallel-blocked                             proposed batch SVD solver is lined up for release in the widely-used
+                                                                                                MAGMA library (https://icl.utk.edu/magma/).
+Permission to make digital or hard copies of all or part of this work for personal or
+classroom use is granted without fee provided that copies are not made or distributed
+for profit or commercial advantage and that copies bear this notice and the full citation
+on the first page. Copyrights for components of this work owned by others than the
+author(s) must be honored. Abstracting with credit is permitted. To copy otherwise, or
+republish, to post on servers or to redistribute to lists, requires prior specific permission
+and/or a fee. Request permissions from permissions@acm.org.
+SC’25, St. Louis, MO
+© 2025 Copyright held by the owner/author(s). Publication rights licensed to ACM.
+ACM ISBN 978-1-4503-XXXX-X/2018/06
+https://doi.org/XXXXXXX.XXXXXXX
+

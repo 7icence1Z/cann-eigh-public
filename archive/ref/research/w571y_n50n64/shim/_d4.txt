@@ -1,0 +1,35 @@
+496         }
+497     }
+498 };
+499 
+500 // ---------------------------------------------------------------- 同步（空操作）
+501 enum pipe_t { PIPE_V, PIPE_ALL, PIPE_FIX, PIPE_MTE2, PIPE_MTE3, PIPE_S };
+502 template <pipe_t pipe>
+503 static inline void PipeBarrier() {}
+504 template <HardEvent e>
+505 static inline void SetFlag(event_t) {
+506     if (HsStatsOn()) { HsThreadCtx& c = HsCtx(); c.cnt[c.phase][11] += 1; } }
+507 template <HardEvent e>
+508 static inline void WaitFlag(event_t) {
+509     if (HsStatsOn()) { HsThreadCtx& c = HsCtx(); c.cnt[c.phase][12] += 1; } }
+510 
+511 // ---------------------------------------------------------------- 向量原语
+512 template <typename T>
+513 static inline void Add(const LocalTensor<T>& dst, const LocalTensor<T>& a,
+514                        const LocalTensor<T>& b, uint32_t count) { HsVec(count);
+515     for (uint32_t i=0;i<count;++i) HsRaw(dst)[i]=HsRaw(a)[i]+HsRaw(b)[i];
+516 }
+517 template <typename T>
+518 static inline void Sub(const LocalTensor<T>& dst, const LocalTensor<T>& a,
+519                        const LocalTensor<T>& b, uint32_t count) { HsVec(count);
+520     for (uint32_t i=0;i<count;++i) HsRaw(dst)[i]=HsRaw(a)[i]-HsRaw(b)[i];
+521 }
+522 template <typename T>
+523 static inline void Mul(const LocalTensor<T>& dst, const LocalTensor<T>& a,
+524                        const LocalTensor<T>& b, uint32_t count) { HsVec(count);
+525     for (uint32_t i=0;i<count;++i) HsRaw(dst)[i]=HsRaw(a)[i]*HsRaw(b)[i];
+526 }
+527 // [w392] AscendC 标准二元向量原语 Div(dst,a,b,count)：本仓库此前没有变体用到向量除法，
+528 //   替身缺失。真机上是 vdiv 指令（单指令 64 lane），这里按 f32 逐元素除实现。
+529 template <typename T>
+530 static inline void Div(const LocalTensor<T>& dst, const LocalTensor<T>& a,

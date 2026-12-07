@@ -1,0 +1,255 @@
+# eigh 攻坚 · 交接文档（2026-10-10）
+
+> 给下一个会话 / 给用户本人。**先读 §1（结论）与 §5（需要你做的事）**，其余按需查。
+
+---
+
+## 1. 一句话状态
+
+**已在官方模板形态下产出 `proto/` 完整原型**（提交面 4 文件，host 语法门 `RC=0`，CPU 仿真 `n=1..128` 三项判据全 PASS），
+并解决/发现了三个决策级问题；**唯一未决**：题面 λ 判据口径（`AND` vs `np.allclose`）—— 需你确认。
+
+**当前进度**：预赛截止 **2026-11-06 12:00**（还有 ~27 天）。原型已可跑，**尚未做 Vector API 性能优化**，**尚未提交过**。
+
+---
+
+## 2. 交付物坐标（全部在 `/home/wzh/go/cannjudge/eigh/`）
+
+### 2.1 ★ 提交面（官方模板形态，就这 4 个文件）
+```
+proto/CMakeLists.txt                           官方原样
+proto/op_host/CMakeLists.txt                   官方原样
+proto/op_host/linalg_eigh.cpp                  TilingFunc + InferShape/InferDataType 全补实
+proto/op_kernel/linalg_eigh.cpp                KernelLinalgEigh<DT_A> 完整实现
+proto/op_kernel/linalg_eigh_tiling.h           扩展 tiling（官方 length 保持首位）
+proto/op_kernel/tiling_key_linalg_eigh.h       官方原样
+proto/op_kernel/CMakeLists.txt                 官方原样
+```
+**提交时不带 `proto/sim/`**（那是 CPU 仿真脚手架，非提交件）。
+
+### 2.2 文档
+| 文件 | 用途 |
+|---|---|
+| `docs/架构契约-官方原型.md`（272 行） | ★ **接口契约基准**；§6/§6b/§6c 是三个决策级发现 |
+| `docs/性能画像-原型.md`（125 行） | 性能数据 + **诚实分层**（真值/仅相对比较/估算）+ 域限制 |
+| `docs/操作手册-题目包与提交.md` | 题目包获取 + 登录 + 提交步骤（含"密码/URL"答疑） |
+| `docs/题目模板-官方原件解析.md` | 官方题目包原件解析（真实文件树/接口契约） |
+| `docs/技术选型-v1.md` | ⚠ **§0.3 的 1e-5 估计已作废**，待回写（见 §6 待办 4） |
+| `docs/验证-正交性漂移与缓解.md` | MGS 发现的原始复算数据 |
+| `docs/验证-CPU域端到端.md` | 上一轮（src/ 版本）的端到端记录 |
+
+### 2.3 代码资产
+| 目录 | 内容 | 备注 |
+|---|---|---|
+| `proto/` | ★ 当前主线（官方形态） | 提交面 |
+| `work/kernel_ub/` | dsh W1：`linalg_eigh_ub.h`(37KB, Vector API) + API 探测 26 文件 | **待评估是否优于 proto** |
+| `work/kernel_block/` | dsh W2：`linalg_eigh_block.h`(43KB) + GM 流量建模 | n>128 用 |
+| `work/host/` | dsh W3：host 实现(22KB) + README(28KB) | 可对拍 proto host |
+| `work/cpu_sim/` | dsh W4：harness + **10 份日志**（MGS 消融 / 仿真器缺陷统计 / 重试证据） | 参考 |
+| `work/perf/` | dsh W5：`bench.py`(53KB) + 假设表 + **与 pi 对拍锚点** | 性能建模 |
+| `work/recon/` | dsh W6：`api_reference.md`(64KB, **逐条带行号**) + `blacklist.md` | ★ Vector 化必读 |
+| `ref/` | pi：`jacobi_ref.py` + 16 用例 + `run_check.py` | Python 参考基准 |
+| `src/` | **上一轮**的逐元素版（已跑通，被 proto 取代） | 历史参考 |
+| `official-template/` | 官方题目包原件（7 文件 + 原始 ZIP） | 一手资料 |
+| `tools/cannjudge-submit/` | 官方提交 skill 全量（13 文件） | 提交用 |
+
+---
+
+## 3. 关键技术事实（必读，避免重踩）
+
+### 3.1 交付形态与接口（已实测确定）
+- 官方题目包**免登录**可取：`GET https://cannjudge.cn/api/problems/6ab0ff0ab0477ec41e34ea53/package` → 200
+- 文件树 = **传统算子工程 4 文件**（`op_host/linalg_eigh.cpp` + `op_kernel/{linalg_eigh.cpp, linalg_eigh_tiling.h, tiling_key_linalg_eigh.h}`）
+- kernel 是**模板类**：`KernelLinalgEigh<DT_A>{Init, Process}`；入口用 `REGISTER_TILING_DEFAULT` + `GET_TILING_DATA_WITH_STRUCT`
+- **tiling_key 的 `C_DT_FLOAT`/`C_DT_BF16` 由 ASC 构建期 code-gen 注入** → 纯 g++ 编译 kernel **必然失败**（这是正常现象，不是 bug）
+
+### 3.2 算法（当前实现）
+```
+Jacobi(round-robin) → MGS 重正交 → Rayleigh 商 λ 精化 → 非降序排序+Q列置换 → 写回
+```
+**顺序不可违反**（§6b）：Rayleigh 必须在 MGS **之后**，否则 λ 与输出 Q 错配。
+**分核维度 = batch**（核间无通信）；核内逐矩阵串行；纯 AIV。
+**两条路径**：`ubMode=0`（n≤128, UB 全驻, GM 流量≈0）；`ubMode=1`（n>128, GM scratch 降级）
+
+### 3.3 三个决策级发现
+| # | 发现 | 证据 |
+|---|---|---|
+| 1 | **MGS 重正交必需** | n=512 不做→`orth=1.387e-04` FAIL；做→`8.87e-06` PASS（16×）。**这很可能就是「40 队仅 5 队 Pass」的门槛** |
+| 2 | **Rayleigh 商 λ 精化必需** | λ 绝对误差 n=192→3.05e-4 FAIL；精化后→3.05e-5 PASS（= `n·eps` float32 地板） |
+| 3 | ⚠ **「按 n 条件化 MGS」已否决** | 用 W5 随机矩阵数据（n=256→5.5e-5 PASS）推出"n 小可跳过 MGS"，在自家用例上 **FAIL**（n=100→orth=1.49e-4）。**教训：orth 漂移强依赖用例条件数，跨用例套阈值是错的** |
+
+### 3.4 域限制（重要）
+**`tikicpulib` 的 GM 路径不可信**：它 fork 多进程且**都自认 `blockIdx=0`**、**GM 共享** → 中间态被并发交叉写
+（实测 n=192 时后一进程把 `w` 写成全 0，覆盖正确结果）。
+→ **n>128 的 CPU 仿真结果不可信**，必须用 Python 参考实现对拍或真机验证。
+→ n≤128 可靠（UB 是进程私有，只有最终写 GM 才竞争，重试可修复）。
+
+### 3.5 性能画像（CPU 仿真，n=1..128 全 PASS）
+| n | sweeps | rotations | ubPeak | orth | recon | λabs |
+|---|---|---|---|---|---|---|
+| 64 | 15 | 16,128 | 32 KB | 1.1e-06 | 7.5e-07 | 4.0e-05 |
+| 128 | 17 | 73,143 | **128.5 KB** | 2.1e-06 | 1.2e-06 | 1.4e-04 |
+
+`sweeps/rotations/ubPeak` 是**真值**；`ubPeak(128)=128.5KB < 184KB` → UB 预算验证通过。
+**没有真机性能数字**（仿真器不提供周期计数）——不要编造。
+
+---
+
+## 4. 环境与命令（实测可用）
+
+```bash
+# ---- 环境激活 ----
+source /home/wzh/go/ascend/cann/set_env.sh
+A=/home/wzh/go/ascend/cann-9.0.0            # ASCEND_HOME_PATH
+PY=/home/wzh/go/cannjudge/pyvenv/bin/python # numpy 2.5.3 + scipy 1.18.1
+# 本机无 cmake；kernel 模板实例化靠 proto/sim/instantiate.cpp
+
+# ---- host 语法门（官方骨架同款，实测 RC=0）----
+g++ -fsyntax-only -std=c++17 -I$A/x86_64-linux/include -I$A/include \
+    -I$A/x86_64-linux/include/ascendc/host_api proto/op_host/linalg_eigh.cpp
+
+# ---- CPU 仿真（产物落 /tmp/proto_sim_build，不污染源码树）----
+cd /home/wzh/go/cannjudge/eigh
+bash proto/sim/run_sim.sh <n> <batch> <uplo> <cores>    # 例： bash proto/sim/run_sim.sh 128 1 0 1
+```
+
+### 4.1 CPU 仿真编译的三个坑（已解决，勿重踩）
+1. **`C_DT_FLOAT`/`C_DT_BF16` 未定义** → 仿真编译加 `-DC_DT_FLOAT=0 -DC_DT_BF16=27`
+   （真值出处：`$A/x86_64-linux/include/graph/c_types.h` L17/L44）
+2. **模板未实例化 → undefined reference** → 用 `proto/sim/instantiate.cpp`（`#include` kernel 源码 + `template __global__ __aicore__ void linalg_eigh<float>(...)`）
+3. **C++ 声明陷阱**：`GM_ADDR a, b;` 里 `*` 只作用于 `a`（`GM_ADDR` = `__gm__ uint8_t*`）→ **每个名字各写一次 `GM_ADDR`**
+
+### 4.2 运行纪律
+CPU 域运行会在 cwd 生成 `cceprint/`、`npuchk/`、`stub_reg.log`（可 1MB+）→ **必须 `cd /tmp/...` 再跑**。
+`proto/sim/run_sim.sh` 已内建（切到 `/tmp/proto_sim_build`）。
+
+---
+
+## 5. ★ 需要你做的事（按优先级）
+
+### 5.1 【最高优先·阻塞后续优化】确认 λ 判据口径
+**问题**：题面原文写的是
+
+> 特征值逐元素满足 **atol ≤ 1e-4、rtol ≤ 1e-4**
+
+顿号连接，**两种读法结论相反**：
+
+| 读法 | 判据 | n=100/128 当前结果 |
+|---|---|---|
+| **A（AND）** | `\|Δλ\| ≤ 1e-4` **且** `\|Δλ/λ\| ≤ 1e-4` | ❌ λ 绝对误差 1.1~1.4e-4 略超 |
+| **B（np.allclose 语义）** | `\|Δλ\| ≤ atol + rtol·\|λ\|` | ✅ PASS |
+
+**你可以怎么做（任选）**：
+1. **看平台**：登录 cannjudge → eigh 题目页 → 找判分说明/示例脚本（若有公开的 `allclose` 用法即可定案）
+2. **实测**：先把当前原型提交一次（见 5.2），看 λ 判据是否报错
+3. **保守起见**：直接让我实施「Jacobi↔MGS 交替」把 λ 再压一轮（多花 1~2 轮 sweep），无论哪种口径都安全
+
+**★ 旁证（倾向于读法 B，但证据等级不高）**
+
+`ref/run_check.py`（pi 的交付物）头注释把判据写成了 **allclose 语义**：
+
+```python
+# 特征值：逐元素 |Δλ| <= 1e-4 + 1e-4*|λ_golden|   （golden=scipy.linalg.eigh float64）
+```
+
+**证据等级说明（勿高估）**：这是 **pi 自己的解读**，它标注的出处 `TASK-BRIEF §1.1` 里写的其实是题面原文的顿号形式
+（`atol ≤ 1e-4、rtol ≤ 1e-4`）→ **属于旁证，不是权威来源**。
+
+**但它有推断价值**：`np.allclose(a, b, atol=…, rtol=…)` 的判定式正是 `|a-b| ≤ atol + rtol·|b|`，
+而题面给的恰好是「atol 1e-4、rtol 1e-4」两个数值 —— 极可能就是该函数的两个参数。
+故天平偏向**读法 B**，但仍建议按下面的方式最终确认。
+
+**缓解事实**：误差 ∝ `‖A_eff‖`。我的 harness 用 `λ=1..n`（**最坏情况**，`‖A‖≈n`）。
+若真实用例 `λ~O(1)`，误差按比例缩小 **1~2 个数量级** → 大概率不触发。
+**综合评级：风险从"不确定"下调为"偏低"（旁证 + 最坏情况假设双重有利），但仍未权威确认。**
+
+### 5.2 【提交时才需要】登录 cannjudge
+- **凭据 = 平台账号（注册邮箱/手机号）+ 密码**；平台**不保存密码**，**无查看途径**；忘记走 GitCode 找回
+- **必须交互 TTY**（`cannjudge_cli.py login` **没有 `--password` 参数**，密码不经命令行/管道/环境变量）
+- **不要**把密码贴进对话（官方"Agent 对话输入"方式**不隐藏**；且本链路有内容风控）
+- 会话 `~/.cannjudge/session.json`（POSIX 600，最长 7 天）；**Windows 会话不能复制到 Linux**
+- 命令：
+```bash
+cd /home/wzh/go/cannjudge/eigh
+bash tools/cannjudge-submit/login.sh --account '<你的邮箱或手机号>'
+# 干跑（不发源码）：
+python3 tools/cannjudge-submit/cannjudge_cli.py submit \
+  --problem-id 6ab0ff0ab0477ec41e34ea53 --project-dir ./proto --dry-run
+```
+**提交红线**：`ranking_submission_mode = latest` → **最新提交计榜，编译错误也覆盖好成绩**；每天 ≤50 次。
+只用绑定 GitCode 的账号（`U-Illll`）；**暂停一切绑定/解绑**。
+
+### 5.3 【算力】910B 申请
+邮件 `zhouyicheng@gccorg.com`（≤3 次/队）—— **已发过 1 次**（见 `cannjudge-recon-20261008`）。
+到位后才能做**真机编译 + msprof 实测**（CPU 仿真给不了真机性能）。
+
+### 5.4 【低优先】无
+
+---
+
+## 6. 下一步执行清单（给下一个会话）
+
+| # | 任务 | 依据 | 备注 |
+|---|---|---|---|
+| 1 | 把 kernel 热循环从 `GetValue/SetValue` 换成 **Vector API** | `work/recon/api_reference.md`（逐条带行号） | ★ 当前是"功能正确但性能未优化"版 |
+| 2 | 评估 W1 `work/kernel_ub/linalg_eigh_ub.h`(37KB) 是否可直接替换 proto kernel | W1 README + `verify_vs_ref.py` | 它已是 Vector 版 |
+| 3 | 集成 W2 `work/kernel_block/linalg_eigh_block.h` 替换 proto 的 `ubMode=1` 降级路径 | W2 的 GM 流量建模 | n>128 性能关键 |
+| 4 | 回写 `docs/技术选型-v1.md` §0.3（1e-5 估计已作废） | §3.3 发现 2 | 文档一致性 |
+| 5 | 扩充 CPU 仿真用例：`n=1/33/非对齐/batch>1/UPLO='U'` | 契约 §9 冻结的扫描点 | 泛化性验收会查 |
+| 6 | 若 5.1 定案为 AND 口径 → 实施 Jacobi↔MGS 交替 | §6b | |
+
+---
+
+## 7. 后台任务清理记录（2026-10-10 13:04 执行）
+
+**关闭原因**：用户在跑完 CPU 仿真后要求停止（风扇噪音）。实测这些进程合计约 **440% CPU**。
+
+| PID | 进程 | CPU | 已跑 | 性质 |
+|---|---|---|---|---|
+| 54983 | `python3 run_check.py --full --f64 --tol-sweep 1e-3 1e-4 1e-5 1e-6 1e-7` | 130% | 17:53 | **pi 遗留**（见下） |
+| 57895 | `python3 run_check.py --full --no-reorth` | 108% | 11:23 | **pi 遗留** |
+| 62370/62371 | `./app_cpu`（proto CPU 仿真） | 100%×2 | 0:42 | 本轮仿真 |
+| 61092/61094 | 上述的 `timeout` 壳 | — | — | — |
+
+**处置**：`SIGTERM` → 3 秒后全部自行退出（**无需 SIGKILL**）。负载 `load average` **16.16 → 6.58**。
+
+### 7.1 关于「pi 遗留」的准确定性（避免误解）
+
+这两个 `run_check.py` **不是**某次交互遗留的交互式会话，而是 **pi 交付物 3 的后台运行实例**：
+
+- `tasks-pi.md` 硬要求「**必须实际运行 run_check.py 并把真实输出写入 README**」
+- pi 以**后台方式**跑了它（用的正是 `ref/README.md` 里列出的开关 `--full/--f64/--no-reorth/--tol-sweep`）
+- pi 主进程退出后，这两个后台 Python **未随父退出** → 被 `/init` 收养成**孤儿进程**，继续烧 CPU
+- 旁证：`ref/run_output_master.txt:42` 已有一条 `Terminated python3 run_check.py --full --no-reorth`
+  → **这类任务此前已终止过一次，后来又被重启**
+
+**⚠ 与 `qwen3.6-35B` 无关**（两条独立的线，勿混淆）：
+
+| | 本项目的 pi | qwen3.6-35B |
+|---|---|---|
+| 是什么 | **pi CLI agent** | **FreeToken serve** 的本地模型（另一条项目线） |
+| 跑在哪 | 远程 `opencode-go/glm-5.3-flash`（`HOME=/home/wzh/go/pi-home` + `OPENCODE_API_KEY`） | Windows 原生 `127.0.0.1:1919`，ctx 262144 |
+| 现状 | **已退出**（`ps | grep bin/pi` 为空） | **1919 端口未监听 = 未运行** |
+| 与 `run_check.py` 的关系 | 它派生的任务 | **无**（该脚本跑在系统 `python3` 3.14.4 上，是纯 Python 计算，**不加载任何模型**） |
+
+**关掉不损失关键信息**：`--no-reorth` 那个实验**本身就是复现 MGS 漂移的**，其结论已独立得出并写入
+`docs/验证-正交性漂移与缓解.md` 与 §3.3 发现 1 ✅
+
+### 7.2 重启方式（若需要）
+
+```bash
+cd /home/wzh/go/cannjudge/eigh/ref
+python3 run_check.py --full                       # 常规全跑
+python3 run_check.py --full --no-reorth           # MGS 消融对照
+python3 run_check.py --full --f64 --tol-sweep 1e-3 1e-4 1e-5 1e-6 1e-7
+```
+⚠ **建议加 `timeout`**（如 `timeout 1800 python3 ...`）—— n=512 的纯 Python Jacobi 很慢，且这类任务会脱离父进程。
+
+---
+
+## 8. 纪律提醒（沿用）
+
+- **泛化性验收**存在 → **不要**针对测试用例特化
+- 禁止：调用完整对称特征分解实现 / CPU 回退 / 只输出部分特征对
+- 写域纪律：`ref/**`=pi、`src/**`=历史、`proto/**`=主线、`work/**`=dsh 各路、`docs/**`=指挥官
+- 不要在源码树留运行产物（`cceprint/`、`npuchk/`、`stub_reg.log`）

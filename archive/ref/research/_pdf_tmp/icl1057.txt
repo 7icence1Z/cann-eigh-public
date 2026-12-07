@@ -1,0 +1,658 @@
+                                                               Journal of Computational Science 26 (2018) 226–236
+
+
+
+                                                                 Contents lists available at ScienceDirect
+
+
+                                                      Journal of Computational Science
+                                                    journal homepage: www.elsevier.com/locate/jocs
+
+
+
+
+Batched one-sided factorizations of tiny matrices using GPUs:
+Challenges and countermeasures夽
+Ahmad Abdelfattah a,∗ , Azzam Haidar a , Stanimire Tomov a , Jack Dongarra a,b,c
+a
+    Innovative Computing Laboratory, University of Tennessee, Knoxville, USA
+b
+    Oak Ridge National Laboratory, Oak Ridge, USA
+c
+    University of Manchester, UK
+
+
+
+
+a r t i c l e           i n f o                            a b s t r a c t
+
+Article history:                                          The use of batched matrix computations recently gained a lot of interest for applications, where the
+Received 14 October 2017                                  same operation is applied to many small independent matrices. The batched computational pattern
+Received in revised form                                  is frequently encountered in applications of data analytics, direct/iterative solvers and precondition-
+30 November 2017
+                                                          ers, computer vision, astrophysics, and more, and often requires speciﬁc designs for vectorization and
+Accepted 28 January 2018
+Available online 13 February 2018
+                                                          extreme parallelism to map well on today’s high-end many-core architectures. This has led to the devel-
+                                                          opment of optimized software for batch computations, and to an ongoing community effort to develop
+                                                          standard interfaces for batched linear algebra software. Furthering these developments, we present GPU
+Keywords:
+GPU computing                                             design and optimization techniques for high-performance batched one-sided factorizations of millions
+Matrix factorization                                      of tiny matrices (of size 32 and less). We quantify the effects and relevance of different techniques in
+Batch computation                                         order to select the best-performing LU, QR, and Cholesky factorization designs. While we adapt common
+                                                          optimization techniques, such as optimal memory trafﬁc, register blocking, and concurrency control, we
+                                                          also show that a different mindset and techniques are needed when matrices are tiny, and in particular,
+                                                          sub-vector/warp in size. The proposed routines are part of the MAGMA library and deliver signiﬁcant
+                                                          speedups compared to their counterparts in currently available vendor-optimized libraries. Notably, we
+                                                          tune the developments for the newest V100 GPU from NVIDIA to show speedups of up to 11.8×.
+                                                                                                                           © 2018 Elsevier B.V. All rights reserved.
+
+
+
+
+1. Introduction                                                                               Existing numerical linear algebra software packages rarely
+                                                                                          achieve good performance on matrices of small sizes, because most
+    Batch computations apply the same numerical algorithm to a                            of the optimization techniques that they carry out pay off only
+fairly large number of relatively small problems. The batched com-                        on large matrices. For example, the hybrid lookahead technique in
+puting workload is quite different than the common workload for                           MAGMA [12] is used to overlap the panel factorization (on the CPU)
+just one, typically large, matrix. The latter is served well by many                      with the trailing matrix update (on the GPU). This design strategy
+software packages, including LAPACK [2], ScaLAPACK [3], PLASMA                            is not efﬁcient for small sizes, since the updates are no longer com-
+[4], and MAGMA [5]. The former, however, is relatively recent,                            pute intensive, and therefore fail to overlap the panel factorization
+and gained a lot of attention in many scientiﬁc communities, e.g.,                        and the CPU-GPU communication. This is why new developments
+quantum chemistry [6], sparse direct solvers [7], astrophysics [8],                       with different design strategies are needed.
+and signal processing [9]. Software libraries such as Intel’s MKL                             While there have been new developments for GPU accelerated
+[10], NVIDIA’s cuBLAS [11], and MAGMA recently started to pro-                            batched computations, for example the work done by Haidar et al.
+vide highly optimized batched routines for many of the BLAS and                           [13] and Abdelfattah et al. [14], there is still room for signiﬁcant
+LAPACK operations.                                                                        improvements when the matrix sizes are tiny. For these extremely
+                                                                                          small problems, the LAPACK-style blocking cannot achieve high
+                                                                                          performance, even if it is carried out on the GPU solely. Since the
+                                                                                          computation becomes memory bound on such small sizes, the cost
+ 夽 This is an extended version of our conference paper [1] that was invited to the        of writing the factorized panel and then reading it back to perform
+JoCS special issue (https://doi.org/10.1016/j.procs.2017.05.250).                         the update becomes signiﬁcant. Furthermore, the parallelization
+  ∗ Corresponding author.
+                                                                                          (to achieve sufﬁciently high occupancy) and the vectorization (for
+    E-mail addresses: ahmad@icl.utk.edu (A. Abdelfattah), haidar@icl.utk.edu
+                                                                                          efﬁcient warp use) become more challenging when sizes are less
+(A. Haidar), tomov@icl.utk.edu (S. Tomov), dongarra@icl.utk.edu (J. Dongarra).
+
+https://doi.org/10.1016/j.jocs.2018.01.005
+1877-7503/© 2018 Elsevier B.V. All rights reserved.
+                                          A. Abdelfattah et al. / Journal of Computational Science 26 (2018) 226–236                                 227
+
+
+than 32, and must, for example, be done across matrices. Therefore,               as highlighted by Akbudak et al. [29], and by Boukaram et al. [30].
+other design, parallelization, and vectorization strategies must be               Kim et al. also introduced batched GEMM, triangular solve, and LU
+discovered in order to resolve the aforementioned issues regarding                (no pivoting) for CPUs and Intel’s Xeon Phi architectures based on
+memory trafﬁc and parallelization.                                                a compact interleaved data layout [31].
+   This paper presents highly optimized GPU kernels for batched                      This paper follows the same one-kernel approach to improve
+one-sided factorizations. The paper extends the previous work by                  the MAGMA performance on very small sizes. It complements the
+the authors for batched LU factorization and matrix inversion [1],                work by Haidar et al. [13], which outperforms cuBLAS for medium
+and applies the same design principles to the QR, and Cholesky fac-               and large sizes, but trails it for the sizes we focus on (up to 32).
+torizations. In terms of the workload size, we consider one million
+matrices of tiny sizes, typically from 1 up to 32. In addition to the             3. Contributions
+applications already mentioned, these factorizations are of partic-
+ular importance to sparse direct solvers, such as the multifrontal                    Below is a list of contributions for this paper.
+solvers that can be found in SuiteSparse [15]. We adopt a step-by-
+step methodology, where incremental improvements in the kernel                    1. Highly optimized GPU kernels for one-sided factorization on
+design lead to incremental performance gains. Such a methodol-                       batch workloads. The developed kernels signiﬁcantly outper-
+ogy automatically justiﬁes all of our design choices. While all the                  form the state of the art designs from the vendor provided
+kernels share the same optimization techniques, our design for the                   software. We typically consider single-node workloads that
+LU factorization adopts a unique lazy swap strategy, which elimi-                    involve millions of extremely small matrices.
+nates the expensive intermediate row interchanges, thus leading to                2. A set of uniﬁed design techniques that are oblivious to the three
+a much faster kernel, but that is still numerically equivalent to an                 algorithms considered (LU, QR, and Cholesky factorizations). The
+LAPACK-style LU-factorization. The performance results show sig-                     paper manages to ﬁnd a common ground among the three algo-
+niﬁcant speedups against the vendor-supplied cuBLAS kernels on                       rithms to achieve high performance.
+a Pascal P100 GPU, as well as on the new Volta V100 GPU.                          3. The paper presents a detailed study of the different choices for
+                                                                                     every aspect of the kernel design, including thread conﬁguration,
+                                                                                     matrix storage, occupancy, and others. The paper justiﬁes the
+2. Related Work                                                                      ﬁnal design choice by showing intermediate performance results
+                                                                                     for different choices. Such a detailed study can be considered as
+    The design of high performance dense linear algebra (DLA) soft-                  a guide for designing other algorithms on similar workloads.
+ware for GPUs was originally motivated by the high performance
+GPUs can achieve in embarrassingly parallel, compute intensive
+                                                                                  4. Background
+tasks, most notably on the matrix-matrix multiplication (GEMM)
+[16–18]. The high performance GEMM enabled the development of
+                                                                                      This section introduces the computational steps for the LU, QR,
+high performance DLA in libraries like MAGMA [5], where many of
+                                                                                  and Cholesky factorizations on square matrices of size N×N. The
+the LAPACK numerical algorithms are designed in a hybrid style to
+                                                                                  description follows the LAPACK notations in double precision arith-
+take advantage of both CPUs and GPUs [12].
+                                                                                  metic.
+    The growing demand for high performance dense linear algebra
+                                                                                      The LU factorization computes the L and U factors of a general
+on large batches of small matrices has led to early developments for
+                                                                                  matrix A, such that A = P×L×U, where P is a permutation matrix
+batch matrix multiplication [19,20], which were then followed by
+                                                                                  that reﬂects the row interchanges required for pivoting. The matrix
+more optimized kernels being available in cuBLAS, starting with
+                                                                                  L is unit lower triangular, while U is upper triangular. The permu-
+version 8.0. The development of the batched GEMM in MAGMA
+                                                                                  tation matrix P is stored in a compact format using a pivot vector
+enabled the development of batched one-sided factorizations rou-
+                                                                                  (IPIV), such that for i ∈ {1, 2, · · ·, N}, row i has been swapped with
+tines based on the LAPACK-style blocking [13], but on a smaller
+                                                                                  row IPIV(i).
+scale. For example, while non-batched routines use a large blocking
+                                                                                      There are four main steps in performing the unblocked LU factor-
+size (e.g., 512 to 1024) to get asymptotically optimal performance,
+                                                                                  ization. Namely, these are: (1) locate the maximum absolute value
+batched routines block by much smaller sizes (e.g., 8 to 32), and rely
+                                                                                  in the current column (IDAMAX); (2) swap current row with the row
+on batched GEMM that is speciﬁcally tuned for small sizes in order
+                                                                                  with maximum absolute value in the current column (DLASWP); (3)
+to extract performance [21][22]. The developments for extremely
+                                                                                  scale the current column (DSCAL); and (4) rank − 1 update (DGER).
+small matrices, however, are more challenging. An approach that
+                                                                                  Algorithm 1 shows the factorization using the four steps. Accord-
+relies on separate panel/update stages [13] leads to redundant
+                                                                                  ing to LAPACK working notes [32], the LU factorization of a square
+memory trafﬁc. This cost can be affordable for medium sizes (e.g.,                                         3      2
+64 up to 256), but becomes signiﬁcant for smaller sizes.                          matrix performs ( 2N3 − N2 + 5N
+                                                                                                                6
+                                                                                                                  ) ﬂoating point operations (FLOPs).
+    This is why other research efforts followed a one-kernel                      Algorithm 1.        Unblocked LU factorization.
+approach, where all computations are fused into a single GPU ker-
+nel. For example, Wang et al. [23] introduced FPGA-based parallel
+LU factorization of large sparse matrices, where the algorithm is
+reduced to factorizing many small matrices concurrently. Villa et al.
+[24] developed a GPU-based batched LU factorization, which has
+been used in subsurface transport simulation, where many chem-
+ical and microbiological reactions in a ﬂow path are simulated in
+parallel [25]. Kurzak et al. [26] developed batched Cholesky factor-
+ization in single precision for sizes up to 100 × 100, which was used
+in an Alternating Least Squares (ALS) solver. Masliah et al. devel-
+oped batched GEMM for very small sizes for both CPUs and GPUs                        While the LU factorization is able to factorize symmetric posi-
+[27]. Batched matrix inversion has been also introduced in the con-               tive deﬁnite (SPD) matrices, the Cholesky factorization, shown in
+text of generating block-Jacobi preconditioners [28]. Batched QR                  Algorithm 2, introduces a much faster algorithm for such matri-
+factorization is of particular importance to H-matrix computation,                ces. The algorithm factorizes an SPD matrix A = LLT , where L is a
+228                                         A. Abdelfattah et al. / Journal of Computational Science 26 (2018) 226–236
+
+
+lower triangular matrix. In each iteration, the algorithm (1) com-                  6. General design criteria
+putes the square root of the current diagonal element (A[i,i]), (2)
+scales all the elements below that element (A[i+1:N,i]), and (3)                        All the kernels discussed in this paper have some common
+applies a symmetric rank − 1 update to the lower triangular part of                 design aspects.
+the trailing matrix (A[i+1:N,i+1:N]). The Cholesky factorization                        First, each matrix is factorized using exactly one CUDA thread
+                        3     2
+algorithm performs ( N3 + N2 + N6 ) FLOPs.                                          block (TB). Upon launch, the kernel is conﬁgured with as many TBs
+                                                                                    as the number of matrices, i.e., the batch size (batchCount). The
+Algorithm 2.     Unblocked Cholesky factorization.                                  kernel grid in CUDA is, in general, a three dimensional array (gx,
+                                                                                    gy, gz). We use the gx dimension only to launch a 1D array of TBs.
+                                                                                    The maximum value for gx is 231 − 1, which means that our kernels
+                                                                                    can solve billions of matrices in a single kernel launch.
+                                                                                        Second, we adopt an optimal memory trafﬁc strategy. Each
+                                                                                    matrix will be read and written exactly once. Since the computa-
+                                                                                    tion is memory bound on such small sizes, it is an important design
+                                                                                    choice to keep the entire matrix cached in a fast memory level in
+                                                                                    order to avoid any redundant memory trafﬁc.
+                                                                                        Third, we use C++ templates to generate fully unrolled codes.
+                                                                                    Since the sizes of interest are ﬁnite, the size of the input matrix
+   The third algorithm that we consider is the QR factorization,                    is passed as a template parameter. For such a range of very small
+where a matrix A is represented as the product Q×R, where Q is an                   sizes, this is a crucial decision. Fully unrolled loops get rid of integer
+orthogonal matrix, and R is an upper triangular matrix. Following                   and branch instructions, which can be quite an overhead [27].
+the LAPACK implementation of the algorithm, the Q matrix is not                         Finally, all kernels use unblocked computations. There is no need
+computed explicitly. It is rather represented as a product of ele-                  to factorize a panel of width nb > 1 so that the trailing updates use L3
+mentary Householder reﬂectors, namely Q = H(1) H(2) · · · H(N),                     BLAS operations that are rich in data reuse. As pointed out earlier,
+where H(i) = I − vvT . Considering the reﬂector H(i), the corre-                   each matrix is entirely kept in registers or shared memory, which
+sponding vector v has v[1 : i − 1] = 0, v[i] = 1, which is not explicitly           means that data reuse is preserved anyway. Every kernel factorizes
+stored, and v[i + 1 : N], which is stored in A[i + 1 : N, i]. Algorithm 3           one column at a time and carries out the required transformation
+shows the basic steps of the QR factorization: (1) generate an ele-                 to the trailing matrix.
+mentary reﬂector (H(i)) by computing v and  (the DLARFG routine);
+and (2) apply H(i) to the trailing submatrix. The QR factorization
+             3                                                                      7. Design choice 1: thread conﬁguration
+requires ( 4N3 + 2N 2 + 14N
+                         3
+                            ) FLOPs.
+
+Algorithm 3.     Unblocked QR factorization                                             For most linear algebra kernels, the conﬁguration of TBs can be
+                                                                                    1D or 2D, which is one of our design parameters. A 2D conﬁguration
+                                                                                    simpliﬁes the coding effort. To use an N × N thread conﬁguration to
+                                                                                    factorize an N × N matrix, each thread is responsible for one element
+                                                                                    of the matrix. Thus, reading and writing the entire matrix can be
+                                                                                    done through one line of code each. In addition, the trailing matrix
+                                                                                    update is fully parallelized among threads. On the other hand, read-
+                                                                                    ing, writing, and updating the matrix will be written in loops if a
+                                                                                    1D conﬁguration of N threads is used. Our analysis shows that there
+   As pointed out before, there is no need to use LAPACK-style                      are multiple reasons to reject the 2D conﬁguration in favor of the
+blocking techniques, which is the strategy adopted for LU, QR, and                  1D alternative. In batch workloads, it is important to optimize the
+Cholesky factorizations in the DGETRF, DGEQRF, and DPOTRF rou-                      throughput of the processed matrices, which is achieved by max-
+tines, respectively. The reason is that a very small matrix can be                  imizing the number of resident TBs per multiprocessor. Using a
+kept in registers or shared memory during the entire factorization.                 2D conﬁguration, the occupancy level of each multiprocessor are
+This means that it makes no difference if (additional) blocking is                  far from optimal, and thus resulting in more limited parallelism,
+used or not, since all the data is blocked and accessed from fast                   which is likely to produce a very poor performance. For example,
+memory until the factorization is complete.                                         the 2D conﬁguration requires 256 threads for a 16 × 16 matrix. This
+                                                                                    limits the number of resident TBs per multiprocessor to 8, which
+                                                                                    can host a maximum of 2048 threads. A modern Kepler GPU can
+5. System setup                                                                     have up to 16 resident TBs per multiprocessor, while later genera-
+                                                                                    tions can host up to 32. This means that the occupancy at size 16
+   We illustrate our ﬁndings on two systems accelerated with high-                  is brought down by a factor of 2 on a Kepler GPU, and by a factor
+end NVIDIA GPUs. The ﬁrst system is equipped with two 10-core                       of 4 on later GPUs. Using a 1D conﬁguration, the occupancy is no
+Intel Haswell processors (E5-2650 v3, running at 2.3 GHz) and a                     longer limited by the number of threads, but rather by the amount
+Pascal GPU (Tesla P100). The GPU has 56 streaming multiproces-                      of memory resources required by each TB.
+sors, with a base clock of 1.189 GHz. The second system is equipped                     Another motivation to abandon the 2D conﬁguration is syn-
+with an identical CPU, but the GPU is a Volta V100, which features                  chronization. The use of N2 threads is likely to produce too many
+80 multiprocessors, running at 1.38 GHz. Both GPUs have 16GB                        barriers in the kernel. At each iteration, for example, threads pos-
+of CoWoS Stacked HBM2 memory, and are attached to the host                          sessing the trailing matrix always wait for the threads performing
+CPU through a PCIE interconnect. All results are obtained using                     the factorization of the current column, and threads performing
+the CUDA 9.0RC toolkit. We point out that to quantify the effect                    the factorization in the next iteration have to wait for the update
+of our techniques, and to justify design choices, we show incre-                    to ﬁnish. On the contrary, a 1D design can be free of synchroniza-
+mental results on the P100 GPU only, while the ﬁnal performance                     tion points. Even with the use of the new syncwarp() function
+results are shown on both GPUs.                                                     introduced in CUDA 9.0, we observe that this function is obviously
+                                                A. Abdelfattah et al. / Journal of Computational Science 26 (2018) 226–236                                        229
+
+
+
+
+Fig. 1. Performance comparison between the 1D conﬁguration and the 2D conﬁguration of the Cholesky factorization kernel. Results are for 1M matrices on a Pascal P100
+GPU.
+
+
+
+
+Fig. 2. Performance comparison between the 1D conﬁguration and the 2D conﬁguration of the LU factorization kernel. Results are for 1M matrices on a Pascal P100 GPU.
+
+
+more lightweight than the legacy syncthreads() function. In                             global memory to preserve a coalesced memory access. If threads
+addition, a 1D design assigns more work per thread, which results                       read into registers, each thread has direct access to an entire row
+in a better instruction-level parallelism (ILP).                                        of the matrix. In order to access other elements, communication
+    We conducted a performance test for both design choices to                          among threads is required, either by using shufﬂe operations, or
+quantify the differences in the two techniques and to verify our                        through shared memory. All three factorization algorithms require
+analysis. For every algorithm, we designed two kernels based on                         accessing data from other threads, e.g., as in the row interchanges
+both conﬁgurations. The matrix is stored in shared memory in                            in the LU factorization, and the rank − 1 updates in all algorithms.
+both situations. Figs. 1–3 show the performance for the three fac-                      On the other hand, if the threads read the matrix into shared mem-
+torizations using both single and double precision arithmetic. All                      ory, any thread has access to the entire matrix. This comes at the
+performance graphs show a clear advantage for the 1D conﬁgura-                          cost of synchronization points (recall that CUDA now deprecates
+tion over the 2D conﬁguration. Fig. 1 shows speedups of 10.5×/9.6×                      implicit warp synchronous codes, especially on the Volta GPUs). In
+in single/double precision against the 2D conﬁguration for the                          addition, shared memory is slower than registers, and its capac-
+Cholesky factorization. A similar 9× (or more) speedup is obtained                      ity is smaller than the register ﬁle (e.g., 64KB on the P100 GPU vs. a
+for the LU factorization in both precisions (Fig. 2). Fig. 3 also shows                 256KB register ﬁle). The capacity of the chosen storage is important,
+similar signiﬁcant speedups for the QR factorization. It is clear that,                 since it directly impacts the occupancy on the multiprocessor. Since
+regardless of the numerical algorithm, the 1D conﬁguration is the                       there is a tradeoff between the two design choices, we developed
+winning strategy for batch workloads of small sizes. From now on,                       two versions for each factorization algorithm to better understand
+we continue to carry out further enhancements on the 1D conﬁgu-                         the consequences of each choice per algorithm and matrix size.
+ration.                                                                                 The ﬁrst version uses shared memory for storage and communica-
+                                                                                        tion among threads. The second uses registers for storage and warp
+8. Design choice 2: matrix storage                                                      shufﬂe operations for communication.
+                                                                                            First, we consider the Cholesky factorization algorithm. The
+   The second design parameter is the matrix storage in fast mem-                       shared memory version loads the matrix into shared memory
+ory, which can be either the register ﬁle, or the shared memory. In                     column-by-column to respect coalesced global memory access. At
+general, the access time of registers is faster than shared memory,                     each iteration i, all threads compute the square root of A[i,i],
+but the latter provides more ﬂexible access patterns. In either case,                   scale the column A[i+1:N,i] accordingly in shared memory, and
+the 1D array of threads reads the matrix column by column from the                      then use the result to update the lower triangular part of the trailing
+
+
+
+
+Fig. 3. Performance comparison between the 1D conﬁguration and the 2D conﬁguration of the QR factorization kernel. Results are for 1M matrices on a Pascal P100 GPU.
+230                                             A. Abdelfattah et al. / Journal of Computational Science 26 (2018) 226–236
+
+
+
+
+Fig. 4. Performance comparison between performing the Cholesky factorization in registers and in shared memory. Results are for 1M matrices on a Pascal P100 GPU.
+
+
+                                                                                        operations of the LU algorithm are similar to that of the Cholesky
+                                                                                        algorithm except that the update requires communication of the
+                                                                                        pivot row A[i,i+1:N], and that all the trailing matrix is updated.
+                                                                                        Fig. 6 shows the performance of the two LU versions. We observe a
+                                                                                        similar to the Cholesky factorization case advantage for the register
+                                                                                        version over the shared memory version.
+                                                                                            Finally, for the QR factorization, we begin by discussing the
+                                                                                        results ﬁrst, which are shown in Fig. 7. Unlike the Cholesky and LU
+                                                                                        factorizations, we observe that the shared memory version is faster
+                                                                                        than the register version, which is the opposite of our initial expec-
+                                                                                        tations. The explanation of this ﬁnding requires a deeper analysis
+         Fig. 5. Butterﬂy shufﬂe operation in CUDA among eight threads.
+                                                                                        for the QR factorization. As explained in Algorithm 3, the DLARFG
+                                                                                        routine in the ith iteration begins with a reduction operation to
+                                                                                        compute the norm of the current column A[i:N,i]. The reduction
+matrix A[i+1:N, i+1:N] in shared memory, column by column.
+                                                                                        step can be done in exactly the same two ways as the pivot search
+Both the scale and the update phases are fenced by synchroniza-
+                                                                                        in the LU algorithm. The main difference, however, for the QR fac-
+tion points (i.e. syncwarp()). On the other hand, the register
+                                                                                        torization comes in the update phase, where an extra matrix-vector
+version must start by a shufﬂe operation to broadcast A[i,i] to
+                                                                                        multiplication is required before the rank-1 update. The multipli-
+all threads. After computing the square root, each thread scales
+                                                                                        cation computes y = vT C, where C = A[i:N, i+1:N]. Assuming
+its respective element in the current column. Before the update
+                                                                                        that C has a size of P×Q, the multiplication costs 2PQ FLOPs. How-
+takes place, threads must perform shufﬂe operations to share the
+                                                                                        ever, there becomes a difference in the number of reduction steps
+elements A[i+1:N,i] among all threads. Afterwards, each thread
+                                                                                        required compute y depending on the storage type. If registers and
+runs independently to update its respective row. It is clear that syn-
+                                                                                        butterﬂy shufﬂe operations are used, then all threads collaborate to
+chronization points in the shared memory version are replaced by
+                                                                                        compute one element of y at a time. Therefore, assuming that Np2
+shufﬂe operation in the register version. Fig. 4 shows the results for
+                                                                                        is the nearest power of 2 larger than or equal to N, the total number
+the two versions on the Cholesky factorization algorithm. For both
+                                                                                        of reduction steps is Q×log2 (Np2 ), and not Q×log2 (P). Recall that
+precisions, the shared memory version fails to keep up the same
+                                                                                        shufﬂe operations require that the number of matrices is always
+performance with the register version. As the sizes become larger,
+                                                                                        equal to a power of 2. On the other hand, shared memory seems to
+the shared memory capacity and bandwidth become a bottleneck,
+                                                                                        provide a better alternative. If both v and C are in shared memory,
+which gives the advantage to the register version.
+                                                                                        we can assign each element of y to a single thread. Since threads
+    The LU factorization requires a pivot search at each iteration i.
+                                                                                        are totally parallel, and using Q threads, it would take only P steps
+On shared memory, this can be done by a linear search on the ele-
+                                                                                        to ﬁnd the entire vector y. This means that it requires much fewer
+ments of the column A[i:N,i]. In the register version, this step
+                                                                                        steps to compute y in shared memory. Since the computation of y
+is done through a binary search, which can be implemented using
+                                                                                        is at the innermost loop of the kernel, the shared memory version
+the butterﬂy warp shufﬂe operations shown in Fig. 5. While this
+                                                                                        can be faster than the register version.
+operation requires just log2 (N) steps, it must be carried out by a
+                                                                                            The results of the QR factorization in Fig. 7 motivated us to try
+number of threads that is equal to power of 2. Another limitation is
+                                                                                        a hybrid storage design, which means to use registers as the main
+that shufﬂe operations support only 32 bit exchanges, which means
+                                                                                        storage for the matrix, but use shared memory (instead of shufﬂe
+that shufﬂes on double precision is twice the cost of single preci-
+                                                                                        operations) for communication among threads. Another motiva-
+sion. Once the pivot is found, the swap operation can be done using
+                                                                                        tion for this strategy is that CUDA 9.0 deprecates all the previous
+shared memory or using shufﬂe operations. The scale and update
+
+
+
+
+      Fig. 6. Performance comparison between performing the LU factorization in registers and in shared memory. Results are for 1M matrices on a Pascal P100 GPU.
+                                                A. Abdelfattah et al. / Journal of Computational Science 26 (2018) 226–236                                         231
+
+
+
+
+     Fig. 7. Performance comparison between performing the QR factorization in registers and in shared memory. Results are for 1M matrices on a Pascal P100 GPU.
+
+
+
+
+Fig. 8. Performance comparison between performing the QR factorization using hybrid storage and using shared memory only. Results are for 1M matrices on a Pascal P100
+GPU.
+
+
+
+
+                                                     Fig. 9. Concurrency control in the kernel grid conﬁguration.
+
+
+shufﬂe operations, and replaces them by new ones that are rela-                         Instead, we adopt a different conﬁguration that aggregates multiple
+tively slower (signiﬁcantly slower on the Volta GPU). Fig. 8 shows                      TBs into one, thus using an (8, nFTB ) TB conﬁguration, where nFTB
+that the register version with shared memory communication beats                        controls the number of concurrent factorizations per TB. Assum-
+the pure shared memory implementation. We tried the same tech-                          ing an optimal runtime behavior with nFTB = 4, the 32 TBs will
+nique with Cholesky and LU factorization, and barely found any                          be able to factorize 128 matrices per multiprocessor instead of 32,
+impact on performance.                                                                  thus achieving a 4× speedup. This example assumes that there is
+                                                                                        enough memory resources to host 128 matrices of size 8 × 8, which
+                                                                                        is a valid assumption for double precision if the register ﬁle is used
+9. Design choice 3: concurrency control
+                                                                                        for storage. The nFTB value is a tuning parameter, with an optimal
+                                                                                        value that depends on many factors, including the matrix size and
+    The general design strategy in Section 6 states that a matrix is
+                                                                                        the storage type.
+processed using exactly one TB. However, it does not restrict the
+number of matrices assigned to the same TB. In fact, we can assign                                                                 
+                                                                                            Fig. 9 shows the general idea of concurrency                  
+                                                                                                                                          control. In general,
+                                                                                                                                                    BC
+multiple matrices to the same TB to be factorized concurrently.                         a batch of size BC can be factorized using       nF<ce:inf >TB</ce:inf >
+                                                                                                                                                                   , so
+The motivation behind this strategy is the 1D conﬁguration of TBs,                      that each TB handles nFTB matrices. The value of the tuning parame-
+which brings very low occupancy if the matrix size is small, and in                     ter nFTB does not need to be known at compile time. We conducted
+particular, if smaller than the warp size, which is the case at hand.                   an autotuning experiment that performs a full sweep over values
+For example, a batch of 8 × 8 matrices requires a TB conﬁguration                       of nFTB from 1 to 16. We observe that after this range, there is no
+of (8, 1) threads. Such conﬁguration does not use a full warp, which                    gain in performance. Figs. 10–12 show the impact of concurrency
+obviously wastes resources. The second issue is that such a con-                        control on the three factorization algorithms in single and double
+ﬁguration makes the CUDA runtime in full control of the number                          precision.
+of concurrent TBs per multiprocessor. Even if the runtime does the                          We observe that a tunable nFTB does not affect the performance
+optimal decision, it will not be able to schedule more than 32 TBs                      for sizes larger than 16. For such range, the hardware rounds up
+per multiprocessor, which is the hardware limit on modern GPUs.
+232                                          A. Abdelfattah et al. / Journal of Computational Science 26 (2018) 226–236
+
+
+
+
+                Fig. 10. The impact of concurrency control on the Cholesky factorization kernel. Results are for 1M matrices on a Pascal P100 GPU.
+
+
+
+
+                   Fig. 11. The impact of concurrency control on the LU factorization kernel. Results are for 1M matrices on a Pascal P100 GPU.
+
+
+
+
+                   Fig. 12. The impact of concurrency control on the QR factorization kernel. Results are for 1M matrices on a Pascal P100 GPU.
+
+
+the number of threads to use a full warp anyway, which means that                    of its row. A row that has been pivoted in a previous iteration is
+there are no wasted resources in the TB conﬁguration. It also means                  marked with a ﬂag so that it is excluded from the trailing matrix
+that, as long as full warps are used, the runtime is able to sched-                  update, as shown in Fig. 13. Pivoted rows are also excluded from
+ule TBs efﬁciently among the multiprocessors. For sizes 1 through                    the pivot searches in the following factorization steps. Fig. 14 shows
+16, we observe performance gains in both single and double preci-                    the performance gains of the lazy swap technique, that are up to
+sion. The smaller the sizes, the more the speedups. For example, the                 21% and 32% in single and double precision, respectively.
+Cholesky factorization has speedups that range from 1.2× to 4.3×
+in single precision and from 1.2× to 3.9× in double precision. The
+impact is more apparent in the LU and QR factorizations, with the                    11. Final performance results
+LU factorization enjoying speedups that range from 2.0× to 3.5× in
+single precision, and from 1.8× to 3.7× in double precision. Simi-                       In this section, we show the ﬁnal performance results of the
+larly, the QR factorization performance is enhanced by factors that                  three algorithms against the competitive routines from the vendor
+range from 2.0× to 3.8× in single precision, and from 1.8× to 3.8×                   library (cuBLAS). All kernels are tuned and scheduled for the next
+in double precision.                                                                 release of the MAGMA library. The cuBLAS library provides batched
+                                                                                     routines for the LU and QR factorizations, but not for the batched
+                                                                                     Cholesky factorization. Therefore, the results for the Cholesky fac-
+10. Lazy swapping for LU Factorization                                               torization use the cuBLAS batched LU routine instead, which is still a
+                                                                                     valid option (though suboptimal) to factorize SPD matrices. We also
+    The LU factorization has a unique step that is necessary for                     include a reference batched CPU implementation that we devel-
+its numerical stability. At each iteration, two rows potentially                     oped using sequential calls to the factorizations in the MKL library
+exchange their positions in the matrix. This is an expensive step                    (version 11.3.0) from within an OpenMP parallel for loop. The
+with pure data movement, and zero arithmetic intensity. Originally,                  number of OpenMP threads is set to 20, which is equivalent to the
+the exchange occurs at each iteration in a greedy style. While the                   core count of the CPU.
+greedy swap is necessary for general sizes, we can take advantage                        A normal behavior that we observe in most performance graphs
+of the small sizes of interest and introduce a lazy swap technique,                  are the spikes at sizes that are power of 2, and the drops that come
+where all the interchanges are carried once just before writing the                  right after those sizes. This is a normal behavior in GPUs, which
+matrix back into the global memory. Instead of explicitly changing                   always execute threads in groups of 32 (warps). A size that is a
+positions in registers, each thread keeps track of the ﬁnal position                 power of 2 allows the hardware to use full warps (especially when
+                                            A. Abdelfattah et al. / Journal of Computational Science 26 (2018) 226–236                                233
+
+
+
+
+                                          Fig. 13. Trailing matrix updates in LU factorization with/without swapping.
+
+
+
+
+                         Fig. 14. The impact of the lazy swap on the LU factorization. Results are for 1M matrices on a Pascal P100 GPU.
+
+
+
+
+                                 Fig. 15. Final performance of the Cholesky factorization on the P100 GPU (batchCount = 1M).
+
+
+
+
+using the concurrency control technique discussed in Section 9).                    single precision, and up to 2.9× in double precision. The MAGMA
+For other sizes, a round up to the nearest power of 2 is imposed                    performance on the V100 GPU is at least 22× faster than the CPU
+either by the kernel conﬁguration, or implicitly by the hardware.                   performance.
+Even on the Volta V100 GPU, which has separate program counters                        The performance gains in the QR factorization results are
+and stacks for every thread, the same behavior is still observed.                   also signiﬁcant. Considering the P100 GPU (Fig. 19), MAGMA is
+    Fig. 15 shows the performance of the Cholesky factorization on                  2.1×–11.04× faster than cuBLAS in single precision. It is also 2.9× to
+the P100 GPU. The MAGMA kernels are signiﬁcantly faster than                        9.4× faster in double precision. The speedup against the reference
+cuBLAS (which uses the LU algorithm), scoring speedups that are                     implementation is at least 16.1×. We observe a kind of stagna-
+up to 8.8× in single precision, and 8.2× in double precision. Against               tion in the double precision performance for MAGMA. Recall that
+the reference CPU implementation, MAGMA is at least 9.3× faster in                  this kernel uses both registers and shared memory to achieve the
+both precisions. The performance of the Cholesky factorization on                   best performance. The shared memory requirements for this ker-
+the V100 GPU is also summarized in Fig. 16, where we observe up                     nel (N×N) seem to limit the multiprocessor occupancy. The results
+to 5.7×/4.1× speedups against cuBLAS in single/double precision.                    in single precision support this explanation, since we observe no
+The MAGMA performance numbers on the V100 GPU are at least                          stagnation for the single precision results, as the shared memory
+13.2× faster than the CPU performance.                                              requirements are almost half of what is needed in double preci-
+    Considering the results for the LU factorization on the P100                    sion. Considering the results on the V100 GPU (Fig. 20), MAGMA is
+GPU, which are summarized in Fig. 17, the MAGMA kernel is faster                    up to 11.8× faster than cuBLAS in single precision. It is also up to
+than cuBLAS by up to 4.8× in single precision, and 5.2× in double                   10.8× faster in double precision. The minimum speedup obtained
+precision. It is at least 14.3× faster than the CPU reference imple-                against the CPU reference implementation is 32.95× across both
+mentation. Looking into the results on the V100 GPU, MAGMA is                       precisions.
+still faster than cuBLAS, scoring speedups that are up to 3.8× in
+234              A. Abdelfattah et al. / Journal of Computational Science 26 (2018) 226–236
+
+
+
+
+      Fig. 16. Final performance of the Cholesky factorization on the V100 GPU (batchCount = 1M).
+
+
+
+
+         Fig. 17. Final performance of the LU factorization on the P100 GPU (batchCount = 1M).
+
+
+
+
+         Fig. 18. Final performance of the LU factorization on the V100 GPU (batchCount = 1M).
+
+
+
+
+         Fig. 19. Final performance of the QR factorization on the P100 GPU (batchCount = 1M).
+
+
+
+
+         Fig. 20. Final performance of the QR factorization on the V100 GPU (batchCount = 1M).
+                                                   A. Abdelfattah et al. / Journal of Computational Science 26 (2018) 226–236                                              235
+
+
+12. Conclusion and future work                                                            [17] R. Nath, S. Tomov, J. Dongarra, An improved MAGMA GEMM for Fermi
+                                                                                               graphics processing units, Int. J. High Perform. Comput. Appl. 24 (4) (2010)
+                                                                                               511–515, http://dx.doi.org/10.1177/1094342010385729.
+   This paper introduced a progressive design methodology for                             [18] G. Tan, L. Li, S. Triechle, E. Phillips, Y. Bao, N. Sun, Fast implementation of
+optimizing batched one-sided factorizations using GPUs. The paper                              DGEMM on Fermi GPU, in: Proceedings of 2011 International Conference for
+mainly addresses extremely small matrix sizes, and introduces                                  High Performance Computing, Networking, Storage and Analysis, SC ’11, ACM,
+                                                                                               New York, NY, USA, 2011, http://dx.doi.org/10.1145/2063384.2063431, pp.
+design techniques that are different from those used for larger                                35:1–35:11.
+matrices. Signiﬁcant performance gains were achieved against                              [19] H. Anzt, B. Haugen, J. Kurzak, P. Luszczek, J. Dongarra, Experiences in
+the vendor library. The proposed work is of great importance                                   autotuning matrix multiplication for energy minimization on GPUs, Concurr.
+                                                                                               Comput.: Practice Exp. 27 (17) (2015) 5096–5113, http://dx.doi.org/10.1002/
+for scientiﬁc applications, including astronomy, sparse multi-
+                                                                                               cpe.3516.
+frontal solvers, and preconditioners. Future directions include                           [20] A. Abdelfattah, A. Haidar, S. Tomov, J. Dongarra, Performance, design, and
+variable size batched workloads, developing an autotuning frame-                               autotuning of batched GEMM for GPUs, in: High Performance Computing–
+                                                                                               31st International Conference, ISC High Performance 2016, kFrankfurt,
+work for such kernels, and integration with scientiﬁc applications
+                                                                                               Germany, June 19–23, 2016, 2016, pp. 21–38, http://dx.doi.org/10.1007/978-
+where high performance batched routines have a great impact on                                 3-319-41321-1 2.
+performance.                                                                              [21] A. Abdelfattah, A. Haidar, S. Tomov, J. Dongarra, On the development of
+                                                                                               variable size batched computation for heterogeneous parallel architectures,
+                                                                                               in: 2016 IEEE International Parallel and Distributed Processing Symposium
+Acknowledgements                                                                               Workshops, IPDPS Workshops 2016, Chicago, IL, USA, May 23–27, 2016, 2016,
+                                                                                               pp. 1249–1258, http://dx.doi.org/10.1109/IPDPSW.2016.190.
+                                                                                          [22] T. Dong, A. Haidar, S. Tomov, J. Dongarra, A fast batched Cholesky
+   This work is partially supported by NSF Grants SI2:SSE 1740250                              factorization on a GPU, Proc. 2014 International Conference on Parallel
+and CSR 1514286, NVIDIA, and by the Exascale Computing                                         Processing (ICPP-2014) (2014).
+                                                                                          [23] X. Wang, S.G. Ziavras, Parallel LU factorization of sparse matrices on
+Project (17-SC-20-SC), a collaborative effort of two U.S. Depart-                              FPGA-based conﬁgurable computing engines, Concurr. Comput.: Practice Exp.
+ment of Energy organizations (Ofﬁce of Science and the National                                16 (4) (2004) 319–343, http://dx.doi.org/10.1002/cpe.748.
+Nuclear Security Administration) responsible for the planning and                         [24] V. Oreste, M. Fatica, N.A. Gawande, A. Tumeo, Power/performance trade-offs
+                                                                                               of small batched LU based solvers on GPUs, in: 19th International Conference
+preparation of a capable exascale ecosystem, including software,                               on Parallel Processing, Euro-Par 2013, - vol. 8097 of Lecture Notes in
+applications, hardware, advanced system engineering and early                                  Computer Science, Aachen, Germany, 2013, pp. 813–825.
+testbed platforms, in support of the nation’s exascale computing                          [25] V. Oreste, N.A. Gawande, A. Tumeo, Accelerating subsurface transport
+                                                                                               simulation on heterogeneous clusters, in: IEEE International Conference on
+imperative.                                                                                    Cluster Computing (CLUSTER 2013), Indianapolis, Indiana, 2013.
+                                                                                          [26] J. Kurzak, H. Anzt, M. Gates, J. Dongarra, Implementation and tuning of
+                                                                                               batched Cholesky factorization and solve for NVIDIA GPUs, IEEE Transactions
+References                                                                                     on Parallel and Distributed Systems, PP (99) (2015), http://dx.doi.org/10.
+                                                                                               1109/TPDS.2015.2481890, 1-1.
+ [1] A. Abdelfattah, A. Haidar, S. Tomov, J. Dongarra, Factorization and inversion of     [27] I. Masliah, A. Abdelfattah, A. Haidar, S. Tomov, M. Baboulin, J. Falcou, J.J.
+     a million matrices using GPUs: challenges and countermeasures, Procedia                   Dongarra, High-performance matrix–matrix multiplications of very small
+     Comput. Sci. 108 (Supplement C) (2017) 606–615, http://dx.doi.org/10.1016/j.              matrices, in: Euro-Par 2016: Parallel Processing – 22nd International
+     procs.2017.05.250, International Conference on Computational Science, ICCS                Conference on Parallel and Distributed Computing, Grenoble, France, August
+     2017, 12–14 June 2017, Zurich, Switzerland. URL http://www.sciencedirect.                 24–26, 2016, 2016, pp. 659–671, http://dx.doi.org/10.1007/978-3-319-
+     com/science/article/pii/S1877050917308785.                                                43659-3 48.
+ [2] LAPACK – Linear Algebra PACKage, “http://www.netlib.org/lapack/”.                    [28] H. Anzt, J. Dongarra, G. Flegar, E.S. Quintana-Ortí, Batched Gauss–Jordan
+ [3] L.S. Blackford, J. Choi, A. Cleary, E. D’Azevedo, J. Demmel, I. Dhillon, J.               Elimination for Block–Jacobi Preconditioner Generation on GPUs, in: in:
+     Dongarra, S. Hammarling, G. Henry, A. Petitet, K. Stanley, D. Walker, R.C.                Proceedings of the 8th International Workshop on Programming Models and
+     Whaley, ScaLAPACK Users’ Guide, Society for Industrial and Applied                        Applications for Multicores and Manycores, PMAM’17, ACM, New York, NY,
+     Mathematics, Philadelphia, PA, 1997.                                                      USA, 2017, pp. 1–10, http://dx.doi.org/10.1145/3026937.3026940.
+ [4] PLASMA. Parallel Linear Algebra Software for Multicore Architectures,                [29] K. Akbudak, H. Ltaief, A. Mikhalev, D.E. Keyes, Tile low rank Cholesky
+     Available at: https://bitbucket.org/icl/plasma (October 2017).                            factorization for climate/weather modeling applications on manycore
+ [5] MAGMA. Matrix Algebra on GPU and Multicore Architectures, available at                    architectures, High Performance Computing – 32nd International Conference,
+     http://icl.cs.utk.edu/magma/ (October 2017).                                              ISC High Performance 2017, Frankfurt, Germany, June 18–22, 2017 (2017)
+ [6] A.A. Auer, G. Baumgartner, D.E. Bernholdt, A. Bibireata, V. Choppella, D.                 22–40, http://dx.doi.org/10.1007/978-3-319-58667-0 2.
+     Cociorva, X. Gao, R. Harrison, S. Krishnamoorthy, S. Krishnan, C.-C. Lam, Q.         [30] W.H. Boukaram, G. Turkiyyah, H. Ltaief, D.E. Keyes, Batched QR and SVD
+     Luc, M. Nooijene, R. Pitzerf, J. Ramanujamg, P. Sadayappanc, A. Sibiryakovc,              Algorithms on GPUs with Applications in Hierarchical Matrix Compression,
+     Automatic code generation for many-body electronic structure methods: the                 Parallel Computing, https://doi.org/10.1016/j.parco.2017.09.001, http://www.
+     tensor contraction engine, Mol. Phys. 104 (2) (2006) 211–228.                             sciencedirect.com/science/article/pii/S0167819117301461.
+ [7] S.N. Yeralan, T.A. Davis, W.M. Sid-Lakhdar, S. Ranka, Algorithm 980: sparse QR       [31] K. Kim, T.B. Costa, M. Deveci, A.M. Bradley, S.D. Hammond, M.E. Guney, S.
+     factorization on the GPU, ACM Trans. Math. Softw. 44 (2) (2017), http://dx.doi.           Knepper, S. Story, S. Rajamanickam, Designing vector-friendly compact BLAS
+     org/10.1145/3065870, 17:1–17:29. URL http://doi.acm.org/10.1145/3065870.                  and LAPACK kernels, in: Proceedings of the International Conference for High
+ [8] O. Messer, J. Harris, S. Parete-Koon, M. Chertkow, Multicore and accelerator              Performance Computing, Networking, Storage and Analysis, SC ’17, ACM, New
+     development for a leadership-class stellar astrophysics code, Proceedings of              York, NY, USA, 2017, http://dx.doi.org/10.1145/3126908.3126941, pp.
+     “PARA 2012: State-of-the-Art in Scientiﬁc and Parallel Computing” (2012).                 55:1–55:12.
+ [9] M. Anderson, D. Shefﬁeld, K. Keutzer, A predictive model for solving small           [32] LAPACK Working Note 41. Installation Guide for LAPACK, http://www.netlib.
+     linear algebra problems in GPU registers, IEEE 26th International Parallel                org/lapack/lawnspdf/lawn41.pdf (1999).
+     Distributed Processing Symposium (IPDPS) (2012).
+[10] Intel Math Kernel Library, available at http://software.intel.com/intel-mkl/.
+                                                                                                                     Ahmad Abdelfattah received his PhD in computer science
+[11] NVIDIA CUDA Basic Linear Algebra Subroutines (CUBLAS), available at https://
+                                                                                                                     from King Abdullah University of Science and Technol-
+     developer.nvidia.com/cublas.
+                                                                                                                     ogy (KAUST) in 2015, where he was a member of the
+[12] S. Tomov, J. Dongarra, Dense linear algebra for hybrid GPU-based systems, in:
+                                                                                                                     Extreme Computing Research Center (ECRC). He is cur-
+     J. Kurzak, D.A. Bader, J. Dongarra (Eds.), Scientiﬁc Computing with Multicore
+                                                                                                                     rently a research scientist in the Innovative Computing
+     and Accelerators, Chapman and Hall/CRC, 2010.
+                                                                                                                     Laboratory at the University of Tennessee. He works on
+[13] A. Haidar, T. Dong, P. Luszczek, S. Tomov, J. Dongarra, Batched matrix
+                                                                                                                     optimization techniques for different linear algebra work-
+     computations on hardware accelerators based on GPUs, IJHPCA 29 (2) (2015)
+                                                                                                                     loads in the MAGMA library. Ahmad has B.Sc. and M.Sc.
+     193–208, http://dx.doi.org/10.1177/1094342014567546.
+                                                                                                                     degrees in computer engineering from Ain Shams Univer-
+[14] A. Abdelfattah, A. Haidar, S. Tomov, J. Dongarra, Fast Cholesky factorization on
+                                                                                                                     sity, Egypt.
+     GPUs for batch and native modes in MAGMA, J. Comput. Sci. 20 (Supplement
+     C) (2017) 85–93, http://dx.doi.org/10.1016/j.jocs.2016.12.009,. URL http://
+     www.sciencedirect.com/science/article/pii/S1877750316305154.
+[15] SuiteSparse. A Suite of Sparse Matrix Software, Available at http://faculty.cse.
+     tamu.edu/davis/suitesparse.html.
+[16] V. Volkov, J. Demmel, Benchmarking GPUs to Tune Dense Linear Algebra, in:
+     SC ’08: Proceedings of the 2008 ACM/IEEE conference on Supercomputing,
+     IEEE Press, Piscataway, NJ, USA, 2008, pp. 1–11.
+236                           A. Abdelfattah et al. / Journal of Computational Science 26 (2018) 226–236
+
+
+      Azzam Haidar received a Ph.D. in 2008 from CERFACS,                                       Jack Dongarra received a Bachelor of Science in Mathe-
+      France. He is Research Scientist at the Innovative Comput-                                matics from Chicago State University in 1972 and a Master
+      ing Laboratory at the University of Tennessee, Knoxville.                                 of Science in Computer Science from the Illinois Institute
+      His research interests focus on the development and                                       of Technology in 1973. He received his Ph.D. in Applied
+      implementation of parallel linear algebra routines for                                    Mathematics from the University of New Mexico in 1980.
+      scalable distributed multi-core and GPU architectures,                                    He worked at the Argonne National Laboratory until 1989,
+      for large-scale dense and sparse problems, as well as                                     becoming a Senior Scientist. He now holds an appoint-
+      new algorithms for singular value (SVD) and eigenvalue                                    ment as University Distinguished Professor of Computer
+      problems as well as approaches that combine direct and                                    Science in the Department of Electrical Engineering and
+      iterative algorithms to solve large linear systems.                                       Computer Science at the University of Tennessee, has the
+                                                                                                position of a Distinguished Research Staff member in the
+                                                                                                Computer Science and Mathematics Division at Oak Ridge
+                                                                                                National Laboratory (ORNL), Turing Fellow in the Com-
+      Stanimire Tomov received a M.S. degree in Computer              puter Science and Mathematics Schools at the University of Manchester, and an
+      Science from Soﬁa University, Bulgaria, and Ph.D. in Math-      Adjunct Professor in the Computer Science Department at Rice University.
+      ematics from Texas A&M University. He is a Research
+      Director in ICL and Adjunct Assistant Professor in the
+      EECS at UTK. Tomov’s research interests are in paral-
+      lel algorithms, numerical analysis, and high-performance
+      scientiﬁc computing (HPC). Currently, his work is concen-
+      trated on the development of numerical linear algebra
+      software for emerging architectures for HPC.
+

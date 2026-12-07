@@ -1,0 +1,331 @@
+[finish] length
+
+[reasoning]
+Let me carefully analyze this puzzle. The user is in a competitive programming/cotest scenario: implement eigh (symmetric eigendecomposition) on Ascend 910B with Ascend C, judged by precision_ratio. They're at 0/12 passing with best average pr = 58.35%. They have limited submission budget and need advice.
+
+Let me parse the measured facts:
+
+**Fact 1: Judging script from official repo (cheevj, complex version).**
+- EIGEN_RTOL = EIGEN_ATOL = 5e-3 (loose)
+- golden_w = np.linalg.eigh(matrix) — golden eigenvalues are numpy float64
+- The script does NOT compare eigenvectors elementwise; instead checks residual ‖AV−VΛ‖/‖A‖ ≤ 1e-2 and ‖VᵀV−I‖ ≤ 1e-2.
+
+Wait — but that's the "family" script for cheevj (complex version). The actual platform judging might differ.
+
+**Fact 2: Platform probes (tc0, n=16, denominator 256 = n²):**
+- λ=ours, Q=0 → pr 0.621
+- λ=ours, Q=I → 0.582
+- λ=ours, Q=ours → 0.625
+- λ=0, Q=ours → 0.9375 (!!)
+- Q negated (−Q) → pr = 1 − pr exactly
+
+Wait, so λ=0 makes pr jump to 0.9375? That's bizarre. If the judge compares λ (eigenvalues) against numpy's eigenvalues, setting λ=0 would kill half the eigenvalue elements... unless n=16 λ entries out of 256 total counted elements. Hmm, wait — the denominator is 256 = n². That suggests the counted elements are just the matrix Q (n×n = 256 elements) OR maybe they reconstruct something.
+
+Hold on. Let me think about the denominator: n=16, denominator 256. The user says "52 支队伍在平台上的 pr 值：tc0 的分母恒为 16（=n）" — hmm, that sentence says "52 teams' pr values: tc0's denominator is always 16 (=n)" — wait, that seems garbled. Actually I think they mean: from analyzing 52 teams' pr values on the platform, the mismatch counts are always multiples of 16 for tc0, i.e., integer columns of 16 elements each, whereas the total denominator D = 256 = n². So mismatches happen in whole columns (16 elements at a time).
+
+So the judge presumably compares Q elementwise against some golden Q (n×n=256 elements), and pr = matched/256. Since mismatches come in whole columns (16 at a time), pr values are k/16 for integer k. pr values like 0.625 = 10/16, 0.621?? Wait 0.621 is not a multiple of 1/256? Let's check: 0.621*256 = 158.976 — not integer. Hmm. 0.621*16 = 9.936 — not integer. So λ=ours,Q=0 → 0.621 is not column-quantized. Interesting.
+
+Actually wait — maybe the denominator is 256 but includes λ? n eigenvalues + n² eigenvector elements? That'd be 272. Hmm, 0.621*272 = 168.9. Not integer either.
+
+Let me compute more carefully. If pr = matched/256 and mismatches in blocks of 16, pr ∈ {0, 1/16, ..., 1} = {0, 0.0625, ..., 1}. 0.9375 = 15/16 ✓. 0.625 = 10/16 ✓. 0.582*16 = 9.31 ✗. 0.621 ✗. Hmm, 0.582 and 0.621 aren't multiples of 1/16. But maybe those cases (Q=0, Q=I) involve partial mismatches within columns? If Q=0, each column either matches golden exactly (no, golden columns have unit norm, nonzero) — Q=0 should mismatch ALL 256 elements → pr should be 0 unless λ matching counts. Hmm, but pr=0.621.
+
+Alternatively the judge might compute something like pr = 1 − mean(|ours − golden| clipped) or some elementwise tolerance-based similarity, not hard counts. Actually maybe precision_ratio is a similarity fraction like 1 − (sum of errors)/(sum of |golden|)? Let's test: λ=0, Q=ours → 0.9375 = 15/16 exactly. Q negated → 1−pr exactly suggests a formula linear in sign.
+
+Hmm, what formula would give pr(λ=0) = 0.9375 = 15/16 and pr(λ=ours,Q=ours) = 0.625, pr(λ=ours,Q=0) = 0.621, pr(λ=ours,Q=I)=0.582, and pr(−Q) = 1−pr(Q)...
+
+Idea: The judge might reconstruct the matrix from ours and compare elementwise to the ORIGINAL input matrix A! I.e., it checks whether the output "eigen decomposition" reproduces the input: Ŵ = Q diag(λ) Qᵀ, compare Ŵ vs A elementwise with tolerance 5e-3. That's like the cheevj residual check but formulated as elementwise fraction within tolerance. Let's test.
+
+If λ=0, Q=ours: Ŵ = 0 matrix. Compare to A: matched fraction = elements of A that are < 5e-3... that seems unrelated to 0.9375.
+
+Alternative: judge compares (Q, λ) against numpy (golden_w, golden Q) elementwise with some clever sign-invariant handling? But then λ=0 giving 0.9375 — λ elements would all mismatch if compared to golden eigenvalues... wait, maybe λ isn't compared at all! Maybe the denominator 256 counts only Q? No wait — hmm, but λ=0 → 0.9375 means almost everything matched. If λ were compared, λ=0 would mismatch ~all n=16 eigenvalues (which are spread, nonzero presumably) → lose 16/272 ≈ 0.941 max. 0.9375 = 15/16. Hmm interesting: 1 − 1/16.
+
+What if pr only counts Q mismatches and the "λ=0" somehow changed Q matching? That doesn't make sense unless the judge uses λ to reorder/renormalize Q...
+
+Wait wait. Let me reconsider: maybe the judge compares the RECONSTRUCTED A' = QΛQᵀ against A? With λ=0, A' = 0 — mismatch unless A≈0. No.
+
+Alternative: judge compares λ only? Denominator 256 doesn't fit n=16.
+
+Hmm, maybe the judge compares matrix C = Q (n×n) but ALSO uses λ as a check? Let's think about "λ=0 → pr=0.9375" more literally: our Q with λ zeroed scored 15/16 = 240/256. Our Q with our λ scored 10/16 = 160/256. Our Q with Q=I... wait no, that's λ=ours,Q=I → 0.582 (not quantized).
+
+0.582*256 = 149.0. Actually 149/256 = 0.58203125! Yes! 0.582 could be 149/256 = 0.58203. And 0.621*256 = 158.976 → 159/256 = 0.62109375. Yes! 0.621 ≈ 159/256. So pr values ARE k/256 — elementwise counts over 256 elements. 0.625 = 160/256 = 10/16 ✓ column quantized. 0.9375 = 240/256 = 15/16 ✓ column quantized. 0.582 = 149/256 — not column quantized (mix of partial columns?). Hmm interesting: Q=0 or Q=I give non-column-quantized scores, while Q=ours gives column-quantized (0.625=160/256, 0.9375=240/256). That's consistent with mismatched columns being "off by sign" in ours-vs-golden case, but with Q=0 or Q=I, mismatch happens elementwise.
+
+Wait, but actually with Q=I: golden Q is dense; compare golden elementwise to I: each column matches where golden column is e-like... golden eigenvectors are dense random-ish; the fraction of elements with |golden_qij − (0 or 1)| ≤ tol... For I to match golden, need golden ≈ permutation-ish. Random orthogonal ~ small chance each element within 5e-3 of the I pattern. That would give pr near 0 for Q=I... but we got 0.582. Unless — aha, maybe the perfect score requires only... hmm.
+
+Hold on. Let me reconsider what's being compared. Maybe the judge compares λ (16 elements) and Q (256 elements)? Denominator 272? But 240/256 works nicely for 0.9375... Let me double check 0.9375 with denominator 272: 0.9375*272 = 255 — integer! 255/272 = 0.9375 exactly! Ha! Also 0.625*272 = 170 exactly! And 0.621*272 = 168.9 — not integer; 0.582*272=158.3 — not integer. Hmm so denominator 272 also fits for the column-quantized ones. Interesting. 0.621 and 0.582 fit k/256 exactly (149/256, 159/256). 0.625 fits both 160/256 and 170/272. 0.9375 fits both 240/256 and 255/272.
+
+Hmm, the user asserts denominator D=256 = n². Let me trust them but keep the 272 alternative in mind (does the judge count λ too?). Actually the user says "tc0 的分母恒为 16 (=n)" for the 52 teams — the mismatch granularity is 16. If denominator were 272 incl. λ counted individually (not in blocks), teams failing differently could produce non-multiples of 16. The user observed denominators always show multiples of 16 in that dataset — meaning λ mismatches are rare across teams? Or λ isn't counted and mismatches are whole columns of Q.
+
+Let me now think about the two anomalies with fresh eyes.
+
+**Anomaly set: λ=ours, Q=ours → 0.625 (160/256, = 6 columns mismatched). λ=ours, Q=0 → 0.621 (159/256). λ=ours, Q=I → 0.582 (149/256).**
+
+Whoa — Q=0 (all zeros) scores 159/256, nearly same as our actual Q (160/256)! And Q=I scores 149/256. If the judge compared Q elementwise to a golden dense orthogonal matrix, Q=0 would score ~0, not 159/256. So the judge does NOT directly compare Q to golden elementwise... yet it's elementwise-counting something over 256 elements.
+
+Reconstruct hypothesis: judge computes W = Q diag(λ) Qᵀ (ours) and compares to... A? If λ=ours, Q=ours → W ≈ A (we verified our decomposition reproduces A locally?) The mismatch 96/256 elements though? If W ≈ A within tol, pr would be 1. Unless the reconstruction isn't accurate at fp32... no, 96 mismatched elements is way off tolerance 5e-3? Hmm, but we're told λ error ~1e-7-ish in simulation vs numpy. If A elements are O(1) and our decomposition reproduces A to ~1e-5-ish, then W vs A elementwise all match → pr=1. But we get 0.625. So the compared golden is not A, or reconstruction isn't used.
+
+Wait, actually — is it possible the judge compares the pair (λ, Q) against (golden_w, something) elementwise where "something" for Q is derived differently... Let me look at the λ=0 anomaly: λ=0, Q=ours → 0.9375 = 240/256 (16 mismatched elements exactly, one column). If λ weren't judged (is it?), λ=0 shouldn't change Q-column matches unless output format couples them.
+
+New hypothesis: The judge might compare the flattened output [λ (n elems); Q (n² elems)]? With λ=ours: λ matches all 16 (since ours ≡ numpy elementwise within 5e-3 per fact 3 — λ matched 100%). Then mismatches come only from Q columns: 96/256 from ~6 columns (or 96 from... our Q vs numpy Q had 50% columns sign-flipped locally!). Hmm, but pr would then be (16+128)/272 = 144/272 = 0.529, not 0.625. Unless the golden Q is NOT numpy's — depends. Let's test: if denominator includes λ (272) and golden Q = numpy: our 50%-sign-flipped Q → 8 columns mismatch = 128 + maybe λ mismatch 0 → pr = (272−128−0)/272 = 144/272=0.529. Observed 0.625 → 102/272 mismatch? equivalently 6.375 columns — not integer. If denominator 256 (Q only) and 4 columns sign-flipped vs the actual golden used by the platform: 4*16=64 mismatch → pr = 192/256 = 0.75 ✗. Observed 160/256 → 96 mismatch → 6 columns.
+
+Hmm wait, but the plantform golden Q might differ from our local numpy. Let me denote platform golden Qq. Our Q mismatches 6 columns on tc0 (probe: 0.625 = 10/16 columns matched).
+
+Now λ=0 probe gives 0.9375 → only 16 elements mismatch (1 column of Q? or all 16 λ's + 0?). If denominator is 256 and λ isn't counted... then λ=0 couldn't change Q matches. So λ must be counted, or λ affects the Q comparison. If denominator counts λ: 0.9375*272=255 → mismatch=17 = 16 λ's +1? or 17? Hmm: λ=0 mismatches λ block (16), plus one stray element? That's odd. If denominator is 272: pr(λ=ours,Q=ours)=0.625→170 matched → 102 mismatched → 102 = 16 λ matched? no wait mismatches: Q 6 columns=96, plus 6 λ mismatches?? That'd be weird since fact 3 says λ matched 100% vs numpy locally. But platform golden λ = numpy float64 — same as local. Hmm 96+6=102? λ mismatching 6/16 — contradicts "λ逐元素匹配100%".
+
+Hmm hold on, fact 3 says our kernel output's λ matched numpy 100% locally. But the probe λ=ours would have those elements matched. And λ=0 would mismatch all 16 λ elements. Let me now carefully enumerate with denominator-272 model:
+- probe1: λ=ours, Q=ours: mismatched = mQ + mλ = 272(1−0.625) = 272*0.375 = 102. If λ matched: mQ=102 → 102/16 = 6.375 columns ✗ non-integer. But wait — maybe some columns mismatch partially? Fact says mismatch = whole columns (16 each). 102 isn't divisible by 16. So denominator 272 fails the "whole columns" filter with λ matched. Unless λ partially mismatches (6 of 16) — contradicts fact 3. Actually the probe λ IS ours; platform golden λ = numpy(f64) = ours elementwise (100% match, per fact 3, error 1e-7~8e-6 ≪ 5e-3). So mλ=0. So denom 272 inconsistent: 102 not divisible by 16. Denom 256: mismatch 96 = 6 columns ✓. So Q-only denominator 256 ✓ and λ NOT counted in pr? Then λ=0 probe: mismatch should stay 96 → pr stays 0.625, but observed 0.9375 (16 mismatched). Contradiction!
+
+Unless... the probe λ=0 was submitted with a DIFFERENT Q! Wait, the user sets Q=ours but λ=0. If the judge ignores input λ and the outputs are (λ, Q) in one buffer... hmm.
+
+Wait, actually — maybe I should reconsider. Maybe the judge compares P = Q diag(λ) Qᵀ reconstructed... no wait. Let me think about λ=0 → 0.9375 with denominator 256 and mismatch = 16 = one column. What could make exactly ONE column match/mismatch? 
+
+Hypothesis: the judge compares OUR λ implicitly through Q: like it computes golden vectors V_g from numpy, then checks consistency... no.
+
+Alternative hypothesis: the judge's golden includes an imposed ordering/sign normalization, and the "λ=0" test accidentally makes λ sorted?? Ours λ is already non-decreasing presumably.
+
+Hmm, let me try yet another model: the judge compares the flattened concatenation [W? λ? Q?] against golden where the layout might be off... These head-scratchers are the "biggest unsolved mystery" and the user asks for a formula explaining all 5 readings. Let me tabulate the 5 probes (tc0, n=16):
+
+P1: λ=ours, Q=0 → 159/256 matched (mismatch 97)
+P2: λ=ours, Q=I → 149/256 matched (mismatch 107)
+P3: λ=ours, Q=ours → 160/256 matched (mismatch 96)
+P4: λ=0, Q=ours → 240/256 matched (mismatch 16)
+P5: λ=ours, Q=−ours → 96/256 matched (mismatch 160 = 256−96; pr complementary exactly)
+
+Wait, P5: "Q 整体取反(→−Q) 使 pr 精确变成 1−pr" — so if P3 gives 160, P5 gives 96.
+
+Interesting: P5 mismatch = 160. P3 mismatch = 96. P1 mismatch = 97 (≈P3 mismatch+1!). P2 mismatch = 107. P4 mismatch = 16.
+
+Hmm, P4 mismatch 16: exactly one "column-sized" block, but if mismatch counting is over Q only, P3 vs P4 should be identical except λ isn't counted... So mismatch MUST depend on λ. And differences: P3−P4 = 80 fewer mismatches when λ=0?? While P1 (Q=0!) has only 1 more mismatch than P3?! Q=0 vs Q=ours differ by 1 element?! That's insane unless the judged quantity is not literally Q elementwise vs golden.
+
+Let me hypothesize the judge computes some derived matrix from (λ, Q) and compares elementwise. Candidates: R1 = Qdiag(λ)Qᵀ (reconstruction), R2 = QᵀQ (should be I), R3 = Qdiag(λ) (Λ-projector?), R4 = diag(QᵀΛQ)? etc.
+
+Model A: compare W = Q diag(λ) Qᵀ vs A (input matrix), elementwise tol 5e-3 (absolute atol=rtol per element? |W_ij − A_ij| ≤ atol + rtol*|A_ij|).
+- P1: λ=ours, Q=0 → W=0. Compare vs A: matched = # of A_ij with |A_ij| ≤ 5e-3-ish. For random symmetric A with entries O(1), nearly 0 matches → pr≈0. Observed 0.621 ✗. Model A fails for P1 unless A entries are tiny. Hmm, unless the test matrix has many near-zero elements? gen matrix maybe... Let me park it.
+
+Model B: compare QᵀQ vs I.
+- P1: Q=0 → QᵀQ=0 vs I: mismatch on diagonal: 16 mismatched, off-diag |0−0|=0 matches → matched = 256−16 = 240 → pr = 0.9375!! Observed P4 (λ=0,Q=ours) = 0.9375. Hmm wait that's for P1 in model B... P1 observed 0.621. ✗. But interesting: 0.9375 appears in model B for Q=0!
+
+Hold on, actually let me recompute. Model B for each probe:
+- P1 (λ=ours, Q=0): QᵀQ = 0 → off-diagonals match I's off-diagonals (0 vs 0) ✓ (240 elements), diagonal mismatch (0 vs 1) ✗ 16 → pr = 240/256 = 0.9375. But observed P1 = 0.621 ✗. Hmm.
+
+But wait — observed 0.9375 is P4 = (λ=0, Q=ours). What does model B give for P4? Q=ours: QᵀQ ≈ I (orthonormal up to fp32) → matches all → pr ≈ 1.0. Observed 0.625. ✗.
+
+Hmm mixed up. What if the judge compares Qdiag(λ)Qᵀ... let me do model A properly on all probes but with which golden? Maybe compare W vs Λ₊-reconstructed? Nah.
+
+Let me think differently. The complementarity (P5: −Q → 1−pr) is striking. If judged quantity Q_j relates to ours via sign of ours... A formula pr = matched fraction of |some linear combination| where flipping sign changes matched to unmatched: e.g., compare X = Q − golden? If compare Q vs golden elementwise with hard tolerance, sign flip of entire Q changes matched elements from those agreeing to those disagreeing exactly but only if |V_ij + G_ij| = |V_ij − G_ij|... no. But 1−pr EXACT suggests for every element, "match(−Q)" = "not match(Q)" — i.e., |·−G| > tol iff |−·−G| = |·+G| ≤ tol. That happens when the comparison is against something where golden G ≈ 0 and ours Q_ij symmetric around... hmm: if the golden value is 0 and comparison is "≤ tol": match(Q) iff |Q| ≤ tol; match(−Q) iff |Q| ≤ tol — same. Not complementary.
+
+Complementarity arises if comparison is |X − G| ≤ tol where X=−Q: |Q+G| ≤ tol vs |Q−G| ≤ tol. For both "ours Q" and "−ours Q" to partition exactly, need for each element exactly one of |Q−G|, |Q+G| > tol... Actually exactly one could be satisfied only in special cases. If G = ±Q elementwise (perfectly correlated), then one matches, other doesn't... Given our Q and golden G differ only by column signs (per fact 3), elementwise Q_ij = s_j G_ij. Then |Q_ij − G_ij| = |s_j−1|·|G_ij| → 0 if s_j=+1 else 2|G_ij|. And |−Q_ij − G_ij| = |−s_j−1||G_ij| = 0 if s_j=−1... wait −s_j−1 = 0 iff s_j = −1. Yes! So if golden is exactly ±ours elementwise (sign pattern on columns), then pr(ours) = matched = 10/16 columns (160) and pr(−ours) flips every column's sign, so matched = 6/16 (96) = 1−pr. EXACT complement works if golden Q_j = ± our Q_j. But fact 3 said local mismatch is exactly columns (min|dot|=1.0 means columns are exactly ±). BUT the residuals... fine.
+
+Now the puzzle: matching golden elementwise with Q=0 should give ≥ mismatch of everything: 0 matches. But observed P1 (Q=0) pr = 0.621 ≈ (160−1)/256. So the "golden" being compared when Q=0 yields 159 matches?! That can't be golden-Q elementwise. Unless... the judge REJECTS invalid input (Q=0 non-orthonormal) and falls back to comparing only λ?? pr would be λ-matched fraction over 256? 16 λ's matched = 16/256? ✗.
+
+Alternatively maybe the judge compares some formula like golden matrix from *cheevj* — hmm.
+
+Wait, maybe I have the probe roles flipped: maybe the judge checks the RESIDUAL formulation from fact 1 but implemented as elementwise fraction: matched fraction of comparing A from reconstruction? Let me try Model A (compare W=Qdiag(λ)Qᵀ vs A) numerically-ish:
+
+tc0 n=16, A symmetric random. Denominator 256 ✓ (A is 16×16!). OH WAIT. That's a nice coincidence: comparing reconstruction W vs A has exactly n² = 256 elements! The "denominator 256" would be natural for comparing a matrix of same shape as A! And the 52-team observation "mismatch always multiples of 16" hmm, that fits if W and A differ in structured patterns... eh, weaker.
+
+Let's test Model A on probes:
+- P1: λ=ours, Q=0 → W=0 → match iff A_ij ≈ 0 (tol 5e-3 + rtol). Random dense A: ~0 matches → pr ≈ 0 ✗ (observed 0.621). Unless A is special... tc0 might be the identity or diagonal matrix!!! Interesting! If tc0's A = diag or something sparse, W=0 could match most elements of A (off-diagonal zeros)! E.g., if A = I: W=0 vs I: off-diag match (240/256) → 0.9375 ✗ observed for P1 is 0.621. Hmm not quite.
+
+What if denominator 256 and the judge compares... hmm let me look at P4 again: λ=0, Q=ours → 240/256 matched. If comparing W vs A: W = Q·0·Qᵀ = 0 → need A ≈ 0 in 240 of 256 entries? A dense random won't. If A = I-like (16 diag ones, 240 zeros): W=0 matches zeros (240), mismatches diagonal (16) → pr = 240/256 = 0.9375 — but that's P4's value! And tc0 as I? A=I has degenerate eigenvalues; eigh of I = I-ish (numpy returns I, actually eigenvectors of identity can be identity). Golden Q = I. Our Q vs I: matched = where ours ≈ I... our Q is some rotation (Jacobi output dense) → matches few → pr low ✓ (P3=0.625? hmm ours vs I elementwise: ours Q dense random-ish vs I: matched ≈ off-diag small entries of our Q within tol — for dense Q off-diagonal entries are O(1/√n)~0.25 not ≤5e-3, diagonal maybe near some value... could give ~some fraction). Eh, speculative.
+
+Hmm, wait. Let's step back and think about what data would make λ=0 help. There's one classic scenario: THE JUDGE COMPARES SORTED ABSOLUTE VALUES or compares |λ|... no.
+
+Another classic: **the output tensors are misinterpreted**: e.g., judge expects output layout [λ; Q] packed, or expects Q row-major vs column-major, or expects V such that A = VΛVᵀ vs VᵀΛV. If our layout is transposed relative to golden, then Q vs golden-Qᵀ compare... hmm interesting: golden np.linalg.eigh returns w (16) and v (16×16) column-stored. If the judge flattens golden v row-major and ours column-major (or vice versa), the mismatch pattern would NOT be columns...
+
+OK here's another thought — maybe the judge compares our λ against golden Q or something mixed up (layout bug in judge or in our output ordering). P4: λ=0, Q=ours → 240 matched. Suppose judge compares flattened [ours_λ, ours_Q] vs [golden_w, golden_v] element-by-element with different offsets... If our buffer layout differs (e.g., we output λ first then Q, but judge expects Q first then λ), then "λ=0" probe effectively shifts... no wait, the probe changes VALUES not layout.
+
+Hmm hold on. Let me reconsider: maybe pr's denominator is 272 = 16+256 (λ + Q) and mismatch values: P3: 272*0.375=102; P4: 272*0.0625=17; P5: 272*0.625=170; P1: 272*0.37890625... 0.621*272=168.9 ✗ not integer. So P1 kills 272. Denominator 256: P1: 97 ✗ not /16, P2: 107 ✗, P3: 96 ✓/16, P4: 16 ✓, P5: 160 ✓. So P3,P4,P5 are column-quantized; P1,P2 not. OK.
+
+So under Q-only-256 elementwise: golden G (dense), P3 mismatch = 96 elements = 6 columns → golden Q ≈ ±ours Q with 6 columns sign-flipped vs ours. P4 (λ=0, Q=ours SAME Q): mismatch drops to 16 = 1 column?! The only difference between P3 and P4 is λ values, yet Q matching changed by 5 columns!!! So the judge's comparison of "Q slots" depends on λ!!! How can elementwise comparison of Q depend on λ? 
+
+Possibility: the judge compares concatenate(ours.λ, ours.Q) elementwise against concatenate(golden_w, golden_v) but with AN OFFSET mismatch: e.g., our λ buffer length differs or there's padding/alignments (16→16 though). Hmm.
+
+Possibility: the judge computes pr over the flattened [λ, Q] but treats NaN specially: e.g., elements where OUR value is NaN/inf count as "skipped" and are removed from denominator? No — denominators would change.
+
+Possibility: Judge compares only ONE thing: the product via Livermore-style: compare M_ours = Q·Qᵀ? P4 vs P3 identical then ✗.
+
+Possibility: The judge pr is NOT elementwise-count; it's something like 1 − norm(Δ)/norm(golden) or cosine similarity — a continuous value. Column-quantization would then be coincidental. Let's test cosine-similarity-type: pr = fraction... "precision_ratio" with values like exactly 15/16 suggests counts. But maybe coincidence.
+
+Let me test a continuous formula: pr = 1 − (Σ|ours−golden|)/(Σ|golden|)? or relative Frobenius error mapped through some clip? For P4 (λ=0,Q=ours): if comparison vector includes λ's: Σ|Δλ| = Σ|λ_g| — norm(λ). Σ|ΔQ| = Σ_j∈flip 2Σ_i|G_ij| — the Q part dominates: columns ~unit. If denominator Σ|golden| over [λ;Q] = Σ|w| + Σ|V|. Changing λ to 0 changes numerator by... vs P3: same Q mismatch (|ΔQ| identical), Δλ: P3 has ours λ ≈ golden λ → Σ|Δλ|≈0; P4 has λ=0 → Σ|Δλ| = Σ|w_g| > 0. So P4's error is LARGER → pr smaller, but observed P4 pr HIGHER (0.9375 > 0.625). ✗ opposite direction. Unless denominator also changes weirdly.
+
+What if pr = matched/total where "matched" counts elements with |ours| ≈ |golden| (abs-value compare)?? P4: λ=0 vs golden w: |0| vs |w_ij| — mismatch all 16 λ... but score improved. If instead mismatch COUNTS our nonzero-mismatches... Let me try "pr = fraction of OUR output elements judged correct, where λ=0 counts as correct trivially (no-error-at-that-slot)"? Weird.
+
+Hmm hold on hold on. Let me reconsider. Maybe the judge doesn't compare λ at all and compares Q against golden_vnp, BUT our probe submission had a bug — for instance, when we set λ=0, we computed Q differently (e.g., skipped normalization or changed algorithm), and for P1/P2 we broke Q (e.g., wrote garbage into part of Q). The user says "不要质疑这些实验结论" but also asks whether "探针本身失效" is more likely. Complicated.
+
+Actually wait, let me recompute the arithmetic for a really juicy hypothesis: pr values across the 5 probes: P1 159, P2 149, P3 160, P4 240, P5 96. Note P3 = 160, P1 = 159, P2 = 149. Differences: P3−P1 = 1; P3−P2 = 11. Hmm interesting: Q=0 gives 159 matches vs Q=ours 160! Q=0 matching 159 elements of a dense golden is impossible... UNLESS the compared quantity is mostly ZEROS in golden — i.e., the compared object is SPARSE, like a triangular matrix, or λ-padded matrix!! 
+
+Whoa. What if the judge compares the flattened output against golden where golden's Q region... no wait. What if the OUTPUT tensor we send isn't what we think — i.e., the judge reads a DIFFERENT tensor than the one our probe modified?! E.g., our "λ" and "Q" probes both modify the tensor that's actually compared as "λ"?? Let me explore: Suppose the judged comparison object is X (256 elements) vs golden Y, and our probes' "λ"/"Q" knobs both write into X but at different positions... For instance the output buffer is [Q (n²); λ (n)] and judge reads first 256 elements = Q... P4 (λ=0) changed X though (since pr changed) → λ IS in X. So X = flatten(λ? + Q?) totaling 256?? like a packed structure? Hmm, but with λ also being n elements, 16+256=272 ≠ 256.
+
+New idea: maybe the judge compares A_reconstructed = Q diag(λ) Qᵀ vs golden A_reconstructed = V_g diag(w) V_gᵀ (both 16×16=256!). The golden reconstruction equals A (original). Compare elementwise.
+- P1: λ=ours, Q=0 → W=0 vs A: matches = # of near-zero entries of A. Random dense: ~0. Observed 159?! ✗ unless A is sparse. If A were e.g. a matrix with 159/256 near-zero entries?? tc0 could be special (user used tc0 n=16; maybe tc0 = matrix with many zeros? like diag dominant?) Hmm 159 near-zeros of 256 — 62% zeros. Possible for some test type? eh...
+
+Test P4 under reconstruction-vs-A: λ=0 → W=0 → same as P1=159 ≠ 240 ✗. Unless λ=0 vs λ=ours changed construction... identical zero. ✗. So reconstruction-compare fails to explain P1≠P4.
+
+Hmm what differs between P1 and P4? P1: λ=ours, Q=0. P4: λ=0, Q=ours. Under any reconstruction-based compare both give W ≈ pattern... no: P1 gives W=0 exactly; P4 gives W = Q0Qᵀ=0 exactly too!! IDENTICAL W! Yet scores differ 159 vs 240!!! So the judge does NOT purely use W=reconstruction. The difference must come from judging something sensitive to (λ, Q) separately. Under V-vs-golden-U compare: P1 Q=0 → mismatch 96? no 97. Hmm.
+
+Let me organize: assume judge compares some vectorized functional F(λ_read, Q_read) vs golden G, elementwise tol. P1 vs P2 vs P3: same λ (ours), different Q (0, I, ours): scores 159, 149, 160. If F used only Q (F=Q), scores would be #matches of our-Q vs golden... for Q=I vs golden dense → ~0; observed 149. If F used only λ: P1=P2=P3 identical ✗ (they differ!). So F genuinely mixes both.
+
+What F mixes? fcandidates: W=Qdiag(λ)Qᵀ (kills P1 vs P4 distinction — they'd be equal: but P1 Q=0 λ=ours gives W=0; P4 λ=0 Q=ours gives W=0 — equal; scores differ → ruled out ✓ as shown).
+
+Diag(λ)Q? = Λ·Q (scale columns by λ): P4: λ=0 → ΛQ=0 → compare vs golden ΛV: matched = # of near-zero entries of golden ΛV — golden ΛV columns scaled by eigenvalues... if some w_i ≈ 0? Only if a zero eigenvalue exists; 16 matched if exactly one w_i = 0! Observed P4: 240 matched?? ✗ (240 matched would need 15 zero eigenvalues).
+
+diag(λ) applied... "Qᵀdiag(λ)"? same-ish.
+
+What about comparing BASIS-INDEPENDENT quantities: R = QΛQᵀ and S = QQᵀ... no.
+
+Hmm, what if the judge compares our (λ,Q) against golden (w,V) but with a SHUFFLE/alignment offset — like our λ lands in Q's first column: imagine judge expects single output tensor of shape (n, n+1) [columns: w, V] = 272 elements. We supply 272? P-scores would quantify on 272? P1 159/256 exact claim... the user firmly established denominator 256. I'll trust but keep noting tension.
+
+Alternatively maybe denominator is 272 minus something like NaN-skips? If λ=0 probe... no NaNs.
+
+OK here's another angle: maybe pr is computed as (matches)/(256) where "matches" compares |ours| ≤ atol·something OR uses the numpy "isclose" with equal_nan... and the Golden for Q is generated by the MULTI-FORMAT: the judge may compare `np.abs(Q)` vs `np.abs(V)`? P5 (−Q) gave complement 96 — if compare absolute values, −Q = Q → pr identical to P3, NOT complementary ✗. So no abs.
+
+Wait, actually, let me revisit: is it possible that pr isn't elementwise at ALL, but rather the "0.01% error_ratio" quantity from the official script family: error_ratio = fraction of mismatched elements; pr = 1 − error_ratio? mismatched defined as |ours−golden| > atol + rtol*|golden|. Same as elementwise. Orange.
+
+Let me look at P4−P3 = +80 matched when λ=0. And P3−P1 = +1 matched when Q=ours instead of 0. P3−P2 = +11.
+
+Whack hypothesis: The judge compares λ (using some tolerance based on RELATIVE error per element?) and Q columns AFTER REORDERING ours by matching golden eigenvalue order? "Sort-reorder ours by golden w order"? P4 λ=0: our λ values all zero → sort is unstable... hmm.
+
+Whack idea 2: Judge computes eigenvector-phase alignment using λ: e.g., normalize each column sign by comparing λ... no.
+
+Whack idea 3: The judge compares W = Qdiag(λ)Qᵀ vs golden V diag(w) Vᵀ elementwise WITH the tolerance |Δ| ≤ atol + rtol·|A_ij| and the matrix A has HUGE entries (scale ~1e3?) so tolerance is dominated by rtol·|A| per element: then W vs A: P3: our decomposition in fp32... errors ~1e-5·‖A‖ could exceed 5e-3·|A_ij| when |A_ij| small relative to ‖A‖: mismatch pattern = entries where relative reconstruction error large — often scattered, not whole columns... but team-data says mismatches = whole columns of 16!? If column j of Q is sign-flipped relative to... no wait, reconstruction with sign-flipped column j: W unchanged! Sign doesn't matter for reconstruction. So under reconstruction-compare, sign flips don't matter at all → P5 = P3, not complementary ✗✗. So reconstruction-compare is ruled out (as I said).
+
+So we need F where flipping our Q's sign changes matches to non-matches exactly. Elementwise compare of Q vs golden does that (if golden = ±ours columnwise). Then P3 says 6 columns flipped vs PLATFORM golden. P5 flips ours → 10 columns mismatch = 160... wait: if 6 columns were flipped (mismatch=96), negating ours flips all: previously-matching 10 become mismatched (if golden ≠ ±0), previously mismatched 6 become → matching?? For the 6 previously "flipped" columns: ours Q_j = −G_j → −ours = G_j MATCH → yes 6 match, and the other 10 now mismatch → matched = 6*16=96, pr = 96/256 = 0.375 → but observed P5 pr = 1−0.625 = 0.375?? Wait the user says taking −Q makes pr = 1 − pr exactly. pr(P3)=0.625 → pr(P5)=0.375 → matched = 96!! Hold on I made an arithmetic slip: pr(P5) should be 96/256 = 0.375, matched 96, mismatch 160. Let me redo: yes pr=0.375 means matched=96. Earlier I wrote "P5: 96 matched" — correct, pr=0.375. ✓ consistent with elementwise-sign theory. 
+
+So Q-vs-golden elementwise with golden = ±ours columnwise explains P3 and P5 beautifully: 10 columns match (pr=0.625), flipping gives 6 (pr=0.375).
+
+Now P1 (Q=0): elementwise vs golden G: matches = # of entries where G_ij ≈ 0. If G is DENSE ORTHOGONAL, that's ~0. But if the golden "Q" is... identity?! Wait — the platform golden for the eigenvector slots: is it np.linalg.eigh's V? What if the platform's golden V is NOT Cholesky-dense... hmm np.linalg.eigh returns V dense.
+
+But hold on: what if tc0's matrix has DEGENERATE eigenvalues with huge multiplicity, e.g., A = I or A = const? np.linalg.eigh of A with big degeneracy returns SOME basis of the eigenspace — could be identity-ish? Hmm, if A = c·I: np.linalg.eigh returns w all = c, V = I (LAPACK on scaled identity: Householder tri-diagonalization of cI gives diag... eigen-decomposition of scalar matrix: LAPACK steqr might return I). Then golden V = I! Elementwise ours-vs-golden: P3 (Q=ours vs I): matched = entries where ours ≈ I. Our dense rotation has off-diags O(0.25): mismatch; diag entries O(±1): match if ≈+1: with ~10/16 diag?? Observed 160 = 10 columns... ugh, doesn't parse to columns.
+
+Actually WAIT. Let me reconsider — maybe the comparing denominator: 52 teams' tc0 pr values; user says the MISMATCH count is always multiple of 16 (denominator 16?? "tc0 的分母恒为 16 (=n)" — the displayed pr has denominator 16, i.e., pr ∈ {0, 1/16, ...}). The user concludes: judge counts whole-column mismatches. Hmm, but our probes give non-multiples... The user seems to infer denominator 256 = n² with column-quantized mismatches. Let me just re-read fact 3: "52 支队伍在平台上的 pr 值：tc0 的分母恒为 16（=n），而判分分母 D=256=n² ⇒ 不匹配总是'整列 16 个元素'一起发生". OK so they已 established: mismatch granularity = columns of 16 → mismatch count = 16k → pr = 1 − 16k/256 = 1 − k/16.
+
+Check probes against "mismatch = 16k": P3: 96 = 6·16 ✓; P4: 16 ✓; P5: 160 ✓; P1: 97 ✗ not /16; P2: 107 ✗. So P1, P2 (our Q replaced by 0 or I) produce NON-column-quantized mismatches! That strongly suggests P1/P2 produce roundoff-level noise (not exact sign flips), consistent with: judge tolerance elementwise; Q=0: matches only where golden ≈0 within 5e-3?? 159 near-zero entries in golden Q?! Dense orthogonal 16×16 has few near-zero entries BUT hmm...
+
+WAIT. What if the platform's golden for tc0 is NOT numpy eigh Q but something whose Q matrix is SPARSE?! Like the golden Q of tc0 = IDENTITY + tiny? What if tc0's input A is such that np.linalg.eigh gives PRACTICALLY DIAGONAL V? E.g., A = diag(1,2,...,16) EXACTLY: eigh of a diagonal matrix: LAPACK steqr without Householder (already tridiagonal: offdiagonals zero) → V = I exactly! Then golden Q = I!!
+
+Recompute with golden Q = I (tc0 hypothesis!!):
+- P1 (λ=ours, Q=0): matches where 0 ≈ G_ij: G=I: off-diag 0 ✓ (240), diag 0 vs 1 ✗ (16) → pr = 240/256 = 0.9375. OBSERVED P1 = 0.621 ✗✗. Damn.
+
+Hmm no. But WAIT: maybe I misassigned — observed P1=0.621, P4=0.9375. Under golden=I: P1(Q=0) should be 0.9375 — that's P4's observed value instead (Q=ours,λ=0). Under golden=I, P4: Q=ours vs I: matched ≈ ? and P3 same Q → P3=P4 ✗ (they differ). So no.
+
+Hmm, so with ANY fixed golden G: P3 vs P4 compare SAME Q (ours) but λ differs → scores differ hugely (0.625 vs 0.9375). So the compared-vs-golden object CANNOT be Q alone... YET P5's exact complementarity says the comparison IS (anti)symmetric under Q → −Q and linear-ish in Q. And P3 vs P4: flipping λ from ours to 0 improved score by 80/256. If compare F(λ,Q): F must contain λ-linear + Q-linear terms, e.g., compare elementwise the n² matrix ... maybe compare Q·diag(λ) or Q·diag(λ)Qᵀ vs golden counterparts?
+
+Let's try F = Q·diag(λ) vs golden V·diag(w) (n² elements; "scaled eigenvectors").
+- P3: ours QΛ vs golden VΦ (Φ=diag(w)): mismatch from sign-flipped columns: our column j scaled: Q_j λ_j vs V_j w_j: if ours λ ≈ golden w (matched within 5e-3), then column mismatch pattern = sign flips again... times λ_j. Values scaled by ~|λ| (columns with larger |λ| → bigger absolute error → more likely mismatch when sign flipped; columns near λ≈0 → both small → match trivially!). Oh interesting — this explains λ-dependence!
+- P4: λ=0 → our F = 0 vs golden V diag(w): matched = entries where |V_ij w_j| ≤ tol: columns with small |w_j| match; large ones mismatch. If tc0 eigenvalues: how many |V_ij w_j| ≤ 5e-3 for all i=1..16? For column j: max_i |V_ij| ≈ noticeable (say 0.2..1). Need |w_j|·1 ≤ 5e-3 → |w_j| ≤ ~5e-3. Only zero-ish eigenvalues. 240 matched = 15 columns matched → 15 eigenvalues ≈ 0?? tc0 with 15 zero eigenvalues? unlikely OR... hmm.
+
+Not great. What if F = Q·diag(λ) vs golden = compare against... λ-RESORTED golden?? 
+
+Completely different idea — maybe the probe "λ=0, Q=ours" accidentally produced λ=0 AND Q = ours × something (like the code path recomputes Q differently when λ path is disabled, e.g., returning the UNTRIANGULARIZED matrix or accumulated Householder product in a different normalization) — i.e., probe contaminated. Plausible! If setting λ=0 forced a different assembly of outputs (e.g., we emitted "V = Householder products BEFORE sign fix" = a different basis), then P4's Q isn't the same matrix as P3's Q. Then the 5 readings are NOT a coherent family — the "biggest mystery" dissolves as "measurement instrument broken". The user explicitly floats this: "如果你认为 '探针本身失效' 更可能，请说明理由".
+
+Hmm! Let's look for evidence of contamination: P1 (Q=0) = 159 matched vs golden G (dense): impossible → so under Q-elementwise + dense golden, P1 must be contaminated OR golden isn't Q. Let me test "elementwise compare of [λ;Q] vs [w;V] with denominator 256" where λ might NOT be included... P1: only difference from P3 is Q=0 AND... if compare includes λ slots: P1,P3 same λ → same λ-matches; Δ(Q) alone changes by (0 − ours) vs golden... 159 vs 160:拉开了 1. For dense G: Q=0 vs ours both ≈ only match near-zero entries: ours Q vs G: ours ≈ ±G columnwise → ours matches G exactly-ish on 10 columns (160) — matches where |Q_ij−G_ij| ≤ 5e-3: for matching columns, |Δ| ≈ roundoff ~1e-6 ✓ within tol; for flipped columns |Δ| = 2|G_ij| > tol ✗. So P3 = 160 ✓ exactly. P1: Q=0: matched where |G_ij| ≤ 5e-3 ~ # near-zero entries of orthogonal matrix ±few = ~0-2, NOT 159 ✗✗✗. CONTRADICTION for dense G.
+
+So under dense-golden theory, P1 is impossible → either golden for the "Q region" is sparse-ish (~62% near-zero!!) or the compare object isn't Q.
+
+~62% of 256 near-zero + interesting: P2 (Q=I): 107 mismatches, 149 matches. If G dense: I vs G matched = entries |I_ij − G_ij| ≤ tol → G_ij ≈ I pattern: off-diag G_ij≈0 (how many near-zero off-diag entries of dense G? ~0 with 5e-3 tol) + diag G_ii≈1 (m rows where golden diag ≈ +1 — random orthogonal: |G_ii| ≥ tol almost always; ≈1 exactly rare) → ~0-1 matches ✗ (observed 149). ✗.
+
+So under dense-golden, ALL of P1,P2 are impossible. Therefore the comparison object is NOT (Q vs dense golden) elementwise. Yet P3/P5's column-quantized complementarity... Let me think about what object yields BOTH: (a) P3=160,P5=96 exactly column-quantized, and (b) P1=159,P2=149 non-quantized, (c) P4=240.
+
+Interesting: P1=159 vs P3=160: replacing Q with 0 loses exactly 1 match. If comparing object F(λ,Q) where Q enters multiplied by λ... if MANY λ_j = 0!!! Then Q's columns j with λ_j≈0 contribute |Δ| = |λ_j|·|Q_j − golden_j| ≈ 0 → BOTH Q=0 and Q=ours match there (if golden region also ≈0)! And columns with large λ: only ours=golden works... P1 vs P3 differ by 1 match → only about ONE column has |λ| > tol·(big) — i.e., only ONE non-negligible eigenvalue!! But P4 (λ=0) = 240 → mismatch 16 = exactly ONE column → under F = QΛ vs VΦ: with ALL λ_j = 0: F = 0 matched wherever golden F = |V w| column small... consistent if MOST eigenvalues are ≈0 and only ONE big!! And P3: F = QΛ vs ΦV mismatches = (2|w_j G_ij| > tol?) for the big-λ columns: 6 columns mismatch?? If only ONE big eigenvalue, mismatch ≤ 16 ✗ (need 96). Hmmno.
+
+Let me try F = Q Λ Qᵀ (reconstruction) vs golden reconstruction = A... wait I ruled out via P5 (sign doesn't affect reconstruction) ✗. P5 vs P3 exact complement kills all sign-invariant functions. F must be ODD in Q per-column (at least columnwise-homogeneous-odd-ish). Candidates: ΛQ, QΛ, |·|... "odd" also relates to G maybe with golden also odd-in-V: e.g., compare Q·Λ vs V·Φ where goldenΦ... if golden V ALSO has sign freedom, the judge's golden is fixed (numpy) → sign-dependent ✓.
+
+OK here's ANOTHER possibility I haven't tried: **the judge compares against golden computed from the INPUT A through numpy, but our PROBE submissions changed the INPUT semantics: e.g., our λ="0" output made the harness read a DIFFERENT input matrix (testcase index shifts / our output layout overwrite), etc.** Contamination again.
+
+And yet another: **maybe tc0's "n=16" story isn't the whole story: The 272-guess**: judge object = [w_checksum? ...
+
+Let me try F = elementwise compare of the CONCATENATION [λ; Q] with denominator 256 EXCLUDING non-finite mismatches or something weird: nah.
+
+Alright, EXPERIMENTAL-calibration approach might genuinely be the right recommendation: the user's option (C) — flip half the columns — is exactly a controlled experiment. But given P1/P2 anomalies, maybe better: single deliberate "λ=golden-from-local-numpy"? They can't run numpy on platform, but they know their local λ matched; probes: Q=ours λ=ours → 0.625 (6 columns flipped). The SIGN PATTERN of flips: locally computed vs numpy: 8/16 columns flipped (50%). Platform shows 6/16 flipped for tc0. Close-ish but at least consistent that the platform's golden Q has SOME relation... but wait — is platform's golden for tc0 even numpy? If platform golden came from cheevj(double)? The mystery stands.
+
+Let me now BROADEN: maybe the tf32/fp32 QUANTIZATION: judge might cast ours to a lesser precision or golden to fp16/bf16?? If golden Q is computed in fp16 or bf16... no wait, that wouldn't fix P1.
+
+Let me re-examine P1 with "golden = comparison via cheevj output double vs ours float32": our Q=0: compare |0 − G| ≤ 5e-3: # of G entries ≤ 5e-3. Orthogonal dense: expected count of near-zero entries: for random orthogonal with Haar-ish rows, each entry ~N(0,1/16)-ish → P|g| ≤ 5e-3 ≈ 2φ(0)/4... ≈ 0.02·... times 256 ≈ 0.4% → ~1 entry!! So P1 predicted ≈ 1 match, observed 159!!! The observed P1 value 159 ≈ number of off-diagonal... 159... hmm 240−16=240 (if G=I). 159 is nothing obvious.
+
+Hmm hm hm. What produces EXACTLY 159 matches for Q=0 and 149 for Q=I? Difference: 10. And P3 (ours): 160. Matches for Q=0 ≈ matches for Q≈ours! That means the matched-elements invariant under Q→0?! Under elementwise-vs-dense-golden, impossible; under reconstruction-based W=QΛQᵀ: P1 gives W=0, P3 gives W≈A — differ hugely (unless A ≈ 0 OR W-error both fail broadly...). Under compare of W vs A: matches(W=0) = # near-zero-A-entries; matches(W≈A) = ~all (256) if reconstruction good... observed 159 vs 160. So maybe MATCHES(W) ≈ 160 means... # entries of A near-zero ≈ 160?? and W≈A ALSO ≈160 because our reconstruction is BAD?! If our Q isn't actually orthogonal-accurate or λ scaling... nah we verified.
+
+Hmm, actually, WAIT: what if the judge's golden is np.linalg.eigh of the input, and the judge compares elementwise **|λ (ours) at position... i.e., WE might be misreading which output is λ and which is Q!** Consider: judge expects OUTPUT1 = eigenvalues (n), OUTPUT2 = eigenvectors (n,n). What if we swapped?? P1: "λ=ours,Q=0": we zeroed our eigenvector tensor; P4: "λ=0,Q=ours": zeroed eigenvalue tensor. If the judge READS our output with a TRANSPOSED layout expectation (row-major vs col-major!) — Q vs golden Qᵀ (which for eigenvectors of SYMMETRIC matrix: golden V's transpose has same columns pattern... compare V vs Vᵀ elementwise: V_ij vs V_ji: mismatch count = # of (i,j) with V_ij ≠ V_ji — for random orthogonal, ~everything mismatches except diagonal ≈ half... not column-quantized ✗.
+
+OK let me stop hypothesizing blindly and think about what the ASKED question needs: The user asks:
+1. How did the 7 perfect teams do it? Rank candidate mechanisms.
+2. Explain the 5 probe readings with a formula; or argue probes are broken.
+3. Pick ONE next experiment among A/B/C/D.
+4. Stop-loss advice.
+
+Let me think hard about the engineering reality. Ascend CANNJudge eigh, float32 kernels, np.linalg.eigh golden float64... wait, actually: does the judge run np.linalg.eigh on the ORIGINAL input (float64?) or casts input to float32 first? THE KEY FACT: fact 4 shows float32 vs float64 flip 6~14/16 signs. If the judge feeds the testcase matrix (probably stored as float64 or float32?) into np.linalg.eigh (float64), then ANY float32-based implementation's Q signs will diverge from golden on ~half the columns with DEGENERATE/NEAR-DEGENERATE eigenvalue clusters... hmm wait, actually sign divergence isn't (only) about rounding noise: exact eigenvalues distinct & well-separated: eigenvectors are unique up to sign — a float32 implementation that converges tightly will agree with float64 up to SIGN only; and sign is arbitrary! So float32 vs float64 signs differ on ~half the columns RANDOMLY (each column's sign is arbitrary in ANY solver; they just differ independently 50/50). Right: any two solvers have independent arbitrary sign choices; even float64 vs float64 different algorithms (QL vs QR vs Jacobi) flip ~half columns. Fact 4 shows numpy vs scipy SAME library (dsteqr) → same signs; but cheevj's hand-rolled QL vs numpy → ~50% flips (fact 6). So the platform golden (numpy eigh float64) vs ANY correctly-but-differently-implemented solver → ~half sign flips → pr ~0.5–0.6. THIS IS EXACTLY THE 52-TEAM OBSERVATION (everyone stuck at ~0.5–0.6!). And 7 teams achieved 1.0 — meaning they either (a) replicated numpy's exact sign convention, or (b) the judge does NOT compare Q against golden elementwise but checks residual+orthonormality (like fact 1 script!), and those teams passed the RESIDUAL test — and the OTHER ~45 teams' pr<1 for another reason (e.g., orthonormality failure? no...).
+
+Hmm wait, big insight: FACT 1: the official judging script (from the same family) does NOT compare V to golden elementwise; it checks residual & orthonormality with 1e-2 tolerance. If the ACTUAL platform judge similarly does NOT direct-compare Q, then pr is a function of... let's test with our probes: judge computes residual r = ‖A V − V Λ‖/‖A‖ and ortho o = ‖VᵀV−I‖, and pr = some combination/scale:
+- P3 (λ ours tuned, Q ours): r small (~1e-3?), o small → pr should be ~1... observed 0.625 ✗. Unless pr = min(1, threshold/r) scaled... eh; observed complementarity with −Q: −Q doesn't change r or o!! (‖A(−V) − (−V)Λ‖ identical!) → pr(−Q) = pr(V) ✗✗ observed 1−pr. So residual-based judge CANNOT give the P5 complement. UNLESS the platform's actual pr-metric differs from the script fact 1 (the script was found in a repo, maybe the platform uses GENCAC-style elementwise with sign-sensitivity).
+
+Hold on, actually maybe the platform's pr IS "1 − error_ratio" from the elementwise check (the 0.01% threshold the user mentions: error ratio allowed 0.0001 of elements). And precision_ratio = 1 − (mismatched/total) per testcase. The user said "1e-4 是 error_ratio 阈值 = 允许 0.01% 元素不匹配" and "pr" is a different quantity. Whatever — empirically pr for tc0 with our best Q = 0.625 = mismatch 96/256 = 37.5% elements mismatched — matching fact 5's local sim mismatch 0.375. So pr ≈ 1 − mismatch_fraction, comparing Q elementwise against SOME golden, tolerance generous... but the golden used by the platform apparently = the same convention our v8 has for tc0?? (0.375 mismatch exactly matches!). And vs NUMPY: also 0.375–0.56 (varies per testcase). So platform golden ≈ close to OUR simulation's behavior?? Hmm, actually fact 5 says platform v8 tc0 pr→1−0.375 and local sim says mismatch 0.375 vs numpy. So platform golden shows same mismatch as numpy → platform golden Q ≈ numpy's Q (or at least has the same sign pattern as numpy for tc0). Then P1 under platform-golden-numpy: Q=0 → matches ≈ # of near-zero entries of numpy-Q ≈ ~1 ✗ observed 159!!! STILL CONTRADICTORY.
+
+So: with platform golden = numpy-Q: P1 impossible (159 need). With golden = whatever: P5 complement pins golden ≈ ±ours columnwise (for P3 columns: 10 match/6 no). P1 (Q=0): matches = count(|G| ≤ tol) → G must have ~159 near-zero entries?!?! An orthogonal matrix with 159/256 entries < 5e-3?? Rows would be unit: sum of squares per row = 1: 16 entries each < 5e-3 → ||row||² < 16·2.5e-5 = 4e-4 ≠ 1. IMPOSSIBLE for orthogonal G. But golden needn't be orthogonal if... judge compares only PART of Q?? e.g., first ROW? no, 256 elements...
+
+OK here's the thing. Maybe the judge compares **golden FULL MATRIX = eigh output PACKED differently**: What if judge compares OUR (λ,Q) outputs against a golden TENSOR of shape (256) that is... the ORIGINAL INPUT MATRIX A flattened?!?! I.e., a broken judge / or judge checks "V diag(w) V^T ≈ A" by comparing elementwise against A WITHOUT multiplication (i.e., it erroneously compares the RAW eigenvector tensor against A)!? Or the judge checks the reconstruction but compares OUR Q tensor (not W) vs A?? Let's test compare = (our Q) vs (A golden = input matrix, NOT orthogonal!) elementwise tol... A random dense: P1 Q=0: matched = |0 − A_ij| ≤ tol = near-zero entries of A ~0 ✗.
+
+Compare = (our W = QΛQᵀ) vs A: P1: W=0 vs A ~ ✗ (P4 also W=0 → equal scores ✗ but observed differ) ✗.
+
+Compare = our λ-Λ-diag vs A: ΛQ? ... Let me enumerate systematically the observable constraints:
+
+C1: pr(P3) = 160/256; pr(P5) = 96/256; EXACT complement; column-quantized (both /16 ✓).
+C2: pr(P4) = 240/256; column-quantized ✓; and Q is the SAME ours-Q as P3.
+C3: pr(P1) = 159/256 (Q=0, λ=ours); pr(P2)=149 (Q=I) — NOT/16.
+C4: From 52-team data: mismatch always ×16 → judge granularity columnwise.
+
+Since P1/P2 break C4-column-quantization, and P3/P4/P5 obey it, the judge's mismatch granularity IS columnwise, and P1/P2 must produce "extra" non-column effects: e.g., NUMERICAL noise breaking the exactness... Wait, how could Q=0 or Q=I produce partial (non-16) mismatches while Q=ours gives whole-column? If the judged mismatch = |ours − golden| > tol ELEMENTWISE, granularity depends on ours, no reason for columns... Let me think about what makes ours-vs-golden mismatches EXACTLY column-aligned: if OUR Q's columns each are ±golden columns (self-consistent!) — true when our Q is a valid eigenvector matrix with exact sign flips. When we submit Q=0 or I, ours ≠ golden in messy ways → elementwise counts arbitrary. So the "column quantization" is not judge-imposed but data-imposed: only for Q≈valid-eigenvector-set. THEN the user's inference "judge counts whole columns" is WRONG — it's elementwise; our good Q just happens to flip signs columnwise. And P1/P2 scores = elementwise counts of matches between (0 or I) and golden — which is then an ACTUAL MEASUREMENT OF THE PLATFORM'S GOLDEN Q STRUCTURE!!! WOAH. P1 = 159/256 near-zero entries in golden Q?! But we showed orthogonal can't... UNLESS the golden ISN'T orthogonal — what if the platform's golden eigenvector tensor contains ~62% zeros?! Hmm, what if the golden for eigh on the platform uses... LOBPCG? no... What if the judge's golden = numpy eigh of a DIFFERENT matrix than the one we receive (e.g., they compare against golden computed for the TRANSPOSE-ish or a seeded different seed) — no...
+
+WAIT WAIT WAIT. What if the judge compares our Q against golden with a LAYOUT MISMATCH: judge golden = V column-major flattened → row i of perceived = column? If the judge FLATTENS golden V in column-major (numpy default 'C' order is row-major; but if they do V.flatten('F') or pass through torch?) and compares against our row-major flattened Q: then "matching" happens where V_ij == V_ji pattern matches ours... For our Q ≈ (signs·V_g): compared entry (flattened idx k): ours[k] = s_·V_g[· whatever mapping]... the mismatch pattern would look scattered, not column-quantized. Meh.
+
+Hmm, let me look at the numbers again: P1 (λ ours, Q 0) = 159; P3 (λ ours, Q ours) = 160; P4 (λ 0, Q ours) = 240.
+
+What if the judge's comparison is on [λ; Q] but with the sizes such that λ occupies 16 and Q 256 → 272 total: pr = matches/272? P3: 0.625·272 = 170 = matches → mismatches 102: λ matched 16, Q mismatch 86?? not /16 ✗. What if judge compares only Q (256) but our P4's "λ=0" ALSO zeroed Q somehow? If the probe script had a bug: e.g., they wrote λ=0 via multiplying Q by 0?? (i.e., they actually set Q=0 too?): P4 would equal P1 ± ... P1 = 159, P4 = 240 ✗ different. If "λ=0" probe actually zeroed λ AND left Q ours: 240 → with golden G dense: matched 240?!?! Only possible if golden has 240 entries within 5e-3 of ours... ours Q ≈ ±G with only 6 columns flipped — if TRUE golden had that sign pattern, P3 = 160 has 96 mismatches; P4 same Q → same 96 ✗ different. So the Q in P4 ≠ Q in P3!!! CONCLUSION: **the "λ=0" probe changed Q as well!** I.e., we can't set λ=0 without Q changing?? UNLESS the judge's compare depends on λ…
+
+Hmm hm hm. Alternatively, the judge's compare DEPENDS ON λ: e.g., golden is generated as numpy eigh of A, but the JIT-score field pr might compare our λ-w sort... no...
+
+What if judge compares OUR Q columns only where |λ_j| ≥ some cutoff?? P4 (λ=0) → cutoff excludes everything?? → compare NOTHING → pr = 1?? observed 0.9375 not 1. Or compares with denominator reduced?? If with λ=0 the judge treats many columns as "zero eigenvalue — degenerate — skip"... 240: if 15 columns skipped as degenerate (zero eigenvalue) and 1 column compared with 16/16 match → pr = 16/16 = 1 ✗; if skip means mismatch counts as 0... 
+
+Try: pr = matched/total where compare includes λ in the DENOMINATOR but λ=0 entries are counted as matches if golden ... no.
+
+Let me try assuming judge = elementwise |ours − golden| ≤ atol + rtol·|golden| with atol=rtol=5e-3 (from fact 1!) on the concatenated [w(16); V(256)] = 272 elements, but pr computed as matches/272:
+P3: mismatches = 272×0.375 = 102: λ: ours vs numpy: fact 3 says 100% match 16/16. Q mismatches: 86/256 — NOT 16-multiple ✗. Unless platform-tc0-golden ≠ numpy slightly so that 5.375 columns misfit. Ehh non-integer again.
+
+Everything non-integer screams: the den isn't a plain count OR golden-Q columns EACH misalign partially... OR the fractions were derived by me from displayed 3-decimal values with rounding: 0.621 could be 159/256 (0.62109375 → displays 0.621) or 169/272=0.62132 → 0.621 ✓!! Hmm!! 169/272: mismatch = 103 = 16k? no. 0.582: 149/256=0.582031 ✓ (0.582); 158/272=0.58088→0.581 ✗; 0.625: 160/256 or 170/272 ✓✓ both; 0.9375: 240/256 or 255/272 ✓✓ both. So P1 & P2 pin denominator = 256 (since 272 doesn't fit P1 to 3 decimals? 169/272 = 0.62132 → rounds to 0.621! DAMN it fits too: 0.62132 displayed with 3 decimals = 0.621 ✓. So actually both 256 and 272 remain possible for P1 via different numerators (159/256 vs 169/272, ambiguity!). And P2: 149/256 = 0.582031 → 0.582 ✓; 158.3/272 ✗ not integer; what integer/272 ≈ 0.582? 158/272 = 0.5809 → 0.581 ✗; 159/272 = 0.5846 → 0.585 ✗. So P2 pins 256! Good: denominator = 256 = n² exactly for tc0. So λ is NOT counted in tc0's denominator. Hence P3 vs P4 differ ONLY through λ dependence of the Q comparison?!?!
+
+Unless... our probe "λ=0" produced a Q *different* from P3's Q. The user built probes presumably by hacking their kernel to emit λ=0. If the kernel computes Q THEN sets output λ=0, Q stays ours → identical Q bytes → judge compare of Q vs golden identical → pr must be identical. IT WASN'T. THEREFORE: either probe contaminated Q, or pr genuinely depends on λ. Since λ can't change a pure Q-vs-golden elementwise metric... 
+
+...UNLESS the "golden" is computed AT JUDGE TIME FROM OURSEMBLES!! Twist: what if the judge COMPUTES golden = np.linalg.eigh(A) where A = RECONSTRUCTED from our outputs?!?! I.e., the judge takes our (λ, Q), forms Â = Q diag(λ) Qᵀ, then runs np.linalg.eigh(Â) to make golden, then compares our Q vs golden-eigh(Â)!! That's a plausible judge design avoiding storing golden! Then:
+- With our TRUE (λ*, Q*) consistent decomposition: Â = A, golden = numpy-eigh(A), compare ours vs that → sign mismatches ~50% → pr ~0.5-0.6 ✓✓ matches everything fact-5-ish!! P3 = 0.625: our tc0 sign flips vs numpy(Â=A) = 6 columns?? but local sim vs numpy said 8/16... hmm, fact 5: "v8 local sim vs numpy mismatch = 0.375/0.438/0.562" — three values for three cases?? maybe three testcases or three probe variants; tc0 = 0.375 → 6 columns! Let me recompute: 0.375 = 96/256 = 6 columns! (0.438 = 112/256 = 7 cols; 0.562 = 18 cols? no 0.5625 = 144/256 = 9 cols). Hmm so locally v8 vs numpy had mismatch 0.375 for SOME case — user says matches tc0 platform exactly. fine.
+- P5 (−Q): Â = (−Q)Λ(−Q)ᵀ = SAME Â!! golden unchanged; ours −Q vs golden: previously matching 10 cols now mismatch (−V_g·s?) → matched 6 cols, pr = 0.375 = 1 − 0.625 ✓✓ EXACT complement ✓!!
+- P1 (λ ours, Q=0): Â = 0; golden = np.linalg.eigh(0-matrix) = w=0-degenerate; numpy V for zero matrix = I (LAPACK steqr identity-ish → returns I? For a zero matrix: tridiagonal already: numpy returns V = I). Compare ours-Q = 0-matrix vs golden-I: matches = off-diag 240 ✓, diag 16 ✗ → pr = 240/256 = 0.9375!!! BUT THAT'S OBSERVED FOR **P4**, NOT P1!!! P1 observed 159!!! Hmm?! P1 = (λ=ours, Q=0) → Â = 0 → V_g = I → ours 0 vs I → 240 → 0.9375. But P1 observed 0.621?!?! And P4 (λ=0, Q=ours) → Â = 0-matrix TOO!!! Q·diag(0)·Qᵀ = 0!!! SAME golden I. ours Q vs I: ours ≈ ±I?? our Q is dense rotation — compare vs I: matches ≈ #entries where ours ≈ I pattern ≈ small... observed 0.9375 (240!!). SO P1 and P4 SHOULD BE IDENTICAL under this theory (both Â=0!) but observed 159 vs 240. ✗✗✗ CONTRADICTION unless the judge compares [ours λ; ours Q] against [golden w; golden V] CONCATENATED: P1: golden [0-vector; I] vs ours [λ*; 0]: matches: λ part: ours λ* vs golden 0: mismatch (16); Q part: 240 ✓ matches → total matches = 240/272 = 0.882 ✗ observed 0.621. Hmm ✗.
+
+Damn! So close on P1's 240/256=0.9375. Wait — maybe I mis-mapped WHICH observed number goes with WHICH probe. Let me re-read fact 2: "λ=我方值,Q=0 → pr 0.621 ｜ λ=我方值,Q=I → 0.582 ｜ λ=我方值,Q=我方值 → 0.625 ｜ **λ=0,Q=我方值 → pr 0.9375**". Yes P4=0.9375 with Q=OURS. Under my reconstruct-golden theory P4 → Â=0 → golden V=I → ours Q vs I ≈ match count?? our Q: is it possibly ≈ ±I-ish sign pattern?! If our Jacobi converged with P_i mostly Givens rotations accumulating... our Q as a PRODUCT of rotations for tc0 could be DENSE. Comparing dense vs I: few matches → ~0.1 predicted, observed 0.9375 ✗.
+
+BUT hmm, WHAT IF ours (the "我方 Q") for tc0 is nearly DIAGONAL with tiny off-diagonals? If our serial Jacobi with many sweeps drove off-diagonals to ~1e-5-ish and Q ≈ diagonal-ish permutation... our local Q columns ARE ±numpy's columns (min|dot|=1.0). If golden tc0 was I (degenerate-eigenvalue numpy would output I), our Q ≈ dense — no. If tc0's A has DISTINCT eigenvalues, numpy V dense, ours dense ±: P1(Q=0) vs dense V: match count ≈ near-zero entries of V ~ small ✗ (observed 159!!). IMPOSSIBLE. So golden isn't dense V in the P1 slot... 159/256 matched with OURS = ZEROS means THE GOLDEN TENSOR HAS ≥159/256 ENTRIES ≈ 0. Whatever the mechanism, the JUDGE'S REFERENCE for tc0 contains ≥159 zeros among 256 elements. OR the metric zeroes-out contributions somehow.
+
+Hold on — maybe the judge compares our λ & Q CONCATENATED against [golden_w; golden_V] but with denominator 272... P2 pinned 256... hmm, but maybe judge compares DIFFERENT thing per-case... Let me instead consider: judge compares [w?; ...].
+
+Actually — what if the judge compares OUR Q against golden_V WHERE GOLDEN V WAS OBTAINED FROM **np.linalg.eigh on a matrix that is mostly ~0**, i.e., the judge mistakenly eigh's OUR OUTPUT-RECONSTRUCTION with λ=ours,Q=0... I already did: golden I → P1 match 240. Observed 159 ✗. What matches 159? I·0: matches 240 (off-diag). λ* vs 0: 0-1 matches. 240+0 = 240 (if denom 272: 0.882) ✗. What if compare [oursλ; oursQ] vs [golden_w; golden_V] with golden = eigh(Â), Â=A (normal): P1: oursQ=0 vs V_g dense: matches ≈ small + λ 16 ✓ match → (16 + small)/272 ≈ 0.06 ✗.
+
+What gives 159/16 ≈ 9.94 columns ≈ 10-ish? P1 ≈ P3 − 1?? (160−159). Coincidence? P2 = 149 = P3 − 11. Curious: P1 − P2 = 10 = exactly? Hmm 159 vs 149.
+
+What if golden tensor = [I; something]? e.g., judge's golden eigenvector tensor = V PLUS extra columns identity?? For n=16 V is square 16×16.
+
+What if judge compares our Q against golden V·S where S = sign matrix derived from... λ-related and judge evaluates "per element: |ours − golden| ≤ tol·(1+|λ|)"...
+
+Hmm, let me try to think about what has ~159/256 zeros and explains col-quantization for ours-Q and P4=240 with Q=ours λ=0:
+
+What if the compare is: **ours (λ;Q) vs golden (w;V) where golden_w = numpy but THE COMPARE MATCHES SORTED ABSERVED... ** no. Let me try: comparison vector = Q diag(λ) (n²) vs golden V diag(w) (n²), elementwise:
+- P3 (λ*, Q*): Δ_j col = Q_jλ_j − V_jw_j ≈ ±2|w_j V_j| for flipped columns (assuming |λ−w| tiny): mismatch iff 2|w_j V_ij| > tol for ANY... per-element: mismatch iff |2 w_j V_ij| > 5e-3 → depends on w_j and V_ij! For small |w_j| (tiny eigenvalues): columns MATCH TRIVIALLY (scaled small). For big |w_j|: mismatch elements where |w_j V_ij| big. tc0: pr=0.625 → 96 mismatch elements. If λ spectrum has, e.g., largest ~10: 2·w_j·V_ij vs 5e-3: need V_ij > 5e-3/(2w_j): for w_j ~ O(10): threshold 2.5e-4 → basically ALL 16 elements of that column mismatch (6 columns → 96) ✓ POSSIBLE with 16-multiples ✓!!
+- P5 (λ*, −Q): flipped columns swap match/mismatch *only if* both |2wV| > tol on matched columns and the "trivial match" columns (small w) stay matched: 96↔160 EXACT complement → consistent ONLY if for every column either ALL elements mismatch in both states... hmm: complementarity requires: for matching-col j (Q_j ≈ V_j): flipping sign: |−Q_jλ_j − V_jw_j| = |2 V_j w_j| must EXCEED tol for all 16 elements → need min_i 2|w_j V_ij| > 5e-3; and for previously mismatched col: |−(−V_j)λ_j − V_jn w_j| = |2V_jw_j·... wait ours flipped col j was Q_j = −V_j (mismatched): flip → Q_j = V_j → match (needs λ_j ≈ w_j and |Δ| small — but Δ = |λ_j V_ij − w_j sin... hmm this needs |λ_j − w_j|·V small ✓). And complement requires the previously-matching columns ALL have min 2|w_jV_ij| > tol. For tc0 with 10 matching columns → all 10 columns have |w_j| ≳ few×1e-2. Plausible ✓.
+- P4 (λ=0, Q*): ours F = Q·diag(0) = 0 vs golden V diag(w): matches where |w_j V_ij| ≤ 5e-3: with tc0 eigenvalues: how many columns have max_i |w_j V_ij| ≤ 5e-3?? That needs |w_j| ≤ 5e-3/(max_i|V_ij|) ~ |w_j| ≤ ~8e-3 — several small eigenvalues?? tc0 pr = 240/256 = 15 columns matched → 15 eigenvalues |w_j| ≤ ~8e-3?!?! For tc0 n=16 matrix to have 15 eigenvalues ≈ 0?? Only if tc0's matrix is rank-1-ish. Hmm — IS tc0 possibly a RANK-1-ish matrix?? e.g., A = u uᵀ (outer product)! THEN numpy eigh: 15 eigenvalues = 0 (well, LAPACK: numerically 0 within 1e-3?) and one eigenvalue = ‖u‖²!! WAIT but that contradicts the earlier fact: user said our v8 local sim mismatch 0.375 EXACTLY matching tc0's 1−pr — under small-eigenvalue-trivial-match theory, our Q's mismatch vs numpy on tc0's nonzero-eigenvalues only (1 column!) would be ≤16 elements → mismatch ≤ 16/256 = 0.0625 ≠ 0.375 ✗✗. Unless local sim vs numpy compared RAW columns regardless of w-scale... hmm, hold on: but fact 3: local sim: "λ 逐元素匹配 100%" implies tc0's eigenvalues (numpy) match ours within 5e-3-ish which for zero-eigenvalues trivially ✓ (0 vs 0). Fine.
+
+But WAIT: P4 under this theory: for TRIVIALLY matched columns (w_j tiny): ours Q_j (DENSE unit vector) vs golden V_j: |0 − w_jV_ij| = |w_j||V_ij| ≤ tol ✓ match regardless of Q! For the ONE big-λ column: |0 − w_jV_ij| = |w_jV_ij| ~ O(‖u‖²·V) big → mismatch those 16-or-fewer: observed mismatch EXACTLY 16 → that column's every element exceeds tol: |w_jV_ij| > 5e-3 ∀i: needs min_i|V_ij| ~ > 5e-3/w_j: for w_j = ‖u‖² random: V = u/‖u‖: |V_ij| = |u_i|/‖u‖: if u_i ≠ 0 strongly ∀i ✓ PLAUSIBLE!!
+- P1 (λ*, Q=0): ours F = 0 vs golden V diag(w): SAME AS P4!!! Predicted pr = 0.9375. OBSERVED 0.621!!! ✗✗✗ CONTRADICTION AGAIN!! Hmm!!! Unless Q=0 probe ALSO... wait P1 = λ ours + Q zeroed; F = Q diag(λ) = 0·λ = 0 SAME. So P1 ≡ P4 under Qdiag(λ)-compare. But observed 0.621 vs 0.9375 ✗. So compare isn't Qdiag(λ) either?!
+
+WAIT. Maybe compare = **diag(λ) Q^T?** i.e., rows scaled: (λ_i Q_ij): P4: λ=0 → 0 vs golden diag(w)Vᵀ: matches where |w_i V_ji| small: same as above by symmetry → P1 same ✗. Same contradiction.
+
+Hmm!! So compare-through-λ-scaling fails to separate P1/P4. And plain Q-compare fails to separate P3/P4. Only a NONLINEAR or REDISTRIBUTED compare could. What if compare = W = QΛQᵀ vs golden W_g = Vdiag(w)Vᵀ (= A): 
+- P1: W=0 → matches = |A_ij| ≤ tol count =? observed 159?? → A has 159 near-zero entries?? tc0 16×16 with 159 zeros = A almost diagonal?!! WAIT: if A is DIAGONAL (e.g., diag(1..16)): A has 0 off-diagonals: |A_ij| = 0 ≤ tol ✓ for 240 entries; diag: |A_ii − W_ii|: W=0 vs A_ii ≠ 0 ✗ 16 → pr = 240/256 = 0.9375 AGAIN not 159!!! ✗. Hmm hm.
+
+What if compare = (ours W vs golden) AND ALSO (ours λ vs golden w) combined into 272 with some NaN/masking... I keep failing. Let me flip: maybe our PROBES didn't do what we think: P4's "λ=0" probe might have ACCIDENTALLY also replaced Q — e.g., their harness code path "disable λ output" wrote λ=0 INTO THE SAME BUFFER used for Q?? or the probe submission recompiled with a flag that also skipped the final normalization/sign handling of Q (e.g., Q produced BEFORE final rotations
+[usage] {'prompt_tokens': 1571, 'completion_tokens': 20000, 'total_tokens': 21571, 'prompt_tokens_details': {'audio_tokens': 0, 'cached_tokens': 0, 'cache_write_tokens': 0}, 'completion_tokens_details': {'accepted_prediction_tokens': 0, 'audio_tokens': 0, 'reasoning_tokens': 20000, 'rejected_prediction_tokens': 0}}

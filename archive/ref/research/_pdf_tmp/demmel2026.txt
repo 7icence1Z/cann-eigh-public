@@ -1,0 +1,1410 @@
+                                                Minimizing the Arithmetic and Communication Complexity of
+                                                    Jacobi’s Method for Eigenvalues and Singular Values:
+                                                                Part One - Serial Algorithms
+                                                         James Demmel∗                 Hengrui Luo†             Ryan Schneider‡         Yifu Wang§
+arXiv:2506.03466v2 [math.NA] 18 Apr 2026
+
+
+
+
+                                                                                                    Abstract
+                                                      We analyze several versions of Jacobi’s method for the symmetric eigenvalue problem. Our goal is to
+                                                  reduce the asymptotic cost of the algorithm as much as possible, as measured by the number of arithmetic
+                                                  operations performed and associated (serial or parallel) communication, i.e., the amount of data moved
+                                                  between slow and fast memory or between processors in a network. The first half of this effort, which
+                                                  considers the serial setting, is presented here; this paper contains rigorous complexity bounds for a
+                                                  variety of serial Jacobi algorithms, built on both classic O(n3 ) matrix multiplication and fast, Strassen-
+                                                  like O(nω0 ) alternatives. In the classical case, we show that a blocked implementation of Jacobi’s method
+                                                  attains the communication lower bound for O(n3 ) matrix multiplication (and is therefore expected to be
+                                                  communication optimal among O(n3 ) eigensolvers). In the fast setting, we demonstrate that a recursive
+                                                  version of blocked Jacobi can go further, reaching essentially optimal complexity in both measures. We
+                                                  also derive analogous complexity bounds for (one-sided) Jacobi SVD algorithms. A forthcoming sequel
+                                                  to this paper will extend our complexity analysis to the parallel case.
+
+
+                                           1      Introduction
+                                           We study Jacobi’s method [47], the oldest known algorithm for solving the symmetric eigenvalue problem.
+                                           Starting from a (dense) symmetric matrix A ∈ Rn×n , Jacobi’s method applies a sequence of orthogonal
+                                           similarity transformations, each of which annihilates a pair, or collection, of off-diagonal entries of A (see
+                                           Section 2 for a precise description). In doing so, the algorithm gradually diagonalizes the input matrix,
+                                           producing a decomposition A = QDQT , where Q is an orthogonal eigenvector matrix and D is a diagonal
+                                           matrix containing the eigenvalues of A. Jacobi’s method, like other algorithms for the symmetric eigenprob-
+                                           lem, can also be used to compute the singular value decomposition (SVD) of an arbitrary real matrix [30,31],
+                                           recalling that the right singular vectors of G ∈ Rn×n diagonalize the symmetric matrix GT G. Throughout,
+                                           we restrict to real matrices for convenience; the analogous complex Hermitian case is a straightforward ex-
+                                           tension.
+                                               Alternatives to Jacobi’s method include approaches that reduce A to tridiagonal form and subsequently
+                                           diagonalize a tridiagonal matrix [15,26,27,62], power iterations [40], and highly-parallel spectral divide-and-
+                                           conquer algorithms [18, 39, 55, 59]. In spite of these more modern options, Jacobi’s method has endured,
+                                           in part because of its simplicity and in part because of its well-documented performance advantages [4, 60],
+                                           particularly the high relative accuracy it can achieve when applied to matrices with small eigenvalues (or
+                                           small singular values in the SVD case) [21, 30, 31]. In light of its continued relevance, we derive in this paper
+                                           rigorous complexity bounds for several versions of Jacobi’s method, which estimate associated arithmetic and
+                                           serial communication costs. In this context, arithmetic cost concerns the number of floating point operations
+                                               ∗ Department of EECS (Computer Science Division) and Department of Mathematics, University of California Berkeley
+                                               † Department of Statistics, Rice University
+                                               ‡ Department of Mathematics, University of California Berkeley
+                                               § Committee on Computational and Applied Mathematics, University of Chicago
+
+
+
+
+                                                                                                         1
+    Type          Algorithm           Source            Arithmetic            Communication                  Notes
+                                                                                        √
+ Tridiagonal        Classical        [10, 15, 27]           O(n3 )                O(n3 / M )
+ Reduction
+                       Fast              [62]           O(nω0 log(n))                Open
+
+ Divide-and-      QDWH-eig               [55]               O(n3 )                  Open
+  Conquer                                                                               √                Comm. optimal
+                 Randomized         [6, 11, 18, 59]    O(nω0 log2 (n))            O(n3 / M )
+                                                                                                       for general matrices
+                                                                                                          √
+                      Scalar         Section 2              O(n3 )                 O(n4 /M )                M ≤n<M
+                                                                                                                  √
+    Jacobi            Blocked        Section 3        O(n2 b + n3 bω0 −3 )          O(n3 /b)               b = O( M )
+                                                                                     3(1−f )+ω0 f
+                   Recursive         Section 4         O(n3(1−f )+ω0 f )        O( n M ω0 /2−1 )            0<f <1
+                                                                                      ω0
+    Other          Yau & Lu              [66]           O(nω0 log(n))            O( nM ω0log(n)
+                                                                                          /2−1 )         Computes eiA
+
+                Table 1: Complexity upper bounds for various (serial) symmetric eigensolvers.
+
+
+(flops) performed, while communication refers to the cost of moving data to/from fast memory of size M .
+    Importantly, diagonalizing a symmetric matrix A is at least as costly, in both arithmetic and communi-
+cation, as matrix multiplication.1 In the serial case, our baselines for arithmetic/communication complexity
+are therefore Ω(nω0 ) and Ω(nω0 /M ω0 /2−1 ), respectively, for 2 < ω0 ≤ 3.2 Here, the specific value of ω0 is
+determined by the matrix multiplication algorithm used by Jacobi. ω0 = 3 corresponds to classical dot-
+product-based matrix multiplication, for which the communication lower bound was proved by Hong and
+Kung [46], while 2 < ω0 < 3 designates the wide class of fast matrix multiplication algorithms [12]. For
+these, we focus specifically on Strassen-like options – i.e., those with recursive structure like that of Strassen’s
+O(nlog2 (7) ) routine [63], which exhibit stability [17] and can be formulated to attain the associated commu-
+nication lower bound [9, 58]. This includes the current fastest-known algorithms [1, 35].
+    Our goal throughout is to probe the limits of Jacobi’s method to reach these complexity bounds when
+built on both classical and fast matrix multiplication (hence, some results are stated in terms of n3 while
+others are in terms of nω0 ). In doing so, we place Jacobi’s method at the intersection of two concurrent efforts
+in numerical linear algebra, which aim to (stably) implement a variety of basic linear algebra computations
+with arithmetic complexity equal to that of matrix multiplication [16] while also deriving algorithms that
+minimize associated communication costs [5]. In the case of symmetric eigensolvers, these considerations go
+back at least to the late 80s (e.g., [66]).
+    We now summarize the complexity bounds derived in the remainder of the paper. Each one applies to a
+single sweep of Jacobi’s method – that is, one pass over all off-diagonal entries of A. Since the versions of
+Jacobi considered in this paper are guaranteed to converge (in a way made more precise later), these single-
+sweep results immediately yield complexity bounds for the full Jacobi procedure assuming convergence occurs
+after O(1) sweeps. This is a mild assumption, which we verify experimentally in Section 6. For a comparison
+with other solvers for the symmetric eigenproblem, see Table 1.
+    To the best of our knowledge, existing Jacobi algorithms either attain arithmetic or communication
+complexity lower bounds without a convergence guarantee [30, 31], or come with a convergence guarantee
+at a cost of sub-optimal complexity [29]. In this paper, we attain the best of both worlds, specifically by
+introducing tree-like recursion into the Jacobi algorithm. Our contributions can be described as follows:
+   1. In Section 2 we consider Jacobi’s method as originally introduced, which requires Θ(n3 ) arithmetic
+  1 See Appendix A.
+  2 We assume familiarity with standard big-O notation; see the end of this section for definitions.
+
+
+
+
+                                                              2
+                                                                                               √
+       operations and can be implemented with communication cost O(n4 /M ), assuming               M ≤ n < M . The
+       latter is provably optimal (see Theorem 1).
+    2. In Section 3, we demonstrate that by blocking Jacobi’s method we can decrease the arithmetic√complex-
+       ity to Θ(n2 b+n3 bω0 −3 ) for a parameter 0 < b < n/2 that defines the block size. When b = Θ( M ), this
+       version of Jacobi hits the communication lower bound for O(n3 ) matrix multiplication (see Theorem 2).
+    3. Section 4 presents a cache-oblivious, recursive version of the blocked algorithm, which is capable of
+       getting essentially optimal complexity, both in terms of arithmetic operations and serial communication.
+                                                                                 3(1−f )+ω0 f
+       In particular, we derive the respective bounds O(n3(1−f )+ω0 f ) and O( n M ω0 /2−1 ), where 0 < f < 1 is
+       the log block size. Taking f arbitrarily close to one yields near-optimal complexity O(nω0 ), albeit for
+       “galactically” large n.
+    4. In Section 5 we discuss one-sided Jacobi SVD algorithms, demonstrating that essentially all of our
+       complexity bounds extend to that setting as well.
+    Each of Sections 2–5 is structured as follows: after introducing a version of Jacobi’s method (or Jacobi
+SVD), we discuss convergence conditions and prove formal complexity bounds. We follow that in Section 6
+with a handful of numerical examples. Analogous complexity bounds for parallel versions of Jacobi’s method
+will be presented in a forthcoming “part two” to this work. Extending the improved accuracy of standard
+Jacobi – as established in [21] – to the versions of the algorithm presented here (and in part two) is an open
+problem left to future work.
+
+1.1     Notation and Conventions
+Throughout the paper, matrices are represented with bold letters, with A ∈ Rn×n assumed to be symmetric.
+|| · ||2 and || · ||F are the spectral and Frobenius norms, respectively, with κ2 (A) = ||A||2 ||A−1 ||2 the spectral
+norm condition number. Additionally, σmin (A) is the smallest singular value of A, while A† denotes the
+Moore-Penrose pseudoinverse. All complexity bounds are stated in standard big-O notation – i.e., if f (n) and
+g(n) are positive functions of n then f (n) = O(g(n)) if there exists a constant C > 0 such that f (n) ≤ Cg(n)
+for all n sufficiently large. Similarly, f (n) = Ω(g(n)) if C ′ g(n) ≤ f (n), again for n sufficiently large and
+C ′ > 0 a constant. We write f (n) = Θ(g(n)) if both f (n) = O(g(n)) and f (n) = Ω(g(n)) hold.
+
+
+2     Classical Jacobi
+We begin by considering the classical (i.e., scalar) version of Jacobi’s method, originally derived in [47] and
+presented below as Algorithm 1.
+    The heuristic behind this algorithm is fairly simple. Line 8 performs an orthogonal similarity transfor-
+mation on A, preserving its eigenvalues while zeroing out entries A(i, j) and A(j, i) simultaneously, thereby
+reducing the squared Frobenius norm of the matrix of off-diagonal entries of A by 2|A(i, j)|2 . Once these
+off-diagonal entries are sufficiently small, so that A approximately equals a diagonal matrix D, its diagonal
+entries can be taken as eigenvalue approximations. Moreover, line 9 maintains the orthogonality of Q and
+guarantees that the outputs satisfy A = QDQT – i.e., we obtain an approximate eigendecomposition of A.
+    In this approach, convergence to a diagonal matrix is typically quantified via the off-diagonal “norm”
+                                                      sX
+                                                                    2
+                                             Ξ(A) :=       |A(i, j)| .                                       (1)
+                                                         i̸=j
+
+
+As mentioned above, the inner-most loop of Algorithm 1 reduces Ξ(A)2 by 2|A(i, j)|2 for each (i, j) selected.
+The rate by which Ξ(A) decreases is usually measured against the number of sweeps performed by the algo-
+rithm, where one sweep corresponds to a pass over all off-diagonal entries of A (equivalently, one execution
+
+
+
+                                                         3
+Algorithm 1 Classical Jacobi for the Symmetric Eigenproblem
+Require: A ∈ Rn×n is symmetric
+Ensure: On output, A is an (approximately) diagonal matrix D containing the eigenvalues of A and Q is
+   an orthogonal matrix of (approximate) eigenvectors satisfying A = QDQT .
+
+ 1: function [Q, A] = Jacobi(A)
+ 2:    Q=I
+ 3:    repeat
+ 4:       for all off-diagonal entries (i, j) of A, i < j, in some order do
+ 5:          if |A(i, j)| is large enough then
+ 6:               Â = A([i, j], [i, j])              ▷ Â is the 2 × 2 submatrix of A in rows/columns i and j
+                                      T
+ 7:               Let Â = Q̂D̂Q̂ be the eigendecomposition of Â
+                                                    T
+ 8:               Multiply rows i and j of A by Q̂ and columns i and j by Q̂
+ 9:               Multiply columns i and j of Q by Q̂
+10:           end if
+11:       end for
+12:    until all off-diagonal entries of A are small enough
+13: end function
+
+
+
+
+of the loop beginning at Line 3).3 Importantly, a guarantee that Ξ(A) converges to zero does not imply that
+A approaches a fixed diagonal matrix, only that it becomes diagonal as the number of sweeps increases.
+    The matrix Q̂ in line 7 can be obtained cheaply, either by calling the specialized routine slaev2 in
+LAPACK [2] or, as in Jacobi’s original work, by setting
+                                                                
+                                                 cos(θ) − sin(θ)
+                                         Q̂ =                                                           (2)
+                                                 sin(θ) cos(θ)
+
+for an angle θ satisfying
+                                                A(i, i) − A(j, j)   Â(1, 1) − Â(2, 2)
+                                   cot(2θ) =                      =                     .                  (3)
+                                                    2A(i, j)             2Â(1, 2)
+Other aspects of Algorithm 1 can be varied as well, including the order in which off-diagonal entries are
+zeroed out and how “large enough” and “small enough” are defined in lines 5 and 12, respectively. There is a
+significant amount of work in the literature discussing the impact of these choices on convergence rate [36,53]
+and final accuracy [19, 21, 30, 31].
+    The simplest way to guarantee convergence for Algorithm 1, indeed the way it was originally posed
+in [47], is to zero out the largest off-diagonal entry of A at each step. In practice, a max-off-diagonal
+ordering is usually prohibitively expensive, as the largest entry would (necessarily) need to be updated after
+each iteration. Instead, cyclic orderings – which can attain the same convergence rate without tracking a
+largest entry (see the references below) – are the standard. As an example, one we will return to throughout,
+the column-cyclic ordering cycles (within each sweep) through above-diagonal indices (ik , jk ) with ik < jk
+according to                         
+                                     (ik + 1, jk ) ik < jk − 1, jk ≤ n
+                                     
+                     (ik+1 , jk+1 ) = (1, jk + 1) ik = jk − 1, jk ≤ n − 1      k = 0, 1, . . .              (4)
+                                     
+                                      (1, 2)        ik = n − 1, jk = n
+                                     
+
+beginning with (i0 , j0 ) = (1, 2). For a discussion of alternative cyclic orderings see [61]. Importantly,
+convergence with respect to (4) immediately implies convergence with respect to any other equivalent cyclic
+ordering (see [29, Remark 2.3]).
+  3 Sweeps are sometimes called “segments” in earlier literature – e.g., [44].
+
+
+
+
+                                                               4
+    Rigorous convergence results for so called cyclic Jacobi algorithms originate with Forsythe and Henrici
+[36, 44], who demonstrated that a version of Algorithm 1 that chooses off-diagonal entries according to (4)
+and computes Q̂ via (2) will converge – even omitting the check in line 5 – provided the rotation angles θ are
+bounded away from π/2. In practice, failure is quite rare even when this requirement is not satisfied.4 In fact,
+simply selecting off-diagonal entries randomly is sufficient to guarantee convergence with high probability,
+regardless of how Q̂ is constructed, as shown below.
+
+Proposition 1 If in line 4 of Algorithm 1 off-diagonal entries are selected uniformly at random (with or
+without replacement) then Ξ(A) → 0 almost surely as the number of sweeps goes to infinity.
+
+Proof: Let L be the limit of Ξ(A) as the number of sweeps goes to infinity.5 Since Ξ(A) cannot increase,
+we always have Ξ(A) ≥ L . Suppose now L ̸= 0. In this case,
+                                                                   2L2
+                                                 Ξ(A) − L <                                                             (5)
+                                                                 n(n − 1)
+beyond a certain point in the algorithm. At the start of each sweep beyond this point, A is guaranteed to
+                                              L2
+have an off-diagonal entry with A(i, j)2 ≥ n(n−1) , a consequence of the lower bound Ξ(A) ≥ L. Selecting
+such an entry as the first to be zeroed out, which occurs with probability at least 2/(n(n − 1)), will cause
+Ξ(A) to fall below L. This implies a contradiction almost surely as the number of sweeps goes to infinity. 2
+
+    We turn now to complexity bounds for Algorithm 1. First, we note that one sweep through all the
+off-diagonal entries of A costs Θ(n3 ) flops. We next derive a lower bound on the serial communication
+cost, assuming that the only freedom we have is the order in which off-diagonal entries of A are chosen in
+line 4 (in particular leaving blocking/recursion to the subsequent sections).
+                                                                        √     Theorem 1 implies that, while
+we can avoid some communication, we cannot attain our goal of Ω(n3 / M ). Its proof applies an argument
+analogous to, but simpler than, the one used to analyze matrix multiplication in [7].
+
+Theorem 1 Let W (n) denote the √    serial communication complexity of one sweep of Algorithm 1. If M is the
+size of available fast memory and M ≤ n < M then W (n) = Ω(n4 /M ). This lower bound can be attained
+with a specific choice of ordering in line 4.
+
+Proof: We start by observing that one execution of lines 6-8 does Θ(n) flops on 2n entries of A (taking
+advantage√ of symmetry). Next, we note that k ≤ n consecutive executions of lines 6-8 must necessarily access
+at least k different rows and/or columns of A. This fact is based on the simple geometric√observation
+(simpler than Loomis-Whitney in [7]) that k different lattice points (i, j) must have at least k different
+values of i and j.6 In other words, as long as we are √   restricted to changing the order in which off-diagonal
+entries of A are zeroed out, and M > n so we can fit k = ⌈M/n⌉ rows or columns of A into fast memory,
+we can perform O(kn) = O(M 2 /n) flops on this submatrix data. Following the proof of [7, Theorem 2.2], we
+can divide the instruction stream executing Algorithm 1 into segments each containing M reads and writes
+between fast and slow memory, during which O(M ) entries of A are available for execution. Since we need to
+do Θ(n3 ) flops per sweep, this requires Ω(n3 /(M 2 /n)) = Ω(n4 /M 2 ) segments, or Ω(n4 /M 2 · M ) = Ω(n4 /M )
+reads and writes in total.
+    This “restricted” lower bound is attainable by updating all the (i, j) pairs in an appropriate “blocked”
+order. Specifically, take the upper triangle of (i, j) pairs with 1 ≤ i < j ≤ n and break it into squares7 of size
+O(M/n) × O(M/n). In this case, we can execute each block completely before handling the next one. This
+requires O(M ) memory by construction (the cost of reading in the corresponding rows/columns) letting us
+do O((M/n)2 n) = O(M 2 /n) flops on O(M ) data, attaining the communication lower bound. 2
+   4 Forsythe and Henrici provide a handful of 3 × 3 failure examples, though they are fairly contrived. Larger examples for
+
+general cyclic orderings can be found in [42].
+   5 Note that this limit always exists since Ξ(A) is non-increasing and bounded from below.
+   6 If n is the number of different values of i, and n the number of different values of j, we want to minimize max(n , n )
+         i                                              j                                                             i   j
+subject to ni · nj ≥ k.
+   7 For diagonal blocks, we assume that they take upper triangular forms – i.e., we have triangles on the diagonal.
+
+
+
+
+                                                             5
+                                                        √              √
+    Note that this bound exceeds the conjectured Ω(n3 /√ M ) as long as M ≤ n – i.e., when the entire
+matrix does not fit in fast memory. Nevertheless, when M ≤ n < M , the communication-optimal version
+of Algorithm 1, guaranteed by Theorem 1, improves on a naive implementation, which communicates O(n3 )
+words. When M < n, so not even one row or column fits in fast memory, both versions communicate O(n3 )
+words.
+
+
+3     Block Jacobi
+The first tool at our disposal to improve these complexity bounds is blocking – i.e., modifying Algorithm 1
+so that b × b off-diagonal blocks are zeroed out for some 2b < n. The innermost loop of such a blocked
+Jacobi algorithm, presented here as Algorithm 2, diagonalizes a 2b × 2b symmetric matrix at each step. In
+this context, each sweep corresponds to a pass over all off-diagonal blocks of A, with convergence again
+measured by Ξ(A). Like the classical algorithm, blocked versions of Jacobi’s method have a rich history in
+the literature (see e.g., [29, 43, 61, 65]).
+
+Algorithm 2 Block Jacobi for the Symmetric Eigenproblem
+Require: A ∈ Rn×n is symmetric and partitioned as follows (for block size b that divides n):
+
+                      AIJ = A((I − 1)b + 1 : Ib, (J − 1)b + 1 : Jb)   for   1 ≤ I, J ≤ n/b.
+
+Ensure: On output, A is an (approximately) diagonal matrix D containing the eigenvalues of A and Q is
+   an orthogonal matrix of (approximate) eigenvectors satisfying A = QDQT .
+
+ 1: function [Q, A] = Block Jacobi(A)
+ 2:    Q=I
+ 3:    repeat
+ 4:       for all off-diagonal blocks (I, J) of A, I < J, in some order, do
+ 5:           Â = A([I, J], [I, J])               ▷ Â = 2b × 2b submatrix of A in block rows/cols I and J
+ 6:           if Â is far enough from diagonal then
+ 7:               Let Â = Q̂D̂Q̂T be an (approximate) eigendecomposition of Â
+                                                        
+ 8:               Q̂1 = Q̂(1 : b, 1 : 2b)               
+ 9:               [P, L, U] = Recursive LUPP(Q̂T1 )         Optional
+                  Q̂ = Q̂PT
+                                                        
+10:
+
+11:               Multiply block rows I and J of A by Q̂T
+12:               Multiply block columns I and J of A by Q̂
+13:               Multiply block columns I and J of Q by Q̂
+14:           end if
+15:       end for
+16:    until all off-diagonal entries of A are small enough
+17: end function
+
+
+
+
+Remark 1 In the blocked setting, fully diagonalizing each submatrix Â is not strictly required to reduce
+Ξ(A). Saad [57], for example, states a version of Algorithm 2 that block diagonalizes Â at each step. The
+upshot of this approach is that the corresponding Q̂ – obtained by solving a Riccati-type equation – exhibits
+additional structure, which can be leveraged to more efficiently handle the subsequent block multiplications.
+An even coarser approximate diagonalization, e.g., obtained from a single sweep of Algorithm 1, can also be
+used in line 7, though this may affect convergence rate.
+
+
+
+                                                     6
+    As in scalar Jacobi, the order in which off-diagonal blocks are chosen in line 4 may be done dynamically
+(e.g., by selecting the block with the largest Frobenius norm), cyclically (extending (4) to block indices), or
+randomly. Cyclic orderings are again the most popular choice [29, 37, 61], in part due to their simplicity but
+also, as in the proof of Theorem 1, because they can reduce communication.
+    Regardless of the ordering used, we again need to be mindful of convergence, as a naive implementation
+of blocked Jacobi – like its scalar counterpart – may fail (in the sense that Ξ(A) may not converge to zero).
+The first global convergence results for blocked Jacobi were derived by Drmač [29], who showed Ξ(A) → 0
+under two conditions:
+  1. Off-diagonal blocks are chosen in a column/row-cyclic fashion.
+  2. The smallest singular value of the upper left b × b block of each 2b × 2b rotation matrix Q̂ is bounded
+     away from zero.
+In essence, these conditions generalize the convergence requirement for the scalar algorithm derived by
+Forsythe and Henrici [36].
+    To attain the singular value bound necessary for convergence, we permute the columns of Q̂ in line 10
+of Algorithm 2. The corresponding permutation matrix is obtained from a PLU factorization Q̂T1 = PT LU,
+where Q̂1 ∈ Rb×2b contains the first b rows of the block rotation Q̂, L ∈ R2b×b is unit lower trapezoidal,
+and U ∈ Rb×b is upper triangular. When this LU decomposition is obtained with partial pivoting (referred
+to here as LUPP), the sub-diagonal (i > j) entries of L satisfy |Lij | ≤ 1. This observation alone implies
+a singular value bound on the upper left b × b block of Q̂PT , which is stated below as Lemma 1. Since
+Drmač’s proof of convergence for blocked, cyclic Jacobi [29, Theorem 2.7] depends only on the existence of
+a lower bound like this one, Lemma 1 immediately guarantees convergence for a version of Algorithm 2 that
+executes lines 8-10 and runs through off-diagonal blocks according to a column-cyclic ordering (4). We also
+note that this lemma easily extends to unitary Q, thereby implying convergence for an analogous version of
+blocked Jacobi for Hermitian matrices.
+
+Lemma 1 Let Q ∈ R2b×2b be an orthogonal matrix with leading rows Q1 ∈ Rb×2b . Suppose that QT1 =
+PT LU is a PLU decomposition computed with partial pivoting. If Qe 11 is the upper left b × b block of QPT
+then                                       √ 
+                                 e 11 ) ≥ 3 2 (3b2 + b)(4b + 6b − 1) −1/2 .
+                                                                     
+                           σmin (Q
+
+                                                  e 11 = UT LT and therefore σmin (Q
+Proof: If L1 ∈ Rb×b is the upper block of L, then Q          1
+                                                                                   e 11 ) ≥ σmin (U)σmin (L1 ).
+Since the columns of QT1 are orthonormal, the decomposition QT1 = PT LU implies U−1 = Q1 PT L. Hence,
+||U−1 ||2 = ||Q1 PT L||2 ≤ ||L||2 and we have
+
+                                              e 11 ) ≥ ||L||−1 σmin (L1 ).
+                                        σmin (Q                                                            (6)
+                                                            2
+
+The bound now follows from ||L||2 ≤ √12 (3b2 + b)1/2 and ||L−1          1 b
+                                                               1 ||2 ≤ 3 (4 + 6b − 1)
+                                                                                     1/2
+                                                                                         , both of which can
+be obtained by passing to the Frobenius norm and using the fact that L1 and L are unit lower triangu-
+lar/trapezoidal with |Lij | ≤ 1 for i > j. The bound on ||L−1
+                                                           1 ||2 requires computing the Frobenius norm of a
+matrix whose entries are powers of two; see [51, Chapter 6] for the details. 2
+
+    This is the first work to propose using LUPP to guarantee convergence in blocked Jacobi. In short, this
+is due to our focus on asymptotic complexity, as LUPP can be done with only O(nω0 ) flops if implemented
+recursively (see [64] and [16, Section 4.2]). This is in contrast to alternatives like column-pivoted QR – the
+choice of Drmač in [29] – which are much more expensive. We discuss this further in Remark 2 at the end
+of this section. For completeness, we also provide pseudocode for the version of LUPP that achieves optimal
+arithmetic complexity in Appendix C.
+    As in the scalar case, failure modes for blocked Jacobi are rare. Consequently, it is typically not worth
+executing lines 8-10 of Algorithm 2 on every submatrix. Instead, LUPP should be invoked only if it appears
+that Ξ(A) is stagnating. Alternatively, extending Proposition 1 to the blocked setting, simply selecting
+
+
+                                                        7
+off-diagonal blocks in random order should guarantee convergence with high probability.
+We are now ready to derive complexity bounds for Algorithm 2, √ all of which apply whether or not the call
+to recursive LUPP is executed. We assume here that b = O( M ) – i.e., the usual “block fits in cache”
+condition.
+Theorem 2 Let F (n) and W (n) denote, respectively, the arithmetic and (serial) communication complexi-
+ties of one sweep of Algorithm 2 under the following conditions:
+  1. O(nω0 ) matrix multiplication is used.
+            √
+  2. b = O( M ) is chosen so that lines 7-10 can take place entirely in fast memory of size M .
+                                                                                     √             √
+Then F (n) = Θ(n2 b + n3 bω0 −3 ) and W (n) = O(n3 /b). In particular, W (n) = O(n3 / M ) if b = Θ( M ).
+Proof: We start with a straightforward flop count. For each block pair (I, J), Algorithm 2 requires Θ(b3 )
+flops to compute Q̂ (including the optional call to LUPP) and an additional Θ(nbω0 −1 ) flops for the subse-
+quent block row/column multiplications. Since there are Θ(n2 /b2 ) block pairs in total, we conclude that the
+arithmetic cost of one sweep of Algorithm 2 is Θ(n2 b + n3 bω0 −3 ).
+    For communication, we note that line 5 requires reading in O(b2 ) entries of A, after which the subse-
+quent diagonalization and (optional) LUPP factorization can be done without any additional communication
+(thanks to our choice of b). The final block multiplications in lines 11-13 can then be executed by reading
+                                                                    n
+in one 2b × 2b block of A or Q at a time, which amounts to O(⌈ 2b     ⌉(2b)2 ) = O(nb) total reads. Hence, each
+sweep of Algorithm 2 has communication cost
+                                        l m              
+                                           n 2 2
+                                                 b + nb = O(n3 /b),
+                                                        
+                                      O                                                                     (7)
+                                           b
+which completes the proof. 2
+
+    Note that our communication
+                             √      bound for Algorithm 2 does not depend on ω0 . This is consequence of
+the fact that, when b = O( M ), communication is dominated by the cost of reading in blocks of A and
+Q in lines 11-13, which is independent of the matrix multiplication routine used to execute them. The
+arithmetic complexity, on the other hand, does depend on ω0 , though F (n) can only be sub-O(n3 ) if b is a
+small power of n. Even then, the bound from Theorem 2 can never beat Θ(n2.5 ) for any√2 < ω0 < 3, and
+                                                                                 √ b = O( M ). In this way,
+of course allowing b to scale with n will eventually run up against the assumption
+Algorithm 2 cannot√reach optimal complexity, though it does attain the O(n3 / M ) communication lower
+bound when b = Θ( M ).
+Remark 2 Following Drmač [29], QRCP can be used in place of LUPP in Algorithm 2 as follows: (1) com-
+pute a column-pivoted QR decomposition of Q̂1 in line 9 and (2) allow the resulting permutation matrix to
+take the place of PT in line 10. Drmač provides a counterpart to Lemma 1 for this procedure [29, Lemma
+2.2], which implies convergence for versions of block Jacobi that incorporate it. Nevertheless, QRCP is
+expensive. In contrast to LUPP, it cannot be implemented with O(nω0 ) arithmetic complexity and is typ-
+ically communication intensive (with pivots chosen by column norm). Communication-avoidant versions
+can attain the communication lower bound of O(n3 ) matrix multiplication [23, 33] – which will be relevant
+for the next section – but they are nontrivial to implement and may require additional flops. Reducing
+both arithmetic and communication in QRCP typically requires limiting the number of columns it consid-
+ers [3, 32, 34], though such algorithms are primarily relevant for matrices much wider than b × 2b. Finally,
+we note that while stronger rank-revealing guarantees for QRCP-based algorithms (for example [41]) imply
+tighter singular value bounds than Lemma 1, they have no bearing on single-sweep complexity.
+    Alternatives to deterministic pivoting methods like QRCP/LUPP include algorithms that randomly
+sample the columns of Q̂(1 : b, 1 : 2b) – e.g;., via leverage score sampling [52] or a determinental point
+process [50] – and re-organize Q̂ accordingly, that is, by shuffling the corresponding columns of Q̂ to the
+“front” of the matrix. While there are promising theoretical results for these sampling techniques (see for
+example [28] [54, Chapter 6] [56]) neither comes with a guarantee of convergence and may be even more
+costly than QRCP.
+
+
+                                                      8
+Algorithm 3 Recursive Jacobi for the Symmetric Eigenproblem
+Require: A ∈ Rn×n is symmetric and partitioned as follows for log block size 0 < f < 1:
+
+                 AIJ = A((I − 1)b + 1 : Ib, (J − 1)b + 1 : Jb)    for   b = nf , 1 ≤ I, J ≤ n1−f .
+
+Ensure: On output, A is an (approximately) diagonal matrix D containing the eigenvalues of A and Q is
+   an orthogonal matrix of (approximate) eigenvectors satisfying A = QDQT .
+
+ 1: function [Q, A] = Recursive Jacobi(A,f )
+ 2:    Q=I
+ 3:    if n is small enough (less than nthreshold ) or 2b ≥ n then
+ 4:        Solve directly: A = QDQT ; A = D                                                      ▷ Base case
+ 5:    else
+ 6:        repeat
+ 7:            for all off-diagonal blocks (I, J) of A, I < J, in some order, do
+ 8:               Â = A([I, J], [I, J])        ▷ Â = the 2b × 2b submatrix of A in block rows/cols I and J
+ 9:               if Â is far enough from diagonal then
+10:                    [Q̂, Â] = Recursive Jacobi(Â,f )
+                                                             
+11:                    Q̂1 = Q̂(1 : b, 1 : 2b)               
+12:                    [P, ∼, ∼] = Recursive LUPP(Q̂T1 )         Optional
+                       Q̂ = Q̂PT
+                                                             
+13:
+
+14:                    Multiply block rows I and J of A by Q̂T
+15:                    Multiply block columns I and J of A by Q̂
+16:                    Multiply block columns I and J of Q by Q̂
+17:               end if
+18:            end for
+19:        until all off-diagonal entries of A are small enough
+20:    end if
+21: end function
+
+
+
+
+4     Recursive Jacobi
+As a final push toward optimal complexity, we consider in this section a recursive version of Jacobi’s method
+(Algorithm 3). Here, we allow blocked Jacobi to call itself recursively on each block subproblem Â, only
+defaulting to direct diagonalization once the problem size falls below a certain threshold, which depends on
+the fast memory size M . This approach is rooted in the observations from the previous section. We saw in
+the standard blocked case that the cumulative cost of block multiplications/LUPP factorizations could be
+pushed closer to O(nω0 ) by increasing the block size; by calling Algorithm 2 recursively, we can reap this
+benefit while eschewing the need to diagonalize a large matrix directly. For simplicity, the blocking strategy
+in Algorithm 3 is also defined recursively, at each level setting the block size b = nf for 0 < f < 1 the
+log block size, which remains constant through the recursion. In practice, holding f constant is not strictly
+required, as we discuss in more detail below.
+    Once again, LUPP is included in Algorithm 3 to guarantee convergence. This can be shown easily
+by bootstrapping the proof of convergence in the blocked case (see Proposition 2). Note that the practical
+considerations from the previous section again apply here: failure cases are rare, so LUPP should realistically
+be employed only when Ξ(A) fails to decrease sufficiently.
+
+Proposition 2 If each sweep of Algorithm 3 works through off-diagonal blocks according to the column-cyclic
+ordering (4) and executes the optional pivoting step (lines 11-13), then it converges for any symmetric input
+
+
+                                                      9
+matrix A ∈ Rn×n .
+
+Proof: Let k be the number of recursive steps performed by Algorithm 3. We prove convergence for any
+value of k inductively. The base case k = 1 corresponds to standard blocked Jacobi from Section 3, and
+follows from [29, Theorem 2.7] and Lemma 1. Suppose now k > 1. At the highest level, Algorithm 3 calls
+itself on 2b × 2b submatrices Â. By our induction hypothesis we can assume that each of these calls is
+successful and in particular that Ξ(Â) is reduced by a multiplicative factor 0 < ρ < 1. Since Drmač’s proof
+of convergence in the blocked case requires only this characterization of approximate diagonalization, we can
+simply repeat his argument to obtain Ξ(A) → 0, where executing lines 11-13 at the highest level ensures
+convergence via Lemma 1. 2
+
+    We now present complexity bounds for Algorithm 3, which – as in the previous section – apply whether
+or not the optional calls to (fast) LUPP are made. This result should be parsed carefully, as its conditions
+highlight some of the subtleties of constructing a recursive algorithm. First, we note that the log block size
+f cannot be chosen completely arbitrarily; if f is too close to one, the blocking parameter b may be too
+large, prompting the algorithm to repeatedly call itself on the input matrix A. Going further, even if the
+problem size shrinks initially it may stagnate before reaching the threshold for direct diagonalization. The
+second condition of Theorem 3 ensures that neither occurs.
+
+Theorem 3 Let F (n) and W (n) denote, respectively, the arithmetic and (serial) communication complexi-
+ties of one sweep of Algorithm 3 under the following conditions:
+  1. O(nω0 ) matrix multiplication is used.
+                                                                                                          p
+  2. 0 < f < 1 and nthreshold are constants satisfying (1 − f )−1 < log2 (nthreshold ) and nthreshold ≤    M/2
+     for M the size of available fast memory.
+                                               3(1−f )+ω f 
+                                                         0
+Then F (n) = O n3(1−f )+ω0 f and W (n) = O n M ω0 /2−1 .
+                             
+
+
+Proof: We start with arithmetic complexity, noting the following for one sweep of Algorithm 3:
+  1. Line 10 costs F (2b) = F (2nf ) flops by the inductive definition of F .
+  2. Recalling the discussion in Section 3, lines 11-13 require O((2b)ω0 ) = O(nω0 f ) flops.
+                                       n
+  3. If we implement line 14 by doing 2b      2b × 2b matrix multiplications, it will cost
+                                         l n m           
+                                                  · (2b)ω0 = O n1−f +ω0 f
+                                                                           
+                                       O                                                                     (8)
+                                             2b
+     flops. We can do the same in lines 15 and 16.
+                                                                             
+                                                                                2
+  4. In total, lines 11-16 contribute O n3(1−f )+ω0 f flops, as there are O nb
+                                                      
+                                                                                    = O(n2−2f ) blocks to
+                                                n                 
+     iterate through, each of which requires O b · (2b)ω0 + (2b)ω0 operations. Hence the total cost is
+                             l m 
+                                n 2      l n m                                  
+                           O          ·O        · (2b)ω0 + (2b)ω0 = O n3(1−f )+ω0 f .                 (9)
+                                b           2b
+
+  5. Combining the preceding items, the total arithmetic cost for each sweep (i.e., lines 6-19) is
+
+                                    F (n) = O(n3(1−f )+ω0 f ) + O(n2−2f )F (2nf ).                          (10)
+
+  6. The exponent of the first term in (10) satisfies ω0 = ω0 (1 − f ) + ω0 f < 3(1 − f ) + ω0 f ≤ 3. To approach
+     O(nω0 ) we therefore want f → 1. At the same time f cannot be so close to one that 2nf is actually
+     larger than n. In particular we need n1−f > 2, which is implied by (1 − f )−1 < log2 (nthreshold ) since
+     nthreshold ≪ n.
+
+
+                                                      10
+   We now sum (10) recursively. Moving one level deeper yields
+                                              h                                                    i
+         F (n) = O(n3(1−f )+ω0 f ) + O(n2−2f ) O((2nf )3(1−f )+ω0 f ) + O((2nf )2−2f )F (2(2nf )f )
+                                                                                   2                           2                  2
+                                                                                                                                          (11)
+               = O(n3(1−f )+ω0 f ) + O(23(1−f )+ω0 f n2+f −(3−ω0 )f ) + O(22−2f n2−2f )F (21+f nf ).
+                                                                                 Pk
+Going an additional k steps down, and letting αf = 3(1 − f ) + ω0 f and Sk = i=1 f i , we have
+                                                k
+                                                                                          j+1
+                                                                                                −(3−ω0 )f j+2
+                                                X
+                        F (n) = O(nαf ) +             O(22j+αf +(1−(3−ω0 )f )Sj n2+f                               )
+                                                j=0                                                                                       (12)
+                                                                             k+2                    k+2
+                                              + O(22(k+1)−2Sk+1 n2−2f              )F (21+Sk+1 nf         ).
+Each term in this sum represents the number of flops required to handle block multiplications on problems
+                j+1
+of size 21+Sj nf . Note that k = 0 recovers (11).
+    To simplify this expression, we note that
+            2 + f j+2 − (3 − ω0 )f j+3 = [2 + f j+1 − (3 − ω0 )f j+2 ] − [f j+1 (1 − f )(1 − (3 − ω0 )f )]                                (13)
+where f j+1 (1 − f )(1 − (3 − ω0 )f ) > 0 since 0 < f < 1. In other words, the powers of n in the sum of (12) are
+decreasing in j. At the same time, treating f as a constant so that 2Sj = O(1), the corresponding powers of
+two satisfy
+                                            22j+αf +(1−(3−ω0 )f )Sj = O(4j ).                                (14)
+Together, these observations allow us to bound (12) as
+                                  k
+                                  X                             2                                 k+2                        k+2
+           F (n) = O(nαf ) +             O(4j n2+f −(3−ω0 )f ) + O(22(k+1)−2Sk+1 n2−2f                  )F (21+Sk+1 nf                )
+                                   j=0                                                                                                    (15)
+                                                            2                               k+2                        k+2
+                 = O(nαf ) + O(4k n2+f −(3−ω0 )f ) + O(22(k+1)−2Sk+1 n2−2f                        )F (21+Sk+1 nf             ).
+Assuming that Algorithm 3 defaults to direct diagonalization after k + 1 recursive steps, equivalently that
+           k+2                                     k+2
+21+Sk+1 nf     ≤ nthreshold , we have F (21+Sk+1 nf ) ≲ O(n3threshold ) = O(1), which implies a final, non-
+recursive bound                                            2                        k+2
+                     F (n) = O(nαf ) + O(4k n2+f −(3−ω0 )f ) + O(22(k+1)−2Sk+1 n2−2f )
+                                                           2
+                                                                                                       (16)
+                            = O(nαf ) + O(4k n2+f −(3−ω0 )f ).
+                                                                                          k+2
+   One question remains: how large must k be to guarantee 21+Sk+1 nf                            ≤ nthreshold ? We have:
+                                                    k+1
+                        k+2                         X
+           21+Sk+1 nf         ≤ nthreshold ⇐⇒               f i + log2 (n)f k+2 ≤ log2 (nthreshold )
+                                                      i=0
+                                                 1 − f k+2                                                                                (17)
+                                              ⇐⇒            + log2 (n)f k+2 ≤ log2 (nthreshold )
+                                                    1−f
+                                              ⇐⇒ f k+2 [(1 − f ) log2 (n) − 1] ≤ (1 − f ) log2 (nthreshold ) − 1.
+Since our restriction on f and nthreshold ensures that both (1 − f ) log2 (n) − 1 and (1 − f ) log2 (nthreshold ) − 1
+are positive, (17) is equivalent to
+                                                       (1 − f ) log2 (nthreshold ) − 1
+                                             f k+2 ≤                                   .                                                  (18)
+                                                           (1 − f ) log2 (n) − 1
+Hence, it is sufficient to take
+                              log2 ((1 − f ) log2 (n) − 1) − log2 ((1 − f ) log2 (nthreshold ) − 1)
+                     k≥                                                                             − 2,                                  (19)
+                                                           log2 (1/f )
+
+                                                                    11
+meaning we can assume k is at most log2 ((1−f  ) log2 (n))
+                                         log2 (1/f )       plus a constant. We can now bound 4k asymptotically
+as                                                      2/ log2 (1/f )
+                                                                                                  2/ log2 (1/f )
+                       4k ≲ 2log2 ((1−f ) log2 (n))                        = [(1 − f ) log2 (n)]                   .         (20)
+                                                                                            2
+In other words, 4k is at most polylogarithmic in n. Since n2+f −(3−ω0 )f is a (constant) power of n smaller
+than nαf , specifically
+                                              2
+                                n2+f −(3−ω0 )f · n−αf = n−(1−f )(1−(3−ω0 )f )                         (21)
+                                                      2
+this suffices to show that O(4k n2+f −(3−ω0 )f ) is dominated by O(nαf ) as n → ∞.
+    Since both Strassen-like matrix multiplication and fast, recursive LUPP (as formulated in [16]) attain
+communication lower bounds for their respective operations, extending this analysis to W (n) is straightfor-
+ward. In particular, the communication cost associated with a single 2b × 2b matrix multiplication or a call
+                    ω0             f ω0
+to LUPP is Θ( M ωb0 /2−1 ) = Θ( Mnω0 /2−1 ) (see [9] for the details). This implies a communication analog of (10):
+
+                                                      n3(1−f )+ω0 f
+                                                                      
+                                   W (n) = O                               + O(n2−2f )W (2nf ).                              (22)
+                                                       M ω0 /2−1
+
+We can now simply repeat the pargument given above, noting that the base case can be handled entirely in
+fast memory since nthreshold ≤ M/2. 2
+
+    Theorem 3 implies that Algorithm 3 can reach near-optimal complexity in both arithmetic and com-
+munication. It should be noted that the constants suppressed in these bounds are dependent on both f
+and the fast matrix multiplication routine used. In particular, to apply (14) we absorbed the constant
+2αf +(1−(3−ω0 )f )Sj , where
+
+                                                                                                 f    3 + (ω0 − 5)f
+            αf + (1 − (3 − ω0 )f )Sj ≤ 3(1 − f ) + ω0 f + (1 − (3 − ω0 )f ) ·                       =               .        (23)
+                                                                                                1−f       1−f
+In this sense, the algorithm is “galactic;” that is, for fixed ω0 the hidden constant has exponential dependence
+on (1 − f )−1 .
+
+Remark 3 Note that if QRCP replaces LUPP in Algorithm 3 then lines 11-13 require O((2b)3 ) = O(n3f )
+flops and (9) becomes O(n3(1−f )+ω0 f + n2+f ), which grows to O(n3 ) as f → 1. In this way, QRCP pre-
+vents recursive Jacobi from reaching optimal complexity. Indeed, like the non-recursive blocked algorithm,
+n3(1−f )+ω0 f + n2+f is always at least n2.5 .
+
+The relegation to near-optimal complexity in Theorem 3 is a consequence of the condition (1 − f )−1 <
+log2 (nthreshold ), which places a restriction on how far we can reduce 3(1 − f ) + ω0 f . When nthreshold is
+relatively small, which recall depends on the available fast memory M , this may be fairly limiting. In
+practice, it can be relaxed by allowing f to vary through the recursion – for example by taking a sequence
+of log block sizes f1 ≥ f2 ≥ · · · , where at recursive step i (with i = 1 corresponding to the highest level) the
+algorithm works with fi but passes fi+1 in its recursive calls. Setting fi = f for all i recovers Algorithm 3.
+    Repeating the analysis above, and reusing the notation αf = 3(1 − f ) + ω0 f , we can easily compute the
+arithmetic complexity F (n) for such a formulation of recursive Jacobi:
+
+           F (n) = O(n3(1−f1 )+ω0 f1 ) + O(n2−2f1 )F (2nf1 )
+                 = O(nαf1 ) + O(23(1−f2 )+ω0 f2 n2+f1 −(3−ω0 )f1 f2 ) + O(22−2f2 n2−2f1 f2 )F (21+f2 nf1 f2 )
+                                   k
+                                   X                                           ′          Qj+1                 Qj+2          (24)
+                 = O(n  αf1
+                              )+         O(22j+αfj+2 +(1−(3−ω0 )fj+2 )Sj+1 · n2+           i=1 fi −(3−ω0 )      i=1 fi   )
+                                   j=0
+                                                  ′              Qk+2                 ′         Qk+2
+                              + O(22(k+1)−2Sk+2 · n2−2             i=1 fi   )F (21+Sk+2 · n      i=1 fi   ).
+
+
+                                                                  12
+           Pi−2 Qi−j
+Here, Si′ = j=0 l=1 fl with S1′ = 0 (to be compared with Si from (12)). Since we can again bound the
+powers of two in this sum by O(4j ),8 the same argument used to prove Theorem 3 will go through here, and
+imply F (n) = O(n3(1−f1 )+ω0 f1 ), provided the following hold:
+    1. The powers of n in the sum (24) are decreasing in j.
+    2. We reach nthreshold after roughly O(log(log(n)) recursive steps.
+Item one is guaranteed provided
+                                                                    1 − fi
+                                                   fi+1 > 1 −                 ,                                  (25)
+                                                                  (3 − ω0 )fi
+equivalently as long as the log block size does not shrink too aggressively. The latter, meanwhile, can be
+accomplished by fixing fi after a constant number of recursive steps. If, for example, fi = f for iQ≥ p and
+                                                                                                   ′     k+2
+(1−f )−1 < log2 (nthreshold ), the same argument made in the proof of Theorem 3 will imply 21+Sk+2 ·n i=1 fi ≤
+nthreshold for k − p ≲ log2 (log2 (n)) if n is sufficiently large – that is, large enough for the problem size to
+have decreased through the first p − 1 recursive steps.
+    This is of course the same restriction as in Theorem 3, only now it applies a few steps into the recursion
+instead of immediately. While this will propagate to a lower bound on 1 − f1 via (25), we can simply
+increase p to compensate (the tradeoff being an even larger constant hidden by the big-O). As in the proof
+of Theorem 3, we can repeat this argument with (22) to similarly remove the restriction on f from the
+communication bound.
+    Of course, f is not the only aspect of recursive Jacobi that can be adjusted dynamically. Another option
+is the characterization of “small enough” in line 19. That is, we may choose to be more/less strict with
+the requirement for convergence depending on the problem size and recursion level. In practice, different
+choices for the log block size and convergence criteria will impact performance. We explore this empirically
+in Section 6 and Appendix B but leave rigorous tuning (e.g., [14]) to future work.
+
+
+5      Jacobi SVD
+As mentioned in Section 1, Jacobi’s method can be used to compute the SVD of an arbitrary matrix
+G ∈ Rm×n . Indeed, Jacobi-based algorithms are included in the LAPACK SVD drivers as xGEJSV and
+xGESVJ, with details in [30, 31]. These algorithms are popular for the same reasons as standard Jacobi:
+they can be implemented efficiently and retain its accuracy advantages, i.e., the ability to compute small
+singular values to high relative accuracy [19, 21]. Accordingly, we dedicate this section to discussing Jacobi
+SVD algorithms and their associated arithmetic/communication complexities. For simplicity, we assume
+throughout that m ≥ n.
+    The key insight here is that the SVD of G can be obtained from a diagonalization of GT G, recalling that
+the right eigenvectors of GT G are right singular vectors of G. That is, if GT G = VDVT for an orthogonal
+matrix V and diagonal matrix D, then GV = UΣ for the SVD G = UΣVT . Intuitively, Jacobi-based SVD
+algorithms obtain V by applying Jacobi’s method (classical, blocked, or recursive) to GT G. In general, this
+is done without forming the Gram matrix explicitly. Instead, submatrices of GT G, which are again 2b × 2b
+and may be handled in a cyclic/random/dynamic order, are computed “on-the-fly” from (block) columns
+of G. The input matrix G is then transformed to UΣ by applying the corresponding rotation matrices on
+the right only. Accordingly, this method for computing the SVD is often referred to as “one-sided Jacobi,”
+which we present here as Algorithm 4. Note that this routine can be built on top of any version of Jacobi
+from the preceding sections.
+    Running Jacobi implicitly on GT G is key to the numerical stability of Algorithm 4. In particular, forming
+the Gram matrix GT G squares the condition number (since κ2 (GT G) = κ2 (G)2 ), which can significantly
+impact the accuracy of the smaller singular values of G [19, 30]. Since the popularity of Jacobi-based SVD
+    8 Note in particular that S ′ ≤ −1 +
+                                           Pi−1  j          1
+                               i            j=0 f1 ≤ −1 + 1−f1   for all i > 1 since the fi ’s are decreasing.
+
+
+
+                                                                 13
+Algorithm 4 One-Sided Jacobi SVD
+Require: G ∈ Rm×n with m ≥ n and columns partitioned as follows (for b that divides n):
+
+                                G(:, I) = G(:, (I − 1)b + 1 : Ib) for 1 ≤ I ≤ n/b.
+
+Ensure: On output, G = UΣVT is an approximate (reduced) singular value decomposition of G, with
+   U ∈ Rm×n and Σ, V ∈ Rn×n . Σ is diagonal and contains approximations of the singular values of G.
+
+ 1: function [U, Σ, V] = Jacobi SVD(G)
+ 2:    V = In
+ 3:    repeat
+ 4:       for all 1 ≤ I < J ≤ n/b in some order, do
+ 5:           Â = G(:, [I, J])T G(:, [I, J])         ▷ Â is a 2b × 2b submatrix of GT G formed on the fly
+ 6:           if Â is far enough from diagonal then
+ 7:               Â = V̂D̂V̂T is an eigendecomposition of Â              ▷ e.g., from Algorithms 1,2, or 3
+                                                       
+ 8:               V̂1 = V̂(1 : b, 1 : 2b)              
+ 9:               [P, ∼, ∼] = Recursive LUPP(V̂1T )        Optional
+                  V̂ = V̂PT
+                                                       
+10:
+
+11:               Multiply block columns I and J of G by V̂
+12:               Multiply block columns I and J of V by V̂
+13:           end if
+14:       end for
+15:    until the columns of G are nearly orthogonal
+16:    Σ = diag(||G(:, 1)||2 , . . . , ||G(:, n)||2 )
+17:    U = GΣ†
+18: end function
+
+
+
+
+algorithms is rooted in their ability to compute these singular values to higher precision, avoiding this poten-
+tial instability is critical. Practical considerations are also a concern, as storing and manipulating an n × n
+Gram matrix may present a computational/memory bottleneck in large-scale calculations [5], though this of
+course may arise anyways if b is a significant fraction of n.
+    The name “one-sided-Jacobi” further distinguishes Algorithm 4 from the Kogbetliantz SVD algorithm
+[48], in which Jacobi is modified to (1) take a nonsymmetric (and potentially rectangular) input matrix and
+(2) compute an SVD of each subproblem instead of a diagonalization – e.g., in line 7 of Algorithm 1/Al-
+gorithm 2 or the base case of Algorithm 3. We focus on the one-sided version for two reasons. First, it is
+the more commonly used Jacobi-based SVD algorithm. Second, since the Kogbetliantz approach does not
+significantly change the structure of Jacobi – save doubling its memory footprint to allow for different left
+and right transformations – the complexity analysis from the previous sections carries over directly.
+    Convergence of one-sided Jacobi SVD follows from convergence of classical/blocked Jacobi, provided a
+cyclic ordering is used on the blocks of GT G and the optional pivoting step in Algorithm 4 is executed.
+In practice, convergence is accelerated by first computing a QR factorization of G and running one-sided
+Jacobi SVD on the Gram matrix of the corresponding R-factor (or its transpose) as follows:
+                                 
+                                 R
+   1. Pre-process: GP = Q
+                                  0
+
+      2. Call Jacobi SVD: [V̂, Σ, Û] = Jacobi SVD(RT )
+                           
+                            Û
+      3. Assemble: U = Q          and V = PV̂
+                             0
+
+                                                      14
+The goal here is to both cut down the size of the problem, particularly when m ≫ n, and run Jacobi
+on a matrix that is closer to diagonal than GT G. To guarantee the latter, the QR factorization must
+be computed with column pivoting, which, as discussed at length in Remark 2, can present a computa-
+tional/communication bottleneck. Of course, preprocessing even without pivoting is a good idea, since R
+can still be much smaller than G. Further justification for the details of this approach, particularly the
+choice to run Jacobi SVD on RT instead of R, are discussed in [30]. Note also that this heuristic can be
+applied within Algorithm 4 itself, where we might compute a QR factorization of G(:, [I, J]) and form Â
+from its R-factor, which can be done stably with optimal communication [24].
+    We are now ready to state arithmetic/communication complexity bounds for Algorithm 4. We start with
+a fairly straightforward flop count. For brevity we omit the proof (see [20]). The main addition here over
+standard Jacobi is the cost of forming each 2b × 2b submatrix of GT G, which – like the subsequent block
+                                                       m
+multiplications in lines 11 and 12 – can be done via ⌈ 2b ⌉ multiplications of 2b × 2b matrices.
+
+Proposition 3 Let F (m, n) denote the arithmetic complexity of one sweep of Algorithm 4 under the follow-
+ing conditions:
+  1. O(nω0 ) matrix multiplication is used.
+  2. The method used to diagonalize Â in line 7 requires O(G(2b)) flops.
+Then F (m, n) = O mn2 bω0 −3 + ⌈ nb ⌉2 G(2b) .
+                                            
+
+Proof: For each pair I < J in a sweep of Algorithm 4, we note the following steps and their associated
+arithmetic costs:
+   • Forming Â (line 5) – Θ(mbω0 −1 ) flops.
+   • The subsequent diagonalization (line 7) – G(2b) flops.
+   • the optional pivoting step (lines 8-10) – O(b(2b)ω0 −1 ) flops
+   • The final block multiplications(lines 11-12) – Θ(mbω0 −1 ) flops.
+Since there are Θ(⌈ nb ⌉2 ) pairs (I, J) in total, the complexity of one sweep of Algorithm 4 is
+                     l m                                                                 
+                          n 2                                                   l n m2
+                                mbω0 −1 + G(2b) + (2b)ω0      = O mn2 bω0 −3 +
+                                                          
+                 O                                                                     G(2b) .             (26)
+                          b                                                       b
+Noting that lines 16 and 17 require only Θ(mn) flops, we conclude that F (m, n) is equal to (26). 2
+
+    This result is stated in terms of a black-box function G(·), which bounds the arithmetic complexity of the
+subroutine used to compute the diagonalization in line 7. Accordingly, it is immediately compatible with the
+complexities derived in the preceding sections – e.g., we can take G(n) = n3 if Algorithm 1 is used. In fact,
+Proposition 3 implies that versions of one-sided Jacobi built on top of these algorithms can be formulated
+to attain similar arithmetic complexities. In the recursive setting, this requires taking b = nf , in which case
+mn2 bω0 −3 = mn3(1−f )+ω0 f −1 , mirroring the leading term from Theorem 3 (indeed equal to it when m = n).
+    We consider next communication complexity. Again, the main addition here is the cost associated with
+forming each 2b × 2b submatrix of GT G. Propositions 4 - 6 extend our communication bounds from the pre-
+vious sections, in particular for increasing block size b. We again defer the proofs, which are straightforward
+extensions of the communication bounds from the preceding sections, to [20]. As in Proposition 3, when
+the subproblem Â is too large to first in fast memory (i.e., Proposition 6) our result relies on a black-box
+function U (·) that bounds the communication complexity of the algorithm performing the diagonalization.
+
+Proposition 4 Let W (m, n) denote the serial communication
+                                                    √      complexity of one sweep of Algorithm 4 with
+b = 1. If M is the size of available fast memory and M ≤ m < M , then W (m, n) = Ω(m2 n2 /M ). This
+lower bound is attainable.
+
+
+                                                       15
+Proof: This follows from the same argument used to prove Theorem 1. In this case, reading in Θ(M/m)
+columns of G allows us to work through an Θ(M/m)×Θ(M/m) block of GT G. We can do at most Θ(M 2 /m)
+flops on this data – i.e., Θ(m) flops for each of the Θ(M 2 /m2 ) currently available off-diagonal entries of GT G.
+Since Proposition 3 implies that a total of O(mn2 ) flops are required by Algorithm 4 with b = 1, we conclude
+that Ω(mn2 /(M 2 /m)) = Ω(m2 n2 /M 2 ) references are required. Since each of these references corresponds
+to M reads and writes, we conclude W (m, n) = Ω(m2 n2 /M ). 2
+Proposition 5 Let W (m, n) denote the serial communication complexity of one sweep of Algorithm 4 under
+the following conditions:
+  1. O(nω0 ) matrix multiplication is used.
+            √
+  2. b = O( M ) is chosen so that lines 7-10 can take place entirely in fast memory of size M .
+                                                                  √               √
+Then W (m, n) = O(mn2 /b), and in particular W (m, n) = O(mn2 / M ) for b = Θ( M ).
+Proof: For each I < J, forming Â in line 5 requires Θ(mbω0 −1 ) flops. If we do this by allocating Â and
+updating it by (1) reading in each 2b × 2b block of G(:, [I, J]) and (2) adding to Â the product of the block
+and its transpose, we can execute line 5 with computational intensity (2b)ω0 /(2b)2 = (2b)ω0 −2 . Hence, the
+communication required to obtain Â is O(mbω0 −1 /bω0 −2 ) = O(mb). In each sweep of Algorithm 4, the
+cumulative communication attributable to line 5 is therefore O(⌈ nb ⌉2 mb) = O(mn2 /b). Since the communi-
+cation cost of lines 11 and 12 is the same as line 5, and moreover since the diagonalization/optional pivoting
+in lines 7-10 can be done entirely in fast memory, we conclude W (m, n) = O(mn2 /b) 2
+Proposition 6 Let W (m, n) denote the serial communication complexity of one sweep of Algorithm 4 under
+the following conditions:
+  1. O(nω0 ) matrix multiplication is used.
+        √
+  2. b > M /2 for M the size of available fast memory.
+  3. The method used to diagonalize Â in line 7 has communication cost O(U (2b)).
+                  2 ω −3                    
+                        b 0
+Then W (m, n) = O mn
+                   M  ω0 /2−1 + ⌈ n 2
+                                  b ⌉ U (2b)  .
+
+    √ As in the proof of Theorem 3 we apply the communication bounds from [8], noting that, for
+Proof:
+b > M /2, neither 2b × 2b matrix multiplication nor the diagonalization in line 7 can take place in fast
+memory. For each pair I < J in the main loop of Algorithm 4 we have the following communication costs:
+                                                                     ω0 −1
+   • Line 5 (done as ⌈ 2b
+                       m                                        mb
+                          ⌉ square 2b × 2b multiplications): O( M ω0 /2−1 )
+
+
+   • Line 7: U (2b)
+                         ω0
+   • Lines 9-10: O( M ωb0 /2−1 )
+                                                             ω0 −1
+   • Lines 11-12 (again done in 2b × 2b pieces): O( M
+                                                    mb
+                                                      ω0 /2−1 ).
+
+Hence, each sweep of one-sided Jacobi has communication complexity
+                         n 2 mbω0 −1                      mn2 bω0 −3 l n m2
+                      l m                                                    
+                   O                     + U (2b)    =O             +       U (2b) .                          (27)
+                         b     M ω0 /2−1                  M ω0 /2−1    b
+Since the communication associated with lines 16 and 17 is negligible compared to (27), we conclude that
+this is a bound for W (m, n). 2
+                                                                                               √
+    Note that the bound in Proposition 4 is smaller than that of Proposition 5 only when m < M , in which
+case G fits in fast memory (recall that m ≥ n) and the only communication required is the mn words needed
+to read in the matrix. Like standard Jacobi, Proposition 6 implies that Algorithm 4 can reach (nearly)
+optimal complexity by allowing the block size b to grow with n, though this requires that the diagonalization
+in line 7 be done optimally itself (e.g., via recursive Jacobi).
+
+
+                                                        16
+6     Numerical Examples
+We now test the performance of scalar, blocked, and recursive Jacobi with a handful of numerical experiments.
+The focus in this section is on tests that verify phenomena underpinning our theoretical results, specifically
+(1) that pivoting methods like QRCP and LUPP are necessary in the blocked and recursive settings to
+guarantee convergence and (2) that when convergence is achieved, it occurs after what can reasonably be
+described as O(1) sweeps. In Appendix B, we present additional examples aimed at testing the methods with
+different recursive/blocking parameters. All experiments were conducted on a MATLAB implementation of
+Algorithms 1–3 with results obtained in MATLAB version R2024a.
+    We start by discussing a few practical details of the implementation:
+    • Convergence Metric: In the pseudocode of Sections 2–4, the convergence criteria for Jacobi were left
+      intentionally vague. While it may seem natural to use the off-diagonal Frobenius norm (1) to monitor
+      convergence,9 this can introduce additional complexity in the blocked/recursive settings. In particular,
+      it necessitates that each subproblem has a separate stopping rule, dependent not only on the desired
+      final accuracy but also on the size of the subproblem. If this is not done, Jacobi may loop infinitely
+      – e.g., if the Frobenius norm of each subproblem lies below the convergence tolerance but their sum
+      exceeds it. To avoid this complication, we adopt the largest off-diagonal entry, in absolute value, as
+      our measure of convergence. Although this metric is not guaranteed to decrease with each rotation, it
+      is independent of problem size and therefore easier to implement. Moreover, a bound on the largest
+      off-diagonal entry of A immediately implies an upper bound on Ξ(A).10 In each experiment, we stop
+      (scalar, block, or recursive) Jacobi once
+                                                       (k)                    (0)
+                                              max Aij        ≤ 10−7 · max Aij ,                                        (28)
+                                               i̸=j                    i,j
+
+      where A(k) denotes the matrix after the k-th sweep with k = 0 corresponding to the input matrix.
+      Accordingly, convergence is only checked at the end of each sweep. In the recursive case, to maintain
+      consistency with the other methods, this condition is applied throughout the recursion with the right
+      hand side fixed – i.e., dependent on the full input matrix.
+    • (Block) Ordering: Unless otherwise stated, each algorithm works through off-diagonal entries/blocks
+      according to a standard row-cyclic ordering (analagous to (4)).
+    • When to Rotate: Consistent with the aforementioned convergence criteria, we apply a rotation to
+                                                                                                         (0)
+      a subproblem Â only if its maximal off-diagonal entry has magnitude above 10−7 · maxi,j |Aij |. This
+      defines the criteria in lines 5, 6, and 9, respectively, of Algorithms 1–3 (and applies uniformly regardless
+      of the size of Â).
+    • Flop Count: In addition to convergence data, we report an estimated flop count for each method
+      tested. These are based on corresponding flop estimates for the key operations/kernels used in our
+      Jacobi algorithms, as listed in Table 2. Note that we use classical BLAS-3 estimates here rather than
+      Strassen-like O(nω0 ) bounds for simplicity. While recursive algorithms and fast matrix multiplication
+      may offer asymptotic advantages, these benefits typically manifest only for “galactic” matrices. For
+      the same reason, we use standard LUPP in place of its fast, recursive variant throughout.
+    For each experiment, we take as input a random symmetric matrix, generated by drawing a standard
+Gaussian matrix G ∈ Rn×n and setting A = (G+GT )/2. The problem size n is chosen to be relatively small
+so that each experiment can run quickly on a personal laptop (and, again, since the theoretical efficiency
+gains for blocked/recursive Jacobi will not kick in until the input matrix is large). In accordance with the
+conditions of Theorem 3, we also take comparatively small log block sizes f in Algorithm 3 – i.e., not pushing
+f → 1.
+   9 Indeed, it is guaranteed to decrease monotonically as discussed in [29, 47] and Section 2 and was used to characterized
+
+convergence in our theoretical results.
+  10 See the plots of Figure 3 in Appendix B for an empirical comparison.
+
+
+
+
+                                                             17
+                  Operation                               Flops          Source
+                  AB for A ∈ Rm×n and B ∈ Rn×p            mp(2n − 1)     [22, Chapter 2.6.1]
+                  Full n × n eigendecomposition           8 23 n3        [22, Chapter 5.3]
+                  QRCP on A, m ≥ n                        2mn2 − 23 n3   [22, Chapter 3.2.2]
+                  LUPP on A, m ≥ n                        mn2 − 13 n3    [22, Chapter 2.3]
+
+               Table 2: Approximate flop counts for the building blocks of Jacobi’s method.
+
+
+
+
+Figure 1: Comparison of scalar, blocked and recursive Jacobi on a 512 × 512 input matrix. The final sweep
+count is listed at the end of each curve.
+
+
+    Our first experiment (Figure 1) compares the scalar, blocked, and recursive versions of Jacobi on the
+same 512 × 512 input matrix. We include several versions of both Algorithm 2 (each with a different block
+size) and Algorithm 3 (each with a different log block size). Both the blocked and recursive algorithms are
+done without applying either QRCP or LUPP to rotation matrices; as anticipated, since failure is unlikely
+to occur on a random input matrix, this does not prevent them from converging. For each method, we plot
+the current error (as measured by the largest off-diagonal entry) against an approximate flop count, with
+each data point corresponding to the end of one sweep. For easy comparison, we label the last of these data
+points by a total sweep count. Note that the recursive algorithms are all done with nthreshold = 4.
+    As expected, all nine algorithms included in Figure 1 converge in only a handful of sweeps. With the
+exception of the recursive algorithm with f = 0.8, which cannot reap the benefits of a large log block size
+given the choice of n, reaching this convergence requires around 1012 flops, which in this case is roughly
+116n3 . These observations confirm that recursive Jacobi can be an effective alternative to the classical and
+blocked algorithms even for moderate-scale problems, provided the thresholding and block size parameters
+are chosen appropriately. We explore these tuning parameters more extensively in Appendix B.
+    Our next experiment aims to demonstrate the efficacy of including a pivoting step like QRCP or LUPP
+in block/recursive Jacobi. For simplicity, we focus on the former, recalling that convergence of the blocked
+algorithm implies convergence for recursive Jacobi (see Proposition 2). Of course, as observed in the pre-
+
+
+                                                     18
+Figure 2: Performance of various implementations of blocked Jacobi, including Algorithm 2 without pivoting
+(Block Nadv) as well as an adversarial version both with pivoting (Block QRCP or Block LUPP) and without
+(Block Adv or Block Random, the latter handling off-diagonal blocks in random order). In each case, n = 512
+and b = 2.
+
+
+vious experiment, the blocked algorithm converges with no issue on random inputs, even when pivoting is
+omitted. Moreover, explicit failure examples like those discussed in Section 2 are only known in the scalar
+setting. Accordingly, we verify the benefits of QRCP/LUPP by applying them to an “adversarial” version
+of Algorithm 2, specifically one that handles line 7 via an adversarial implementation of scalar Jacobi, which
+chooses rotation angles to explicitly violate the convergence condition of Forsythe and Henrici [36]. This
+is done by adding π/2 to the angle θ coming from (3). By applying a sequence of such “sabotaged” 2 × 2
+rotations on each subproblem, we aim to drive Algorithm 2 towards failure. Since our adversarial scalar
+Jacobi algorithm itself is guaranteed to fail in certain cases, we cap the number of sweeps it performs on
+each subproblem.
+    Figure 2 reports the performance of this adversarial blocked algorithm both with pivoting (i.e., “Adv-
+QRCP” or “Adv-LUPP”) and without (“Adv”). The prefix “Adv” or “Nadv” indicates whether the “sab-
+otaged” rotation is applied when using Algorithm 1 within each block. For comparison, we also include
+“Nadv”, which refers to Algorithm 2 in its original form without pivoting and using Algorithm 1 for diagonal-
+ization, as well as “Adv-Random”, a variant of the adversarial blocked algorithm that processes off-diagonal
+blocks in random order, again without pivoting. The format of this plot is the same as in Figure 1, with the
+input matrix again 512 × 512 and random.
+    The results of this comparison are striking. Despite the fact that the input matrix is random, the adver-
+sarial implementation fails to converge (or really make any progress at all). In contrast, adding a pivoting
+step – QRCP or LUPP – is enough to guarantee convergence, in particular without significantly driving
+up the flop count compared to Block Nadv. Choosing off-diagonal blocks randomly also yields convergence
+(echoing Proposition 1) though it requires additional sweeps and is therefore more expensive. These results
+imply that both pivoting and randomization effectively safeguard against failure, even when Jacobi is im-
+plemented adversarially.
+    As mentioned above, we include additional numerical experiments in Appendix B. As a quick summary,
+Table 3 records the number of sweeps required by block Jacobi for different combinations of problem size n
+and block size b, while Figures 3 and 4 explore the convergence properties of recursive Jacobi with varying
+recursion depth/base-case diagonalization precisions.
+
+
+
+
+                                                     19
+7    Conclusions and Open Problems
+This paper presented a detailed analysis of the arithmetic and communication complexity of Jacobi’s method
+for the symmetric eigenvalue problem and singular value decomposition. We examined classical, blocked,
+and recursive formulations of the algorithm with the aim of pushing its complexity towards that of matrix
+multiplication, both in terms of computational efficiency and data movement.
+    In a follow up to this work, we will extend our complexity analysis to the parallel setting, including with
+variable memory per processor. Other topics of interest for ongoing/future work include generalizations of
+Jacobi’s method [25,49] as well as investigations of its compatibility with mixed-precision arithmetic [38,45].
+
+
+Acknowledgements
+This work was supported by NSF grant MSPRF 2402027 and partly supported by NSF grant DMS 2412403.
+Special thanks to Zlatko Drmač, Rikhav Shah, and Isabel Detherage for helpful discussions. We also ac-
+knowledge two anonymous referees, who provided detailed feedback on an earlier draft of this paper. For
+reproducibility, our code is available at http://github.com/hrluo/RecursiveJacobi.
+
+
+References
+ [1] J. Alman, R. Duan, V. V. Williams, Y. Xu, Z. Xu, and R. Zhou. More asymmetry yields faster matrix
+     multiplication. In Proceedings of the 2025 Annual ACM-SIAM Symposium on Discrete Algorithms
+     (SODA), pages 2005–2039, 2025.
+ [2] E. Anderson, Z. Bai, C. Bischof, L. S. Blackford, J. Demmel, J. Dongarra, J. Du Croz, A. Greenbaum,
+     S. Hammarling, A. McKenney, and D. Sorensen. LAPACK Users’ Guide. Society for Industrial and
+     Applied Mathematics, third edition, 1999.
+
+ [3] R. Armstrong and A. Damle. Collect, commit, expand: Efficient CPQR-based column selection for
+     extremely wide matrices, 2025.
+ [4] M. V. Athi, S. R. Zekavat, and A. A. Struthers. Real-time signal processing of massive sensor arrays via
+     a parallel fast converging SVD algorithm: Latency, throughput, and resource analysis. IEEE Sensors
+     Journal, 16(8):2519–2526, 2016.
+
+ [5] G. Ballard, E. Carson, J. Demmel, M. Hoemmen, N. Knight, and O. Schwartz. Communication lower
+     bounds and optimal algorithms for numerical linear algebra. Acta Numerica, 23:1–155, May 2014.
+ [6] G. Ballard, J. Demmel, and I. Dumitriu. Communication-optimal parallel and sequential eigenvalue
+     and singular value algorithms. EECS Technical Report EECS-2011-14, UC Berkeley, Feb. 2011.
+
+ [7] G. Ballard, J. Demmel, O. Holtz, and O. Schwartz. Minimizing communication in numerical linear
+     algebra. SIAM J. Mat. Anal. Appl., 32:866–901, 2011.
+ [8] G. Ballard, J. Demmel, O. Holtz, and O. Schwartz. Sequential communication bounds for fast linear
+     algebra. Technical Report UCB/EECS-2012-36, UC Berkeley, March 2012.
+
+ [9] G. Ballard, J. Demmel, O. Holtz, and O. Schwartz. Communication costs of Strassen’s matrix multi-
+     plication. Comm. of the ACM, 57(02):107–114, Feb 2014.
+[10] G. Ballard, J. Demmel, and N. Knight. Communication avoiding successive band reduction. In Pro-
+     ceedings of the 17th ACM SIGPLAN Symposium on Principles and Practice of Parallel Programming,
+     PPoPP ’12, pages 35–44. ACM, 2012.
+
+
+
+                                                      20
+[11] J. Banks, J. Garza-Vargas, A. Kulkarni, and N. Srivastava. Pseudospectral Shattering, the Sign Func-
+     tion, and Diagonalization in Nearly Matrix Multiplication Time. Foundations of Computational Math-
+     ematics, 23:1959–2047, 2023.
+[12] M. Bläser. Fast matrix multiplication. Theory of Computing, pages 1–60, 2013.
+[13] P. Bürgisser, M. Karpinski, and T. Lickteig. Some computational problems in linear algebra as hard as
+     matrix multiplication. computational complexity, 1:131–155, 1991.
+
+[14] Y. Cho, J. Demmel, M. Dereziński, H. Li, H. Luo, M. Mahoney, and R. Murray. Surrogate-based
+     autotuning for randomized sketching algorithms in regression problems. SIAM Journal on Matrix
+     Analysis and Applications, 46(2):1247–1279, 2025.
+[15] J. J. M. Cuppen. A divide and conquer method for the symmetric tridiagonal eigenproblem. Numerische
+     Mathematik, 36:177–195, 1980.
+[16] J. Demmel, I. Dumitriu, and O. Holtz. Fast linear algebra is stable. Numerische Mathematik, 108(1):59–
+     91, 2007.
+[17] J. Demmel, I. Dumitriu, O. Holtz, and R. Kleinberg. Fast matrix multiplication is stable. Numerische
+     Mathematik, 106, 2006.
+
+[18] J. Demmel, I. Dumitriu, and R. Schneider. Structured divide-and-conquer for the definite generalized
+     eigenvalue problem. arXiv:2505.21917, 2025.
+[19] J. Demmel, M. Gu, S. Eisenstat, I. Slapničar, K. Veselić, and Z. Drmač. Computing the singular value
+     decomposition with high relative accuracy. Lin. Alg. Appl., 299:21–80, 1999.
+
+[20] J. Demmel, H. Luo, R. Schneider, and Y. Wang. Minimizing the arithmetic and communication
+     complexity of Jacobi’s method for eigenvalues and singular values: part one – serial algorithms.
+     arXiv:2506.03466, 2025.
+[21] J. Demmel and K. Veselić. Jacobi’s Method is More Accurate Than QR. SIAM J. Mat. Anal. Appl.,
+     13(4):1204–1246, 1992.
+
+[22] J. W. Demmel. Applied Numerical Linear Algebra. Society for Industrial and Applied Mathematics,
+     1997.
+[23] J. W. Demmel, L. Grigori, M. Gu, and H. Xiang. Communication avoiding rank revealing QR fac-
+     torization with column pivoting. SIAM Journal on Matrix Analysis and Applications, 36(1):55–89,
+     2015.
+[24] J. W. Demmel, L. Grigori, M. Hoemmen, and J. Langou. Communication-optimal parallel and sequential
+     QR and LU factorizations. SIAM J. Sci. Comput., 34(1):A206–A239, 2012.
+[25] I. Detherage and R. Shah. Matrix factorizations with uniformly random pivoting. arXiv:2505.02023,
+     2025.
+
+[26] I. S. Dhillon and B. N. Parlett. Orthogonal eigenvectors and relative gaps. SIAM Journal on Matrix
+     Analysis and Applications, 25(3):858–899, 2003.
+[27] J. Dongarra, S. Hammarling, and D. Sorensen. Block reduction of matrices to condensed forms for
+     eigenvalue computations. J. Comput. Appl. Math., 27:215–227, 1989.
+
+[28] P. Drineas, M. W. Mahoney, and S. Muthukrishnan. Sampling algorithms for ℓ2 regression and appli-
+     cations. In Proceedings of the 17th Annual ACM-SIAM Symposium on Discrete Algorithms (SODA),
+     pages 1127–1136, 2006.
+
+
+                                                    21
+[29] Z. Drmac. A global convergence proof for cyclic Jacobi methods with block rotations. SIAM Journal
+     on Matrix Analysis and Applications, 31(3):1329–1350, 2009.
+[30] K. Drmač and K. Veselić. New fast and accurate Jacobi SVD algorithm, I. SIAM J. Mat. Anal. Appl.,
+     29(4):1322–1342, 2008.
+[31] K. Drmač and K. Veselić. New fast and accurate Jacobi SVD algorithm, II. SIAM J. Mat. Anal. Appl.,
+     29(4):1343–1362, 2008.
+
+[32] Z. Drmač and S. Gugercin. A new selection operator for the discrete empirical interpolation method—
+     improved a priori error bound and extensions. SIAM Journal on Scientific Computing, 38(2):A631–A648,
+     2016.
+[33] J. A. Duersch and M. Gu. Randomized projection for rank-revealing matrix factorizations and low-rank
+     approximations. SIAM Review, 62(3):661–682, 2020.
+[34] I. Fakih and L. Grigori. Efficient qr-based column subset selection through randomized sparse embed-
+     dings, 2025.
+[35] A. Fawzi, M. Balog, A. Huang, T. Hubert, B. Romera-Paredes, M. Barekatain, A. Novikov, F. J.
+     R. Ruiz, J. Schrittwieser, G. Swirszcz, et al. Discovering faster matrix multiplication algorithms with
+     reinforcement learning. Nature, 610(7930):47–53, 2022.
+[36] G. Forsythe and P. Henrici. The cyclic Jacobi method for computing the principal values of a complex
+     matrix. Trans. Amer. Math. Soc., 94:1–23, 1960.
+[37] D. E. Foulser. A blocked Jacobi method for the symmetric eigenproblem. Yale University, Department
+     of Computer Science, 1989.
+[38] W. Gao, Y. Ma, and M. Shao. A mixed precision Jacobi SVD algorithm. ACM Trans. Math. Softw.,
+     51(1), Apr. 2025.
+[39] I. Gemp, B. McWilliams, C. Vernade, and T. Graepel. Eigengame: PCA as a Nash equilibrium.
+     arXiv:2010.00554, 2020.
+
+[40] G. H. Golub and H. A. Van der Vorst. Eigenvalue computation in the 20th century. Journal of
+     Computational and Applied Mathematics, 123(1-2):35–65, 2000.
+[41] L. Grigori and Z. Xue. Randomized strong rank-revealing qr for column subset selection and low-rank
+     matrix approximation. arXiv:2503.18496, 2025.
+
+[42] E. R. Hansen. On Cyclic Jacobi Methods. Journal of the Society for Industrial and Applied Mathematics,
+     11(2):448–459, 1963.
+[43] V. Hari. Convergence to diagonal form of block Jacobi-type methods. Numer. Math., 129:449–481,
+     2015.
+
+[44] P. Henrici. On the speed of convergence of cyclic and quasicyclic Jacobi methods for computing eigenval-
+     ues of Hermitian matrices. Journal of the Society for Industrial and Applied Mathematics, 6(2):144–162,
+     1958.
+[45] N. J. Higham, F. Tisseur, M. Webb, and Z. Zhou. Computing accurate eigenvalues using a mixed-
+     precision Jacobi algorithm. arXiv:2501.03742, 2025.
+
+[46] J. W. Hong and H. T. Kung. I/O complexity: The red-blue pebble game. In Proceedings of the
+     Thirteenth Annual ACM Symposium on Theory of Computing, STOC ’81, pages 326–333. ACM, 1981.
+
+
+
+                                                     22
+[47] C. G. J. Jacobi. Über ein leichtes Verfahren die in der Theorie der Säcularstörungen vorkommenden
+     Gleichungen numerisch aufzulösen. Journal für die reine und angewandte Mathematik, 30:51–94, 1846.
+[48] E. G. Kogbetliantz. Solution of linear equations by diagonalization of coefficient matrix. Quart. Appl.
+     Math., 13:123–132, 1955.
+[49] T. G. Kolda and B. W. Bader. Tensor decompositions and applications. SIAM review, 51(3):455–500,
+     2009.
+[50] A. Kulesza and B. Taskar. k-DPPs: Fixed-size determinantal point processes. In Proceedings of the
+     28th International Conference on Machine Learning (ICML-11), pages 1193–1200, 2011.
+[51] C. L. Lawson and R. J. Hanson. Solving Least Squares Problems. Society for Industrial and Applied
+     Mathematics, 1995.
+[52] P. Ma, M. Mahoney, and B. Yu. A statistical perspective on algorithmic leveraging. In International
+     Conference on Machine Learning, pages 91–99. PMLR, 2014.
+[53] W. F. Mascarenhas. On the convergence of the Jacobi method for arbitrary orderings. SIAM Journal
+     on Matrix Analysis and Applications, 16(4):1197–1209, 1995.
+[54] R. Murray, J. Demmel, M. Mahoney, N. B. Erichson, M. Melnichenko, O. A. Malik, L. Grigori,
+     P. Luszczek, M. Derezinski, M. E. Lopes, T. Liang, H. Luo, and J. Dongarra. Randomized numerical lin-
+     ear algebra: A perspective on the field with an eye to software. Technical Report UCB/EECS-2023-19,
+     EECS Department, University of California, Berkeley, 2023.
+[55] Y. Nakatsukasa and N. Higham. Stable and efficient spectral divide and conquer algorithms for the
+     symmetric eigenvalue decomposition and the SVD. SIAM J. Sci. Comp., 35(3), 2013.
+[56] J. Poulson. High-performance sampling of generic determinantal point processes. Philosophical Trans-
+     actions of the Royal Society A, 378(2166):20190059, 2020.
+[57] Y. Saad. Revisiting the (block) Jacobi subspace rotation method for the symmetric eigenvalue problem.
+     Numerical Algorithms, 92(1):917–944, 2023.
+[58] J. Scott, O. Holtz, and O. Schwartz. Matrix multiplication I/O-complexity by path routing. In Pro-
+     ceedings of the 27th ACM Symposium on Parallelism in Algorithms and Architectures, SPAA ’15, pages
+     35–45, New York, NY, USA, 2015. ACM.
+[59] R. Shah. Hermitian diagonalization in linear precision. In Proceedings of the 2025 Annual ACM-SIAM
+     Symposium on Discrete Algorithms (SODA), pages 5599–5615, 2025.
+[60] A. Shiri and G. K. Khosroshahi. An FPGA implementation of singular value decomposition. In 2019
+     27th Iranian Conference on Electrical Engineering (ICEE), pages 416–422. IEEE, 2019.
+[61] G. Shroff and R. Schreiber. On the convergence of the cyclic Jacobi method for parallel block orderings.
+     SIAM J. Mat. Anal. Appl., 10(3):326–346, 1989.
+[62] A. Sobczyk. Deterministic complexity analysis of Hermitian eigenproblems. arXiv:2410.21550, 2024.
+[63] V. Strassen. Gaussian elimination is not optimal.        Numerische Mathematik, 13:354–356, 1969.
+     10.1007/BF02165411.
+[64] S. Toledo. Locality of reference in LU decomposition with partial pivoting. SIAM Journal on Matrix
+     Analysis and Applications, 18(4):1065–1081, 1997.
+[65] C. Van Loan. The block Jacobi method for computing the singular value decomposition. Technical
+     report, Cornell University, USA, 1985.
+
+
+                                                     23
+[66] S.-T. Yau and Y. Y. Lu. Reducing the symmetric matrix eigenvalue problem to matrix multiplications.
+     SIAM Journal on Scientific Computing, 14(1):121–136, 1993.
+
+
+A      Complexity Lower Bounds for Eigenvalue Problems
+In this appendix, we justify the claim that the symmetric eigenvalue problem – and in fact the nonsymmetric
+eigenvalue problem as well – is at least as difficult as matrix multiplication. We first note work of Bügisser,
+Karpinski, and Lickteig [13], which establishes that, given a symmetric matrix A ∈ Rn×n , the problem of
+finding an invertible S ∈ Rn×n such that SAST is diagonal (what they call the Orthogonal Basis Problem
+OGBn ) has complexity at least that of matrix multiplication. Since S is not required to be orthogonal,
+OGBn is strictly easier than the symmetric eigenvalue problem.
+    More generally, we offer the following reduction of matrix multiplication to the nonsymmetric eigenvalue
+problem. Given A, B ∈ Rn×n , consider the 3n × 3n block matrix
+                                                                
+                                                     D1 A 0
+                                            M= 0         I B ,                                           (29)
+                                                      0   0 D3
+where D1 and D3 are diagonal with eigenvalues that are distinct from one another and distinct from 1. If
+λ is the i-th entry on the diagonal of D3 , it is easy to see that (λ, v) is an eigenpair of M for
+
+                                           (λ − 1)−1 (λI − D1 )−1 ABei
+                                                                         
+
+                                    v=             (λ − 1)−1 Bei         ,                       (30)
+                                                          ei
+where ei is the i-th standard basis vector in Rn . Hence, we can obtain the i-th column of AB by computing
+v, extracting its first n entries, and scaling each row – i.e., multiplying by (λ − 1)(λI − D1 ), which we note
+requires only an additional O(n) flops. Repeating this for all n eigenvalues of D3 provides the full product
+AB.
+
+
+B     Additional Numerical Experiments
+This appendix contains a collection of additional numerical examples, focusing on fine-grain tests of the
+various parameters of block/recursive Jacobi. Implementation details are the same here as in Section 6.
+   Our first test explores how the problem/block size impacts the number of sweeps required by Algorithm 2.
+Data for various choices of n and b are reported in the following table, where, as in Figure 1, we apply block
+Jacobi to a random symmetric matrix without applying LUPP or QRCP.
+
+                                                           Partition (n/b)
+                                    Matrix Size (n)        4   8   16 32
+                                         128               4   5    6   6
+                                         256               4   5    6   6
+                                         512               4   5    6   6
+                                         1024              4   5    6   6
+                                         2048              4   5    6   6
+
+    Table 3: Number of sweeps required by Algorithm 2 for varying combinations of problem/block size.
+
+   Here, we observe that the number of sweeps required by block Jacobi does not grow with the problem size
+n. Again, this confirms empirically that our assumption of convergence in O(1) sweeps is realistic when the
+
+
+                                                      24
+blocking strategy is fixed; we can therefore expect the trend of Figure 1 – i.e., that block Jacobi converges
+in only a handful of sweeps – to hold even for much larger input matrices. At the same time, we note that
+increasing the partition size n/b does result in an increase, albeit modest, in the number of sweeps required
+to reach convergence.
+    Next, we consider the impact of the bottom-case diagonalization accuracy on recursive Jacobi, recalling
+that in the blocked/recursive setting, exactly diagonalizing subproblems is not strictly necessary. Figure 3
+shows the convergence behavior of Algorithm 3 with n = 512, f = 0.4, nthreshold = 4, and no pivoting. We
+include four versions, each of which handles the base case via scalar Jacobi’s method (i.e., Algorithm 1)
+run to a different final accuracy, again measured by largest off-diagonal entry. As expected, convergence
+is achieved relatively quickly when the bottom-case precision is strict enough (i.e., at least as strict as the
+overall convergence criterion), though the method may stagnate otherwise. This demonstrates the sensitivity
+of the recursive method to base-level accuracy; that is, lower accuracy in the smallest blocks may propagate
+and ultimately impede global convergence. To present the results comprehensively and assist readers in
+tracking the convergence history, Figure 3 additionally plots the corresponding off-diagonal Frobenius norm
+for each method as a reference.
+    Finally, we consider the impact of recursion depth on Algorithm 3. Figure 4 plots convergence data
+for several versions of recursive Jacobi, again for n = 512, nthreshold = 4 and no pivoting, but this time
+with f = 0.8. In each, a pre-determined maximum recursion depth is enforced by defaulting to a direct
+diagonalization if reaching the corresponding recursion level. Here, a recursive depth of zero corresponds to
+the original input matrix and therefore “max recDepth = 1” reduces Algorithm 3 to Algorithm 2. Again,
+we present both the maximum off-diagonal entry and the off-diagonal Frobenius norm for each method. We
+see here that, for fixed n, increasing the recursive depth drives up the number of flops but does not impact
+convergence.
+
+
+
+
+Figure 3: Impact of base-case accuracy on the convergence of recursive Jacobi for a fixed 512 × 512 matrix,
+f = 0.4, and nthreshold = 4. To vary this accuracy, line 4 of Algorithm 3 is done by scalar Jacobi with
+different stopping conditions.
+
+
+
+C     Fast, Recursive LUPP
+This appendix contains pseudocode for the recursive LUPP routine used to guarantee convergence in
+blocked/recursive Jacobi (i.e., Algorithm 5).
+
+
+
+
+                                                      25
+Figure 4: Impact of pre-determined maximum recursion depth on the convergence of recursive Jacobi for a
+fixed 512 × 512 matrix, f = 0.8, and nthreshold = 4. For this test, recursion depth is controlled by manually
+defaulting to a direct diagonalization once the maximum is hit.
+
+
+
+
+Algorithm 5 Recursive LU with Partial Pivoting
+Require: A ∈ Rm×n with m ≥ n
+Ensure: A = PT LU for L unit lower trapezoidal, U upper triangular, and P a permutation matrix
+
+ 1: function [L, U, P] = Recursive LUPP(A)
+ 2:    P = Im
+ 3:    [∼, i] = max(A( : , 1))
+ 4:    if i ̸= 1 then
+ 5:        Swap rows 1 and i in A and P                                                        ▷ Pivot largest entry to the top
+ 6:    end if
+ 7:    if n = 1 then
+ 8:        L = A/A(1); U = A(1)
+ 9:    else
+10:        [LL , UL , PL ] = Recursive LUPP(A( : , 1 : ⌊ n2 ⌋))                                ▷ Apply LUPP to left half of A
+11:        P = PL P
+12:        A( : , ⌊ n2 ⌋ + 1 : n) = PTL A( : , ⌊ n2 ⌋ + 1 : n)                                       ▷ Update right side of A
+13:        A(1 : ⌊ n2 ⌋, ⌊ n2 ⌋ + 1 : n) = LL (1 : ⌊ n2 ⌋, : )−1 A(1 : ⌊ n2 ⌋, ⌊ n2 ⌋ + 1 : n)
+14:        A(⌊ n2 ⌋ + 1 : m, ⌊ n2 ⌋ + 1 : n) −= LL (⌊ n2 ⌋ + 1 : m, : )A(1 : ⌊ n2 ⌋, ⌊ n2 ⌋ + 1 : n)
+15:        [LR , UR , PR ] = Recursive LUPP(A(⌊ n2 ⌋ + 1 : m, ⌊ n2 ⌋ + 1 : n))                      ▷ Factor lower right block
+16:        P(⌊ n2 ⌋ + 1 : m, : ) = PR P(⌊ n2 ⌋ + 1 : m, : )
+                 "                                    #          "                                    #
+                         LL (1 : ⌊ n2 ⌋, : )       0               UL A(1 : ⌊ n2 ⌋, ⌊ n2 ⌋ + 1 : n)
+17:        L=                                           ; U=                                                        ▷ Assemble
+                   PR LL (⌊ n2 ⌋ + 1 : m, : ) LR                    0                   UR
+18:    end if
+19: end function
+
+
+
+
+                                                             26
+

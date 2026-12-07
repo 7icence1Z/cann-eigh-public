@@ -1,0 +1,132 @@
+{
+ "_id": "6ab0fdcab0477ec41e342fc6",
+ "ID": 2136,
+ "contest_id": "6aa3bb4f2d3dd2c5aeab7eef",
+ "user_id": "6a915aaf98561350244a424d",
+ "name": "splineconv",
+ "canonical_name": "splineconv",
+ "version_no": 1,
+ "version_label": "v1",
+ "title": "潮流信息聚合算子 SplineConv",
+ "desc": "## 算子说明\r\n\r\n### 算子功能\r\n\r\n基于电网拓扑的潮流代理模型把潮流结果拟合为图上的学习任务：母线作为节点、支路作为边，节点与边的特征描述运行状态，用图卷积在拓扑上聚合信息。SplineConv 用伪坐标上的 B-spline 张量积基构造随该连续量变化的卷积核，可用于这类代理模型的信息聚合。\r\n\r\n算子接收节点特征、边表、边的伪坐标与核权重，先逐边计算 B-spline 基函数与权重索引，再按索引取得核权重完成加权，最后按目标节点聚合，并可选地叠加节点自身特征的线性变换与偏置。该边界对应 PyG 官方 `SplineConv.forward` 的语义。\r\n\r\n计算规则：\r\n\r\n```\r\nS = (degree + 1)^dim,   K = ∏_d kernel_size[d]\r\n\r\n对每条边 e 与基函数槽 s（s = 0 … S−1）：\r\n    k = s;  wi = 0;  off = 1;  b = 1\r\n    for d = 0 … dim−1:\r\n        k_mod = k mod (degree+1);  k = k div (degree+1)\r\n        v_d   = pseudo[e,d] · (kernel_size[d] − degree · is_open_spline[d])\r\n        wi   += ((⌊v_d⌋ + k_mod) mod kernel_size[d]) · off;  off ← off · kernel_size[d]\r\n        b    ← b · B_degree(frac(v_d), k_mod)\r\n    basis[e,s] = b;   weight_index[e,s] = wi\r\n\r\nmessage[e,:] = Σ_s basis[e,s] · (x[src[e],:] @ weight[weight_index[e,s],:,:])\r\nout[i,:]     = Σ_{e: dst[e]=i} message[e,:] / (deg(i) 若 aggr='mean'，否则 1)\r\nout          = out + x @ root_weight + bias\r\n```\r\n\r\n`B_degree(v, k_mod)` 为 B-spline 分片多项式，`v ∈ [0,1)`，`frac(v) = v − ⌊v⌋`：\r\n\r\n| degree | k_mod = 0 | k_mod = 1 | k_mod = 2 | k_mod = 3 |\r\n|--------|-----------|-----------|-----------|-----------|\r\n| 1 | 1 − v | v | — | — |\r\n| 2 | 0.5v² − v + 0.5 | −v² + v + 0.5 | 0.5v² | — |\r\n| 3 | (1 − v)³ / 6 | (3v³ − 6v² + 4) / 6 | (−3v³ + 3v² + 3v + 1) / 6 | v³ / 6 |\r\n\r\n边界约定：`edge_index[0]` 为 source、`edge_index[1]` 为 target（PyG 约定）；`deg(i)` 为目标节点的入边数，为 0 时除法按 1 处理；伪坐标必须落在 [0, 1]。基函数满足单位分解 `Σ_s basis[e,s] = 1`。\r\n\r\n`root_weight` 项是对节点**自身**特征 `x[i]` 的线性变换，不经过基函数与聚合；它与 `edge_index` 中可能出现的**显式自环边**（`src == dst`）是两条独立路径——后者按普通边参与 `basis`/gather/聚合。两者可以同时存在并叠加。\r\n\r\n### 输入输出规格\r\n\r\n| 张量 | 形状 | 数据类型 | 含义 |\r\n|------|------|---------|------|\r\n| x | [N, C_in] | float32 / bfloat16 | 节点特征 |\r\n| edge_index | [2, E] | int64 | 边表，[0] 为 source、[1] 为 target |\r\n| edge_attr | [E, dim] | 与 x 同 | 伪坐标，取值 ∈ [0, 1] |\r\n| weight | [K, C_in, C_out] | 与 x 同 | B-spline 核权重，K = ∏ kernel_size[d] |\r\n| root_weight | [C_in, C_out] | 与 x 同 | 可选，节点自身特征的线性变换权重，缺省时不参与计算 |\r\n| bias | [C_out] | 与 x 同 | 可选偏置，缺省时不参与计算 |\r\n| output | [N, C_out] | 与 x 同 | 输出特征 |\r\n\r\n`basis` [E, S] 与 `weight_index` [E, S] 为中间量，不属于接口输出。\r\n\r\n维度约束：N ∈ [16, 65536]，E ∈ [64, 262144]，dim ∈ {2, 3}，kernel_size[d] ∈ {2, 3, 4}，degree ∈ {1, 2, 3}，C_in, C_out ∈ [8, 128]；单次测试规模满足 `E · (degree+1)^dim · C_in · C_out ≤ 2³¹`。当 `is_open_spline[d] = True` 时，要求 `kernel_size[d] ≥ degree + 1`，使缩放后的伪坐标非负。允许存在孤立节点（入度为 0）与自环。\r\n\r\n支持范围：只做前向，不计算反向梯度；`aggr` 只支持 `'add'` 与 `'mean'`，不支持 `'max'`；不支持二分图形式（`x` 为 source/target 特征元组）、稀疏张量边表、`in_channels = -1` 的延迟初始化。\r\n\r\n### 属性参数\r\n\r\n| 参数 | 类型 | 默认值 | 含义 |\r\n|------|------|--------|------|\r\n| dim | int | 必选 | 伪坐标维度 |\r\n| kernel_size | list[int] | 必选 | 每一维的核尺寸，长度 = dim |\r\n| is_open_spline | list[bool] | [True] × dim | 每一维使用开/闭 B-spline 基 |\r\n| degree | int | 1 | B-spline 基阶数，取 1/2/3 |\r\n| aggr | str | 'mean' | 聚合方式，'add' 或 'mean' |\r\n\r\n`is_open_spline` 只影响式中的缩放因子（开样条取 `kernel_size[d] − degree`，闭样条取 `kernel_size[d]`）；`degree` 决定每维基函数个数与 `S`，须与分片多项式表一致。\r\n\r\n### 功能示例\r\n\r\n常数核退化：取 `weight[k]` 对所有 `k ∈ [0, K)` 为同一个矩阵 `W₀`，并取 `root_weight = 0`、`bias = 0`。由单位分解有 `message[e,:] = x[src[e],:] @ W₀`，于是 `aggr='mean'` 时输出为邻域均值传播 `x'_i = mean_{j∈N(i)} (x_j W₀)`，`aggr='add'` 时输出为 `Σ_{j∈N(i)} x_j W₀`。该示例用于确认基函数求和归一、gather 索引与聚合方向正确。\r\n\r\n### 任务要求\r\n\r\n针对不同Data type和不同shape维度设计算子逻辑，保证算子精度正确：float32 结果满足 atol ≤ 1e-4、rtol ≤ 1e-4，bfloat16 结果满足 atol ≤ 1e-2、rtol ≤ 1e-2。\r\n\r\n在保证正确性的前提下，充分发挥系统的计算能力和数据搬运能力，优化算子效率。\r\n\r\n**禁止事项**：禁止调用 PyG `SplineConv` 以及 `pyg-lib`/`torch_spline_conv` 的现成 `spline_basis`/`spline_weighting` 实现、CPU 回退、关闭或近似基函数分片多项式。",
+ "code_template": "custom_template",
+ "cann_version": "9.0.0",
+ "create_time": "2026-09-21T09:50:02.928Z",
+ "score_mode": 1,
+ "use_baseline": false,
+ "iterations": 5,
+ "difficulty": 4,
+ "tags": [],
+ "testcases": [
+  {
+   "testcase_id": {
+    "_id": "6aba4067694b590c3cdac758",
+    "type": "default",
+    "baseline": null,
+    "ID": 17436
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6aba4067694b590c3cdac75c",
+    "type": "default",
+    "baseline": null,
+    "ID": 17437
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6aba4067694b590c3cdac760",
+    "type": "default",
+    "baseline": null,
+    "ID": 17438
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6aba4067694b590c3cdac764",
+    "type": "default",
+    "baseline": null,
+    "ID": 17439
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6aba4067694b590c3cdac768",
+    "type": "default",
+    "baseline": null,
+    "ID": 17440
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6aba4067694b590c3cdac76c",
+    "type": "default",
+    "baseline": null,
+    "ID": 17441
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6aba4067694b590c3cdac770",
+    "type": "default",
+    "baseline": null,
+    "ID": 17442
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6aba4067694b590c3cdac774",
+    "type": "default",
+    "baseline": null,
+    "ID": 17443
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6aba4067694b590c3cdac778",
+    "type": "default",
+    "baseline": null,
+    "ID": 17444
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6aba4067694b590c3cdac77c",
+    "type": "default",
+    "baseline": null,
+    "ID": 17445
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6aba4067694b590c3cdac780",
+    "type": "default",
+    "baseline": null,
+    "ID": 17446
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6aba4067694b590c3cdac784",
+    "type": "default",
+    "baseline": null,
+    "ID": 17447
+   }
+  }
+ ],
+ "ranking_submission_mode": "latest",
+ "theory_show_answer": false,
+ "theory_max_attempts": null,
+ "theory_quota_days": 1,
+ "theory_quota_limit": 50,
+ "theory_pass_score": 60,
+ "theory_shuffle_questions": false,
+ "theory_shuffle_options": false,
+ "theory_selection_mode": "fixed",
+ "theory_questions": [],
+ "theory_quota_reset_at": "2026-09-21T09:50:02.928Z",
+ "theory_selection_rules": [],
+ "__v": 1,
+ "version_root_id": "6ab0fdcab0477ec41e342fc6"
+}

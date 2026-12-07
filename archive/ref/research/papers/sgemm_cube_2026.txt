@@ -1,0 +1,1903 @@
+                                         Highlights
+                                         SGEMM-cube: Precision-Recovery FP32 GEMM Approximation
+                                         on Ascend NPUs with FP16 Matrix Engines
+                                         Weicheng Xue, Baisong Xu, Kai Yang, Yongxiang Liu, Dengdeng Fan, Pengx-
+                                         iang Xu, Yonghong Tian
+
+                                            • Present an Ascend NPU implementation of the Ootomo-style two-word
+                                              FP32-accuracy GEMM approximation using FP16 Cube units.
+
+                                            • Under an RN FP32-accumulation model, derive a componentwise error
+arXiv:2507.23387v5 [cs.DC] 15 Aug 2026
+
+
+
+
+                                              bound for the three-term reconstruction that quantiﬁes the omitted
+                                              low-low product.
+
+                                            • Analyze residual scaling under round-to-nearest FP32-to-FP16 conver-
+                                              sion and clarify the resulting accuracy and range limitations.
+
+                                            • Compare elementwise and termwise accumulation strategies and show
+                                              their impact on numerical stability.
+
+                                            • Adapt standard GEMM blocking and double-buﬀering techniques to
+                                              Ascend’s software-managed memory hierarchy.
+
+                                            • Provide accuracy and performance evaluation on Ascend 910A, achiev-
+                                              ing up to 65.3 TFLOP/s, or 77% of the three-GEMM FP32-equivalent
+                                              peak.
+   SGEMM-cube: Precision-Recovery FP32 GEMM
+  Approximation on Ascend NPUs with FP16 Matrix
+                     Engines
+ Weicheng Xuea,1 , Baisong Xua,1 , Kai Yanga,1 , Yongxiang Liua , Dengdeng
+                Fana , Pengxiang Xua,∗, Yonghong Tiana,∗
+                  a
+                   Pengcheng Laboratory, 6001 Shahe West Road,
+                  Shibilong, Shenzhen, 518055, Guangdong, China
+
+
+
+
+Abstract
+Modern AI accelerators provide high-throughput low-precision matrix en-
+gines, but often lack eﬃcient support for FP32 GEMM. This paper presents
+SGEMM-cube, an FP32-accuracy GEMM approximation for Ascend NPUs
+built on FP16 Cube units. Following the ﬁxed-length two-word splitting of
+Ootomo and Yokota, each FP32 operand is represented by an FP16 high
+component and a scaled FP16 residual. The product is reconstructed from
+three FP16 GEMMs while omitting the residual-residual term; the method
+therefore targets FP32-level accuracy rather than bit-exact emulation. Under
+an RN FP32-accumulation model, we provide a componentwise error analysis
+showing that the omitted term is no larger than the rounding error of a short
+FP32 inner product and that, for practically relevant inner-product lengths,
+the overall error is dominated by ordinary FP32 accumulation. We further
+analyze residual underﬂow and scaling under round-to-nearest conversion,
+compare two accumulation orders, and adapt L1-aware blocking and double
+buﬀering to Ascend’s software-managed memory hierarchy. On Ascend 910A,
+SGEMM-cube is substantially more accurate than native FP16 GEMM, is
+comparable to the tested OpenBLAS FP32 SGEMM baseline for the evalu-
+ated input distributions and exponent range, and reaches 65.3 TFLOP/s, or
+77% of the three-GEMM FP32-equivalent peak.
+
+    ∗
+      Corresponding authors:      Pengxiang Xu (xupx@pcl.ac.cn),   Yonghong   Tian
+(tianyh@pcl.ac.cn).
+    1
+      These authors contributed equally to this work.
+Keywords: FP32 approximation, FP16 cube, numerical stability, matrix
+decomposition, high-performance computing, mixed precision
+
+
+1. Introduction
+    The evolution of specialized accelerators is reshaping the landscape of
+high-performance computing (HPC). Driven by the rapid progress in deep
+learning, modern computer systems increasingly rely on heterogeneous archi-
+tectures that integrate domain-speciﬁc hardware. Processors such as NVIDIA
+GPUs with Tensor Cores, AMD GPUs with Matrix Cores [1], Intel’s Gaudi
+accelerators [2], and emerging Ascend Neural Processing Units (NPUs) [3]
+deliver signiﬁcant speedups for matrix-dominated workloads, oﬀering orders
+of magnitude higher throughput than traditional CPUs.
+    These accelerators achieve high performance by concentrating their com-
+pute resources on low-precision formats such as half-precision ﬂoating point
+(FP16), bﬂoat16 (BF16), and INT8. Though eﬀective for many deep-learning
+workloads, low-precision formats often fail to meet the accuracy and dy-
+namic range requirements of scientiﬁc computing and of numerically sensi-
+tive machine-learning kernels [4, 5, 6, 7, 8, 9], which typically require FP32
+or higher precision. This discrepancy creates a major challenge: state-of-the-
+art accelerators are tuned for low-precision formats that cannot satisfy the
+precision needs of many scientiﬁc workloads.
+    To bridge this gap, this work investigates how to eﬃciently harness the
+compute density of low-precision hardware for workloads that require FP32-
+level accuracy. Speciﬁcally, we target scenarios where native FP32 matrix
+multiplication (GEMM) is unsupported or ineﬃcient, such as on Ascend 910A
+NPUs that expose high-performance FP16 matrix engines but lack equivalent
+FP32 compute units. We present SGEMM-cube, an Ascend-speciﬁc imple-
+mentation and analysis of an Ootomo-style two-word FP32-accuracy GEMM
+approximation that uses FP16 Cube units for the throughput-dominant ma-
+trix multiplications and FP32 arithmetic for reconstruction and accumula-
+tion.
+    Some terminology needs to be ﬁxed before going further, since two dis-
+tinctions are routinely blurred in this area. Emulating a high-precision op-
+eration with low-precision arithmetic is not the same as running a mixed-
+precision algorithm. Mixed-precision iterative reﬁnement [10, 11] executes
+diﬀerent operations of an algorithm in diﬀerent formats and recovers accu-
+
+
+                                      2
+racy through the structure of the algorithm; emulation reproduces one high-
+precision operation, here a single GEMM, using only low-precision units.
+Only the latter problem is treated here. The second distinction is between
+the Ozaki scheme [12] and the ﬁxed-length multiword splitting of Ootomo
+and Yokota [13]. These are frequently referred to interchangeably, but they
+diﬀer in an essential way, and it is the latter that SGEMM-cube implements.
+Sec. 2.2 sets out the diﬀerence.
+    Existing implementations are also not directly transferable. Solutions
+developed for NVIDIA GPUs and their Tensor Cores assume a relatively
+mature ecosystem: hardware-managed caches, a well-understood shared-
+memory hierarchy, and the CUDA programming model [13, 14]. The As-
+cend NPU exposes an L1/L0A/L0B/L0C/UB hierarchy that is managed
+entirely in software. Every transfer is issued explicitly, and no hardware
+cache masks a poor blocking choice. Its machine balance is high as well:
+256 TFLOP/s of FP16 Cube throughput against 1.2 TB/s of HBM band-
+width gives ≈ 213 FLOP/Byte, against ≈ 153 FLOP/Byte for an NVIDIA
+A100 SXM (312 TFLOP/s FP16 tensor, 2.04 TB/s), so a GEMM must sus-
+tain roughly 1.4× more reuse to stay compute-bound [15]. Schedules tuned
+for a GPU memory model do not port eﬃciently, which leaves an open ques-
+tion about how well precision-recovery techniques carry across accelerator
+families. We approach it by tuning the numerical formulation and the block-
+ing and pipelining schedule together for a bandwidth-constrained, software-
+managed NPU.
+    At its core, SGEMM-cube combines a numerical approximation technique
+with a performance-optimized implementation tailored to the memory hier-
+archy of a representative AI accelerator. The contributions of this work are
+as follows:
+   • Accuracy and range envelope: The two-word FP32-to-FP16 split is
+     implemented on Ascend NPUs and characterized as an FP32-accuracy
+     approximation, not a bit-exact FP32 emulation. The 22-bit relative-
+     error bound applies when the FP16 high component remains normal
+     and the scaled residual neither underﬂows nor overﬂows; under these
+     conditions, the representation has an eﬀective unit roundoﬀ of 2−22 ,
+     compared with 2−24 for FP32.
+   • Componentwise error bound for the three-term reconstruc-
+     tion: Under an RN FP32-accumulation model, Sec. 4.4 derives a con-
+     servative entrywise error bound for the termwise reconstruction that
+
+                                     3
+     separates representation, truncation, and FP32 accumulation errors.
+     The exact low-low coeﬃcient has the same leading-order scale as a
+     length-four FP32 accumulation bound and is smaller than the stan-
+     dard FP32 accumulation bound for k ≥ 5. Retaining the higher-order
+     terms, the complete bound is within a factor of two of the classical
+     FP32 GEMM bound for k ≥ 15.
+   • RN-based scaling and range analysis: Residual underﬂow and
+     overﬂow are analyzed under round-to-nearest conversion, where earlier
+     work assumed round-toward-zero. The analysis gives explicit lower and
+     upper bounds on the scaling exponent. We use 212 for the evaluated
+     low-magnitude exponent window, while a ﬁxed scale that covers the
+     full normal-FP16 high-component range must use 211 or an explicit
+     overﬂow guard.
+   • Accumulation order: Elementwise and termwise reconstruction are
+     compared. Termwise accumulation aggregates the correction terms be-
+     fore combining them with the high-order product, and is measurably
+     more stable in the low-exponent regime.
+   • Implementation and measurement: Blocking and double buﬀer-
+     ing, both standard techniques, are adapted to the software-managed
+     memory hierarchy of Ascend. We measure what each of them con-
+     tributes to throughput, and compare the result with FP16 HGEMM
+     and FP32 baselines.
+    Much of the above builds directly on existing results, so we should say
+at the outset what belongs to whom. The splitting formula, the omission of
+the low-low term, and the sign ﬂip induced by round-to-nearest conversion
+are due to Ootomo and Yokota [13]. The general error analysis of multiword
+products is due to Fasi et al. [16], and its narrow-range counterpart to Mary
+and Mikaitis [17]. The blocking and double-buﬀering of Sec. 5 follow Goto
+and van de Geijn [18]. Ours is the specialization to the FP16/FP32 pair on
+an FP16-only, software-managed matrix engine, the explicit constants and
+scaling rules that come out of it, and the measurements on Ascend hardware.
+
+2. Background and Related Work
+    The increasing divergence between the numerical precision demands of
+scientiﬁc computing and the capabilities of modern AI-oriented accelerators
+
+                                     4
+       Table 1: Peak throughput of representative AI accelerators in TFLOP/s
+
+                Chip Model                   FP16    FP32   FP64
+                Nvidia H100 SXM               989      67    34
+                Nvidia A100 SXM               312    19.5    9.7
+                AMD MI300X [1]               1307     163    81
+                Intel Gaudi 3 [2]             459     229     -
+                Huawei Ascend 910A [3]        256       -     -
+                Cambricon MLU370-X8            96     24      -
+                Muxi Xiyun C500               280     36      -
+                Shenwei SW26010-Pro [21]     55.3    14.0   14.0
+                Moore Threads MTT S4000       100     25      -
+
+
+(seen in Table 1) has spurred signiﬁcant research into mixed-precision al-
+gorithms [19, 20, 10, 11]. While many scientiﬁc applications still demand
+FP32 or FP64 precision for numerical stability, contemporary hardware in-
+creasingly favors lower-precision formats such as FP16 or even FP8 to max-
+imize throughput and energy eﬃciency. For example, the FP8 Tensor Core
+throughput of the NVIDIA H100 is roughly 60× higher than its FP64 through-
+put, and the Ascend 910A NPU [3] delivers ∼ 256 TF/s in FP16 but lacks
+eﬃcient support for FP32 GEMM. These trends motivate a practical ques-
+tion: how much FP32 accuracy can be recovered from low-precision matrix
+engines, and under what range and implementation constraints? We answer
+the accuracy half of this question with the rounding-error bound of Sec. 4.4
+and the range half with the underﬂow analysis of Sec. 4.
+
+2.1. Mixed-precision algorithms versus emulation
+    Two research directions are often grouped together under the heading of
+low-precision arithmetic, although they solve diﬀerent problems. A mixed-
+precision algorithm executes diﬀerent operations of a single algorithm in dif-
+ferent formats. Mixed-precision iterative reﬁnement, for instance, computes
+an LU factorization in low precision and reﬁnes the solution using residuals
+evaluated in high precision [10, 11, 19, 20]. Accuracy in the ﬁnal output is
+recovered by the structure of the algorithm, not by any individual kernel.
+Emulation, or precision recovery, instead approximates one high-precision
+operation using low-precision units. SGEMM-cube belongs to this second
+category, but only within the input-range and scaling constraints stated in
+Sec. 3; it is not a general drop-in replacement for IEEE-754 FP32 GEMM.
+
+
+
+                                        5
+2.2. Error-free (Ozaki) splitting versus ﬁxed-length multiword (Ootomo) split-
+      ting
+    Emulation itself splits into two families, and the present work belongs to
+the second of them.
+    The Ozaki scheme [12, 22, 14, 23] is an error-free transformation. Each
+operand is split into a data-dependent number of slices, with exponent ranges
+chosen so that every pairwise slice product and its accumulation are exact
+in the working precision. The full product is recovered as a sum of exactly
+computed low-precision GEMMs. Increasing the number of splits improves
+accuracy until only the ﬁnal summation limits it, and in the limit the exact
+product can be correctly rounded. Cost is the price of this generality: it grows
+with the dynamic range of the inputs and with the requested accuracy, and
+the number of GEMMs is not known in advance.
+    The Ootomo-style scheme [24, 25, 13, 26] uses a ﬁxed-length multiword
+representation instead. Each operand is written as a ﬁxed number of low-
+precision words, two in our case, and the product is approximated by keeping
+only the leading cross terms of the expansion. The discarded terms and the
+truncation of the representation both contribute a nonzero, though bounded,
+error, so this is an approximation and not an error-free transformation. In
+exchange, the cost is ﬁxed and known: three FP16 GEMMs for a two-word
+split with the low-low term dropped. That predictability is what makes the
+scheme attractive on a throughput-oriented matrix engine.
+    We avoid the label “Ozaki scheme” for SGEMM-cube throughout, and
+quantify the resulting approximation error in Sec. 4.4.
+
+2.3. FP32-from-FP16 precision recovery on matrix engines
+    Markidis et al. [24] introduced residual-reﬁnement schemes for Tensor
+Core GEMM: a one-sided variant using two GEMMs and a two-sided variant
+using four GEMMs. These variants reduce the error caused by converting
+FP32 inputs to FP16 at additional computation and storage cost. Ootomo
+and Yokota [13] later identiﬁed internal Tensor Core rounding and correction-
+term underﬂow as major remaining obstacles to matching FP32 SIMT-core
+accuracy.
+    To reduce this error, Feng et al. [25] proposed Egemm-TC, a reﬁnement
+that adopted a more careful decomposition and a rounding strategy closer to
+round-to-nearest (RN). Their implementation included warp-level cache reuse
+and register pipeline optimizations, yielding a 3.13× speedup over cuBLAS
+FP32 GEMM on NVIDIA Turing GPUs. However, the decomposition still
+
+                                       6
+failed to fully account for the implicit leading bit in FP32 representation,
+limiting the worst-case precision to approximately 21 bits.
+    Ootomo and Yokota [13] later identiﬁed another key source of error: the
+use of Tensor Cores for accumulation. Tensor Core units perform multiplica-
+tions in FP16 but may accumulate results using internal FP32 registers with
+RZ rounding [27]. This caused a systematic bias that could not be corrected
+by earlier schemes. They proposed performing the residual accumulation out-
+side the Tensor Core, using standard FP32 units with unbiased RN rounding.
+By scaling intermediate terms to prevent underﬂow and carefully structur-
+ing the summation, their implementation achieved accuracy matching FP32
+SIMT-core GEMM in their experiments, reaching 51 TFLOP/s for a limited
+exponent range with FP16 Tensor Cores and 33 TFLOP/s over the full FP32
+exponent range with TF32 Tensor Cores. To support matrices spanning the
+full FP32 exponent range, they later integrated TensorFloat-32 (TF32) into
+their framework, attaining ∼33 TFLOPS with negligible (∼ 1-bit) precision
+loss.
+    Ma et al. [26] presented APE, a framework that provides multiple low-
+precision strategies for FP32 emulation, including FP16-, BF16-, and TF32-
+based variants, together with error analysis and automatic strategy selection
+under range constraints. APE was implemented on both NVIDIA Tensor
+Core GPUs and Huawei Ascend processors. Its design space is broader than
+the ﬁxed formulation studied here: SGEMM-cube focuses on a two-word
+FP16, three-GEMM reconstruction on Ascend 910A, whereas APE also in-
+cludes other representation formats and operation counts; for example, its
+FP32-B conﬁguration uses six BF16 matrix multiplications.
+    In parallel to these FP32-from-FP16 approximation schemes, Li et al. [28]
+proposed QuanTensor, a general low-precision tensor computation framework
+for GPUs. QuanTensor decomposes high-precision GEMMs into multiple
+low-precision GEMMs combined with residual correction to recover accuracy.
+By ﬂexibly choosing the low-precision type and number of passes, it enables
+a tunable trade-oﬀ between throughput and precision. On NVIDIA GPUs,
+the INT8 variant achieves the highest throughput, while FP16/BF16 variants
+oﬀer better numerical stability with moderate performance gains. However,
+its multi-pass design requires repeated quantization and dequantization on
+the GPU platform, which can incur non-trivial overhead when many passes
+are used or when high accuracy is required.
+    Lin et al. [29] proposed MixPert, a compiler-integrated framework that
+approximates FP32 GEMM on GPU Integer Tensor Cores (ITCs) by decom-
+
+                                     7
+posing each operand into four INT8 segments. While prior work relies on
+FP16 or TF32, MixPert exploits the 8× ∼ 60× throughput of ITCs to de-
+liver 1.72× speed-up over cuBLAS FP32 with lower error than native FP32.
+A lightweight auto-tuner selects one of four accuracy levels under a user-
+supplied error bound, enabling deployment on both high-end and commodity
+GPUs without manual tuning.
+
+2.4. General error analyses of multiword and narrow-range products
+    The schemes above were originally analyzed one at a time. A general
+theory now exists that subsumes the FP16/FP32 instance studied here. Fasi
+et al. [16] represent a matrix as the unevaluated sum of two or more lower-
+precision matrices and, on top of a general block-FMA framework, develop an
+error analysis of multiword matrix multiplication covering the whole family
+to which the two-word FP16 split belongs. Their experiments on V100 and
+A100 GPUs also report something directly relevant here: double-fp16 satisﬁes
+the same worst-case bound as fp32 yet is measurably less accurate in practice,
+which they attribute to the rounding mode used inside the tensor cores. Mary
+and Mikaitis [17] take up the complementary diﬃculty, namely that low-
+precision formats have a narrow exponent range, so that accuracy is limited
+by underﬂow and overﬂow and not by rounding alone. They show that
+with a suitable scaling the underﬂow errors stay below the rounding errors.
+Blanchard et al. [30] and Fasi et al. [27] characterize the block-FMA and
+internal-rounding behavior of the hardware units themselves, and Higham
+and Mary [11] survey the area.
+    Sec. 4 does not generalize any of this. The bound in Sec. 4.4 is the
+two-word FP16/FP32 specialization of [16] with the constants written out,
+and the scaling rules in Sec. 4.2 instantiate the principle of [17] for FP16
+under round-to-nearest conversion, where several earlier implementation pa-
+pers assumed round-toward-zero. The reason for writing them out is practi-
+cal. Whether the scheme is usable for a given workload depends on concrete
+quantities: the two-word representation retains 22 signiﬁcand bits, the resid-
+ual is ampliﬁed by 212 only within a stated exponent window, the exact
+low-low coeﬃcient is dominated by the standard FP32 accumulation bound
+for k ≥ 5, and the retained complete bound is within a factor of two of the
+classical FP32 bound for k ≥ 15. These quantities turn out to predict the
+behavior we later measure.
+
+
+
+                                      8
+2.5. Positioning of this work
+    Prior work is not conﬁned to CUDA: APE [26] was also implemented on
+Huawei Ascend processors. SGEMM-cube therefore does not claim the ﬁrst
+precision-recovery GEMM implementation on Ascend. Its scope is formulation-
+speciﬁc: we specialize a ﬁxed two-word FP16, three-GEMM reconstruc-
+tion to Ascend 910A, derive explicit RN-based range and componentwise
+error bounds for this formulation, compare termwise and elementwise recon-
+struction, and evaluate an L1-aware implementation on the 910A software-
+managed memory hierarchy.
+    SGEMM-cube is best understood as an Ascend-speciﬁc realization of
+a known strategy, not as a new splitting algorithm. From Ootomo and
+Yokota [13] we take the two-word high/residual FP16 representation, the
+ampliﬁcation of the residual by a power of two before conversion, the fact
+that round-to-nearest conversion of the high word can ﬂip the sign of the
+residual, and the decision to omit the residual-residual product. The error-
+analysis framework comes from [16, 17] and the blocking and double-buﬀering
+methodology from [18]. What we add is a componentwise bound for this par-
+ticular three-term reconstruction, showing that the exact low-low coeﬃcient
+is below the standard FP32 accumulation bound for inner products of length
+ﬁve or more and that the retained full error bound stays within a factor
+of two of the classical FP32 GEMM bound once the inner-product length
+reaches 15; an underﬂow and scaling analysis carried out under RN conver-
+sion instead of RZ, which uses a residual ampliﬁcation factor of 212 within
+the evaluated exponent window; a comparison of termwise against elemen-
+twise accumulation; and an implementation and measurement campaign on
+an FP16-only, software-managed matrix engine, with measured blocking and
+pipeline ablations explaining the achieved 77% of the three-GEMM FP32-
+equivalent peak. An earlier Ascend study targeting low-bit HPL-MxP [31]
+indicates that kernels of this kind matter in practice on the same platform.
+
+3. Problem Scope and Precision-Recovery Formulation
+3.1. Scope and limitations
+    SGEMM-cube does not provide bit-exact FP32 emulation over the full
+IEEE-754 FP32 dynamic range. Instead, it provides an FP32-accuracy ap-
+proximation for matrix inputs whose magnitudes can be represented through
+FP16 high components and scaled FP16 residual components. In particu-
+lar, the high component of each operand is stored in FP16 and is therefore
+
+                                    9
+Table 2: Comparison of FP32 approximation methods using low-precision matrix engines.
+Note: For SGEMM-cube, the FP32-equivalent peak is deﬁned as one third of the native
+FP16 peak, because the method computes one approximate FP32 GEMM using three
+dominant FP16 GEMM terms.
+
+Work             Hardware      Decomposition /       Precision   Error Control               Performance Claim
+                 Target        Rounding              Loss        Mechanisms
+                               Method
+
+Markidis et      NVIDIA V100   One-sided residual    Input-      Residual correction on      Accuracy–cost trade-oﬀ
+al. [24]                       reﬁnement (2          dependent   one or both operands
+                               GEMMs) or
+                               two-sided
+                               reﬁnement (4
+                               GEMMs)
+
+Feng et          NVIDIA T4 &   Decomposition         2 bits      Warp-level cache/register   3.13× speedup over
+al. [25]         RTX6000       without hidden bit,               pipeline optimization       cuBLAS FP32
+                               RZ
+
+Ootomo et        NVIDIA A100   Decomposition with    1 bit       Accumulation outside        51 TFLOPS (surpassing
+al. [13]                       ampliﬁcation, RN                  Tensor Core to bypass       theoretical FP32 peak)
+                                                                 RZ rounding
+
+Ma et al. [26] NVIDIA V100,    APE:                  Strategy-   Error analysis;             64.15 TFLOPS on A100
+               T4, A100;       FP16/BF16/TF32        dependent   overﬂow/underﬂow-aware
+               Huawei          emulation with                    strategy selection
+               Ascend          automatic strategy
+                               selection
+
+Li et al. [28]   NVIDIA T4,    Multi-pass            N/A         Conﬁgurable & Flexible      Tunable
+                 RTX2080Ti     low-precision                     decomposition               precision–performance
+                               GEMM                                                          trade-oﬀ
+                               (FP16/INT8/INT4)
+                               with residual
+                               correction
+
+Lin et           NVIDIA A100   INT8 ﬁxed-point       3 bits      Compiler auto-tuning,       1.72× over cuBLAS FP32
+al. [29]                       decomposition, RN                 exponent alignment
+
+SGEMM-           Ascend 910A   Ootomo-style          2 signiﬁ- Componentwise error           65.3 TFLOPS, 77% of
+cube                           two-word FP16         cand bits bound; RN scaling             three-GEMM
+                               split with            in the    rules; termwise               FP32-equivalent peak
+                               RN-based              worst     accumulation
+                               residual scaling      case,
+                                                     range-
+                                                     dependent
+
+
+
+
+limited by the FP16 normal/subnormal range. Inputs larger than the FP16
+maximum value may overﬂow during the high-component conversion unless
+additional exponent management is introduced. Similarly, inputs far below
+the FP16 subnormal range cannot be accurately represented unless both the
+high and low components are scaled.
+   Therefore, SGEMM-cube targets moderate-range FP32 inputs, which
+commonly occur in many machine-learning and scientiﬁc workloads after
+normalization or problem-speciﬁc scaling. The method should not be inter-
+preted as a full replacement for IEEE-754 FP32 arithmetic. It uses FP16
+Cube units for the throughput-dominant GEMM operations, but still re-
+
+                                                        10
+quires FP32 accumulation, FP32 storage, and FP32 scalar/vector arithmetic
+for reconstruction.
+
+3.2. Notation
+    The argument below moves between bit-level, matrix-level and blocking-
+level descriptions. Table 3 collects the symbols used at all three levels; every
+symbol appearing later in the paper is listed there.
+
+3.3. FP32-to-FP16 Two-Component Representation
+    According to the IEEE-754 ﬂoating-point standard [32], a single-precision
+(FP32) number is represented using 32 bits: 1 sign bit (S), 8 exponent bits
+(E), and 23 mantissa (fraction) bits (M), with an implicit leading bit for
+normalized values. The actual value V is given by Eq. 1:
+
+                         V = (−1)S × 2(E−127) × (1.M)                           (1)
+
+Here, E − bias is the oﬀset exponent, and M is a 23-bit fraction. For normal-
+ized numbers, the leading bit before the decimal point is implicitly assumed
+to be 1.
+    A half-precision (FP16) number uses 16 bits: 1 sign bit, 5 exponent bits,
+and 10 mantissa (fraction) bits, also with an implicit leading bit. To approx-
+imate FP32 precision using FP16 units, an FP32 value V is decomposed into
+a high-order part (Vhigh ) and a low-order residual part (Vlow ), as conceptually
+illustrated in Fig. 1. This decomposition follows the round-to-nearest-even
+(RN) rule, which is critical for minimizing rounding errors.
+    To improve readability, we express Vhigh and Vlow separately in Eq. 2:
+
+          (
+
+             (−1) S
+                     × 2 (E ′ −15)
+                                   × 1.Mhigh if 1 ≤ E ′ ≤ 30 (normalized)
+
+ V      =
+
+
+    high
+              (−1)S × 2−14 × 0.Mhigh           if E ′ = 0 (subnormal)
+
+
+
+          
+           
+                  S′     (E ′ −15−11−1−N )
+                                                        if 1 ≤ (E ′ − 11 − 1 − N) ≤ 30
+          
+             (−1)    × 2                   × 1.M  low
+
+                                                       (normalized)
+
+  V low =
+
+          
+                                                       if (E ′ − 11 − 1 − N) = 0
+
+                 S′
+            (−1) × 2     −14
+                                × 0.Mlow
+                                                       (subnormal)
+                                                                                  (2)
+Here, E ′ is the biased 5-bit FP16 exponent, so that E ′ −15 and E ′ −12−N −15
+are the oﬀset exponents of the high and low parts, and Mhigh , Mlow are their
+
+                                        11
+                        Table 3: Notation used throughout the paper.
+
+Symbol                         Meaning
+Formats and rounding
+ﬂ16 (·), ﬂ32 (·)               Rounding of a real number to FP16 / FP32, round-to-nearest-even
+u16 = 2−11                     FP16 unit roundoﬀ (11-bit signiﬁcand: 10 stored + 1 implicit)
+u32 = 2−24                     FP32 unit roundoﬀ (24-bit signiﬁcand: 23 stored + 1 implicit)
+RN, RZ                         Round-to-nearest-even; round-toward-zero
+                               Inner-product length, i.e., the contraction dimension
+k                              in A ∈ Rm×k and B ∈ Rk×n
+         ku32
+γk =                           Worst-case rounding-error coeﬃcient for accumulating k terms in FP32
+      1 − ku32
+a = 1 + u16                    Shorthand used in the conservative componentwise bound
+τ = u216 (3 + 2u16 + 2u216 )   Exact-arithmetic truncation coeﬃcient in Eq. 11
+Scalar decomposition (Sec. 3–4)
+V                          An FP32 scalar to be split
+S, E, M                    Sign, biased exponent, and 23-bit stored mantissa of V (Eq. 1)
+Eoﬀset                     Unbiased (oﬀset) exponent of V , i.e. E − 127
+                           Minimum and maximum unbiased exponents
+emin , emax                of the ﬁnite FP16 high components
+Vhigh , Vlow               FP16 high component and FP16 residual component of V
+S ′, E′                    Sign and biased 5-bit exponent of the FP16 components
+Mhigh , Mlow               Stored mantissas of Vhigh , Vlow
+c ∈ {0, 1}                 Carry produced when V is rounded to Vhigh ; E − 127 + c = E ′ − 15
+                           Residual-class index: N = −1 denotes the midpoint tie;
+N                          otherwise 0 ≤ N ≤ 12 counts leading zeros below the split
+lM = 23                    Number of stored mantissa bits of FP32
+lMhigh = 10                Number of stored mantissa bits of FP16
+blow = 15                  FP16 exponent bias
+                           Residual scaling factor; sb is the scaling exponent
+sf = 2sb                   (sb = 12 in the evaluated exponent window)
+Matrix level (Sec. 4.4–4.5)
+A, B, C                     FP32 input matrices (m × k, k × n) and output (m × n)
+Ahalf , Bhalf               FP16 high components of A, B; written A[g] , B [g] per k-block
+                                                                     [g]  [g]
+RA,half , RB,half           Scaled FP16 residuals of A, B; written RA , RB per k-block
+g, G                        Index and last index of the k-dimension blocks, g = 0, . . . , G
+|A|                         Matrix of entrywise absolute values, (|A|)ij = |Aij |
+≤ (on matrices)             Entrywise inequality
+Blocking and performance (Sec. 5–6.3)
+bm , bk , bn              Block dimensions of the L1 tiles of A and B
+Nfused                    Number of A blocks resident in L1 simultaneously
+f                         L1 fusion eﬃciency factor, 0.92 ≤ f ≤ 1 in our experiments
+Ncore = 32                Number of AI cores on Ascend 910A
+OIproxy                   Normalized intensity proxy used for the ﬁrst-level performance diagnostic
+
+
+                                             12
+   Figure 1: Splitting a single FP32 ﬂoating number into two FP16 ﬂoating numbers
+
+
+stored mantissas. The symbol c denotes the carry introduced by rounding
+the high part, E − 127 + c = E ′ − 15, with c = 1 if the rounding carries and
+c = 0 otherwise. When c = 1, the residual V − Vhigh is negative and the low
+part’s sign bit diﬀers from S; this sign ﬂip is a direct consequence of using
+RN rather than RZ for the high-part conversion and was ﬁrst pointed out by
+Ootomo and Yokota [13]. Finally, N indexes the residual classes: N = −1
+denotes the midpoint tie used in the probability model below, while ordinary
+residuals have 0 ≤ N ≤ lM − lMhigh − 1 = 12.
+    The original FP32 value is then reconstructed as V ≈ Vhigh + Vlow . Since
+RN gives |V − Vhigh | ≤ u16 |V | and the second conversion incurs a further
+relative error of at most u16 , the two-word representation satisﬁes
+
+                  V − (Vhigh + Vlow ) ≤ u216 |V | = 2−22 |V |,                      (3)
+
+provided Vhigh remains a normal FP16 value (or zero) and the scaled residual
+is represented without underﬂow or overﬂow. Under these conditions, the
+pair (Vhigh , Vlow ) carries 11 + 11 = 22 signiﬁcand bits, two fewer than the 24
+of FP32 and eleven more than a standalone FP16 value, and behaves like a
+format of unit roundoﬀ 2−22 . Note that the residual V −Vhigh is itself exact in
+FP32, since it needs at most lM +1 = 24 signiﬁcand bits; multiplication by the
+power of two sf is exact as well. Nothing is lost before the second rounding;
+underﬂow or overﬂow in either FP16 component is what can invalidate Eq. 3.
+Sec. 4 takes up that question. The cost of all this is extra conversion work
+and storage, in return for eleven additional bits on hardware that oﬀers FP16
+
+                                        13
+matrix engines and nothing better.
+
+4. RN-Based Accuracy and Range Analysis
+    Equation 3 holds only while neither FP16 component underﬂows or over-
+ﬂows. This section establishes when those assumptions fail and how the
+residual scaling factor must be bounded to keep the representation valid.
+Mary and Mikaitis [17] treat the general version of the question, in which
+it is the narrow exponent range of a low-precision format, not its short sig-
+niﬁcand, that limits the accuracy of a matrix product. What follows is the
+FP16 instance, worked out for RN conversion. Several earlier implementa-
+tion papers assumed RZ instead; the diﬀerence moves the boundary cases
+and accounts for the scaling factor adopted here being diﬀerent from theirs.
+
+4.1. Underﬂow and Gradual Underﬂow under RN
+    Underﬂow and gradual underﬂow primarily aﬀect the low-order compo-
+nent Vlow , because of its smaller magnitude. Throughout this subsection,
+gradual underﬂow means that the magnitude of the exact residual lies below
+the smallest normal FP16 value, 2−14 , whereas underﬂow means that it lies
+below the smallest positive FP16 subnormal, 2−24 . These are range events
+for the exact residual and should not be interpreted as saying that round-
+to-nearest conversion necessarily produces zero. In particular, a value below
+2−24 but suﬃciently close to it may round to the smallest FP16 subnormal,
+whereas values below the halfway threshold 2−25 round to zero, with the
+exact midpoint handled by the ties-to-even rule.
+    Ascend converts with RN, so we compute the probabilities of these range
+events under that assumption. For an FP32 input whose mantissa bits be-
+low the split point are uniformly distributed, let P (X, N = n) denote the
+joint probability that the residual has n leading zeros and that the high-part
+conversion is of type X, where X = T (the high part is truncated, c = 0) or
+X = R (the high part is rounded up, c = 1):
+
+
+
+
+                                     14
+                
+                
+                 0                 if n < −1
+                
+                    
+                   1 lM −lMhigh +1
+                
+                 2                if n = −1 and X = T or R
+                    1 n+2
+P (X, N = n) =      2
+                                    if 0 ≤ n < lM − lMhigh − 1 and X = T or R
+                
+                     l
+                
+                   1  M −lM high
+                                    if n = lM − lMhigh − 1 and X = T
+                
+                   2
+                
+                  0                 if n = lM − lMhigh − 1 and X = R
+                                                                          (4)
+Here lM = 23 and lMhigh = 10 are the numbers of stored mantissa bits of
+FP32 and FP16 (Table 3). The special case n = −1 corresponds to the tie
+in which the 11th mantissa bit is 1 and all remaining bits are 0. The cases
+above are exhaustive and the probabilities sum to one.
+   The ﬁrst condition identiﬁes residuals whose exact magnitudes enter the
+FP16 subnormal range, while the second identiﬁes residuals whose exact
+magnitudes fall below the smallest positive FP16 subnormal:
+           (
+             Eoﬀset − lMhigh + blow − 3 < N (gradual underﬂow)
+                                                                          (5)
+             Eoﬀset + blow − 3 < N            (underﬂow)
+where Eoﬀset = E −127 is the oﬀset exponent of the FP32 input and blow = 15
+is the FP16 exponent bias. Summing P (X, N = n) over the values of N that
+trigger each condition gives
+
+       
+                                   lM −lMhigh −1
+       
+                                       P
+       
+       Pu+gu (Eoﬀset ) =
+                                                     (P (T, N) + P (R, N))
+                             N =Eoﬀset −lMhigh +blow −2
+                                                                              (6)
+       
+       
+                           lM −lMhigh −1
+                                P
+       
+       
+       Pu (Eoﬀset ) =                     (P (T, N) + P (R, N))
+                         N =Eoﬀset +blow −2
+
+   Accordingly, Pu+gu is the probability that the exact residual lies in or
+below the FP16 subnormal range, whereas Pu is the probability that it lies
+below 2−24 . The latter is not the probability that the RN conversion returns
+zero.
+   As shown in Fig. 2(a), residual-range loss becomes a signiﬁcant concern
+when the oﬀset exponent of the original FP32 number is small. If subnormals
+are not supported by the hardware, the probability that the exact residual
+enters the subnormal range exceeds 10% at Eoﬀset = 0. If subnormals are
+
+                                              15
+supported, the probability that the exact residual falls below the smallest
+positive FP16 subnormal becomes signiﬁcant only below Eoﬀset = −10 and
+approaches 100% for Eoﬀset < −12. This statement concerns the magnitude
+of the exact residual, not the probability that RN conversion produces zero.
+
+4.2. Residual Scaling Strategy
+    In practice the value of N, the number of leading zeros of Vlow , is not
+known to the caller. As the exponent of the exact residual drops below
+−14, the residual enters the FP16 subnormal range and progressively loses
+eﬀective signiﬁcand bits. If its exponent drops below −24, its magnitude is
+smaller than the smallest positive FP16 subnormal. This does not imply that
+every such residual is converted to zero under RN: values suﬃciently close
+to 2−24 may round to the smallest subnormal, whereas suﬃciently smaller
+values round to zero. In either case, the 22-bit representation guarantee no
+longer holds. Scaling the low part before conversion is therefore essential.
+
+Rule 1 (Underﬂow Mitigation): Under RN rounding, when the absolute
+value of an FP32 number is below 2−2 , the low part must be scaled to pre-
+serve 22 bits. If the value is below 2−12 , the exact residual can fall below
+the smallest positive FP16 subnormal, so decomposition without suﬃcient
+scaling no longer guarantees preservation of the low component.
+
+    It is important to note that once Vhigh enters the FP16 subnormal range,
+which can occur for inputs below the normal-FP16 threshold 2−14 , scaling
+only Vlow does not preserve the 22-bit relative-error guarantee. Whole-input
+scaling or explicit exponent management for the high component is then
+required, which is beyond the current scope of this work.
+    Conversely, amplifying Vlow introduces the risk of overﬂow if the scaled
+residual exceeds the representable upper range of FP16. Let emin = (E ′ −
+15)min and emax = (E ′ − 15)max denote the smallest and largest unbiased
+exponents of the ﬁnite FP16 high components in the input. Under RN, a
+suﬃcient upper bound follows from |V −Vhigh | ≤ 2emax −11 : the scaled residual
+remains in range if emax − 11 + sb ≤ 15. This gives the following rule.
+
+Rule 2 (Overﬂow Prevention): Choose sb ≤ 26 − emax . In particular,
+sb = 12 is guaranteed safe only when emax ≤ 14, unless residual overﬂow is
+explicitly detected and handled.
+
+
+
+                                      16
+    Rules 1 and 2 give suﬃcient lower and upper bounds on the scaling expo-
+nent. The lower bound allows residuals below the target u216 |V | accuracy level
+to round away, while the upper bound prevents the largest scaled residual
+from overﬂowing:
+
+                −3 − (E ′ − 15)min ≤ sb ≤ 26 − (E ′ − 15)max .              (7)
+    The choice of sb therefore depends on the input exponent window. If
+the ﬁnite high components span the entire normal FP16 range, with (E ′ −
+15)min = −14 and (E ′ − 15)max = 15, Eq. 7 gives the unique ﬁxed choice
+sb = 11. The value sb = 12 extends the protected low-magnitude range
+by one exponent but requires (E ′ − 15)max ≤ 14 or an overﬂow guard. For
+example, V = 32784 rounds to Vhigh = 32768, leaving a residual of 16;
+multiplying that residual by 212 gives 65536, which overﬂows FP16. The
+experiments below use sb = 12 for the evaluated low-magnitude exponent
+window rather than as a guarantee over the full FP16 range.
+    Based on Eq. 7, Fig. 2(b) shows how the number of retained signiﬁcand
+bits varies with the oﬀset exponent of the original FP32 input, both with and
+without scaling. Without ampliﬁcation, precision degrades gradually as the
+exponent decreases, particularly for values approaching the FP16 subnormal
+range. Setting sb = 12 shifts the curve left by 12 exponents and widens
+the high-precision region toward small inputs. Without scaling, the exact
+residual sits about 12 exponents below the input, so it enters the FP16 sub-
+normal range once Eoﬀset < −2 and falls below the smallest positive FP16
+subnormal once Eoﬀset < −12. These are range boundaries for the exact
+residual, rather than exact zero-rounding thresholds. Multiplying the resid-
+ual by 212 before conversion moves the two range boundaries to Eoﬀset < −14
+and Eoﬀset < −24, respectively. The corresponding upper-range condition is
+emax ≤ 14, as stated in Rule 2.
+    Both rules instantiate a general principle for narrow-range formats: scale
+the residual as far from the underﬂow threshold as the largest entry permits,
+so that the remaining underﬂow error stays below the rounding-error tar-
+get without causing overﬂow. Mary and Mikaitis [17] state and analyze this
+principle for arbitrary formats. Equation 7 is its suﬃcient FP16/RN special-
+ization for the two-word representation. The experimental choice sb = 12 is
+therefore range-dependent; sb = 11 is the conservative ﬁxed choice over the
+full normal-FP16 high-component range.
+
+
+
+                                      17
+                 1
+                                              underflow +
+                0.8
+                                              gradual underflow
+  Probability
+
+
+
+                0.6                           underflow                                      22
+
+
+
+
+                                                                            Precision bits
+                0.4
+
+                0.2                                                                          11
+
+                                                                                                                           floating point decomposition
+                 0
+                 -15   -10    -5       0        5      10         15                                                       amplified floating point decomposition
+
+                             V FP32 offset exponent                                                       -13      -2               15             27
+                                                                                                                V FP32 offset exponent
+(a) Probability of subnormal-range and below-
+subnormal-range residuals                                                                         (b) Precision bits and FP32 exponent
+
+                       Figure 2: Analysis of residual range loss and retained precision bits
+
+
+4.3. Three-Term Reconstruction and the Omitted Low-Low Product
+    Converting FP32 inputs directly to FP16 reduces the signiﬁcand to 11
+bits. SGEMM-cube instead applies the two-word split of Sec. 3 to both
+operands and expands the product, as formulated in Eq. 8. Although the
+dominant multiplications are executed by FP16 Cube units, the reconstruc-
+tion and accumulation of the terms are performed in FP32: Ascend NPUs
+provide FP32 scalar/vector arithmetic, FP32 accumulation in the L0C buﬀer,
+and FP32 memory storage, but no high-throughput native FP32 matrix en-
+gine. The method therefore uses FP16 matrix units for the throughput-
+critical operations but is not an FP16-only arithmetic pipeline.
+
+
+
+ Ahalf = to_half(Asingle ), RA,half = to_half((Asingle − to_single(Ahalf )) × sf )
+
+
+
+ Bhalf = to_half(Bsingle ), RB,half = to_half((Bsingle − to_single(Bhalf )) × sf )
+
+
+C
+   single = Asingle Bsingle
+
+         ≈ (Ahalf + RA,half /sf )(Bhalf + RB,half /sf )
+
+
+
+         = Ahalf Bhalf + RA,half Bhalf /sf + Ahalf RB,half /sf + RA,half RB,half /sf 2
+
+           |                       {z                        }   |        {z         }
+
+                                           computed: three FP16 GEMMs                                                    dropped, bounded by Eq. 9
+                                                                              (8)
+    Here Asingle , Bsingle are the FP32 inputs and Csingle the FP32 output, while
+the high parts Ahalf , Bhalf and the scaled residuals RA,half , RB,half are FP16.
+The splitting formula, the ampliﬁcation of the residual by sf and the decision
+to drop the low-low product all come from Ootomo and Yokota [13]. They
+are restated here because the constants derived in Sec. 4.4 depend on them.
+For the remainder of this section we abbreviate A ≡ Asingle and B ≡ Bsingle .
+    The low-low term is not zero, and calling it negligible without a bound
+settles nothing. By RN the unrounded residual of A satisﬁes |A − Ahalf | ≤
+
+                                                                       18
+u16 |A|, and the subsequent FP16 conversion inﬂates it by at most a further
+factor (1 + u16), giving |RA,half /sf | ≤ u16 (1 + u16 )|A| entrywise, and similarly
+for B. The dropped term then satisﬁes
+
+   RA,half RB,half /s2f ≤ u216 (1 + u16 )2 |A| |B| = 2−22 |A| |B| + O(u316), (9)
+
+where | · | and ≤ act entrywise and |A| |B| is the ordinary matrix product of
+the nonnegative matrices |A| and |B|. The leading coeﬃcient is u216 = 2−22 =
+4u32 . Retaining the factor (1 + u16 )2 , the exact coeﬃcient is slightly larger
+than γ4 but smaller than γ5 ; the omitted term therefore has the same leading-
+order scale as a length-four FP32 accumulation bound and is dominated by
+the classical FP32 accumulation bound for k ≥ 5.
+    Three error sources are left: the two-word representation error of Eq. 3,
+the FP32 accumulation inside each of the three GEMMs, and the ﬁnal com-
+bination of the three result matrices. RN matters for all three, since RZ
+would introduce a systematic bias that does not cancel. We assume through-
+out that the Cube unit accumulates its FP16 products into FP32 with RN.
+Under that assumption Ascend diﬀers from NVIDIA Tensor Cores, whose
+internal accumulation rounds toward zero [27], the eﬀect to which Fasi et
+al. [16] attribute the observed accuracy gap between double-fp16 and fp32
+on GPUs. SGEMM-cube would then have no need for the “accumulate out-
+side the matrix unit” correction that Ootomo and Yokota [13] introduced on
+the A100. We have not veriﬁed the Cube’s internal rounding directly, and a
+characterization in the style of [27] would settle the point; see Sec. 7.
+
+4.4. A Componentwise Error Bound
+    We now bound the error of the complete scheme. The result is the two-
+word FP16/FP32 specialization of the multiword analysis of Fasi et al. [16],
+stated with the constants written out, since it is the constants that decide
+whether the scheme is usable at a given k and a given accuracy target.
+    Write R̃A = RA,half /sf for the descaled residual and let EA = A − Ahalf −
+R̃A be the representation error, so that by Eq. 3
+ |EA | ≤ u216 |A|,     |R̃A | ≤ u16 (1 + u16 )|A|,   |Ahalf | ≤ (1 + u16 )|A|, (10)
+entrywise, and analogously for B. Let a = 1 + u16 . Expanding AB =
+(Ahalf + R̃A + EA )(Bhalf + R̃B + EB ) and subtracting the three terms actually
+computed leaves the exact-arithmetic truncation
+          T = R̃A R̃B + EA B + (Ahalf + R̃A )EB ,        |T | ≤ τ |A||B|,      (11)
+
+                                         19
+where we used |Ahalf + R̃A | = |A − EA | ≤ (1 + u216 )|A|, and
+                                                   
+                         τ = u216 3 + 2u16 + 2u216 .                           (12)
+
+We now analyze the termwise reconstruction, in which the three GEMM re-
+sult matrices are accumulated separately and combined by two ﬁnal FP32 ad-
+ditions. A product of two FP16 numbers is exactly representable in FP32, so
+the three length-k FP32 accumulations contribute at most γk a2 (1+2u16)|A||B|.
+The two ﬁnal additions contribute at most γ2 (1+γk )a2 (1+2u16)|A||B|. Hence
+the computed termwise result C  b satisﬁes the conservative componentwise
+bound
+                  h                                              i
+    AB − C b ≤ τ + γk a2 (1 + 2u16 ) + γ2 (1 + γk )a2 (1 + 2u16 ) |A||B|. (13)
+
+Expanding this coeﬃcient to ﬁrst order gives
+                                                    
+        AB − C  b ≤ γk + 14u32 |A||B| + O u3 + γk u16 |A||B|.                  (14)
+                                             16
+
+Thus γk + 14u32 is the ﬁrst-order form of the bound, not the exact coeﬃcient
+after the higher-order terms are discarded.
+    Several consequences follow.
+    The classical bound for an FP32 GEMM is |AB − C      b32 | ≤ γk |A||B|. Equa-
+tion 14 shows that the leading scheme-speciﬁc contribution is the additive
+constant 14u32 , since u216 = 2−22 = 4u32 . The exact coeﬃcient retained in
+Eq. 13 is slightly larger than this ﬁrst-order expression; its ratio to the clas-
+sical FP32 bound falls below 2 at k = 15 and tends to 1 as k grows. Past
+a contraction depth of a few tens, FP32 accumulation is therefore the domi-
+nant term in the bound. This agrees with Fig. 9, where the measured error is
+essentially independent of m and n but varies with the accumulation depth
+k.
+    The dropped low-low term is not the dominant contribution for practical
+contraction depths. Its exact coeﬃcient is u216 (1 + u16)2 ; this is slightly larger
+than γ4 but smaller than γ5 , so the classical FP32 accumulation coeﬃcient
+exceeds it for k ≥ 5.
+    Since the bound is componentwise it is also a max-norm bound. Di-
+viding Eq. 13 entrywise, the relative error of entry (i, j) is bounded by the
+coeﬃcient in Eq. 13 multiplied by κij = (|A||B|)ij /|(AB)ij |, the usual can-
+cellation measure. This quantity equals one for nonnegative data and can be
+large when an inner product cancels. The bound therefore explains why the
+
+                                        20
+symmetric-sampling results in Fig. 8(a) can have larger relative errors than
+the non-negative results in Fig. 8(b). An empirical max-norm study remains
+to be done and is listed in Sec. 7.
+    Eq. 13 assumes ﬁnite intermediate values, no underﬂow or overﬂow in
+either FP16 component, exact representation of FP16 products in FP32,
+and RN FP32 accumulation. Outside the exponent window of Sec. 4.2, the
+eﬀective representation error can degrade toward native FP16 accuracy, as
+visible at small oﬀset exponents in Fig. 2(b).
+
+4.5. Elementwise vs. Termwise Accumulation
+    Equation 13 analyzes the termwise organization: three separately accu-
+mulated GEMM result matrices followed by two FP32 additions. The exact-
+arithmetic truncation is common to both organizations, but the elementwise
+implementation performs a diﬀerent number and ordering of block-level ad-
+ditions and therefore requires a separate rounding analysis. We compare the
+two organizations empirically below, and Fig. 3 shows both.
+    The notation in the two diagrams is as follows. The contraction dimension
+is partitioned into blocks indexed by g = 0, 1, . . . , G, one block per iteration
+of the k-loop of Algorithm 1. For block g, A[g] and B [g] are the FP16 high
+                                                                            [g]   [g]
+components of the corresponding sub-blocks of Ahalf and Bhalf , and RA , RB
+the matching scaled FP16 residual blocks from RA,half and RB,half . Each
+shaded box is one FP16 Cube GEMM over one k-block: green for the high-
+                                                                [g]              [g]
+high products A[g] B [g] , orange for the two cross terms RA B [g] and A[g] RB ,
+which have to be divided by sf before they can join the high-high term.
+Every “+” node is an FP32 addition. Written out, Eq. 8 becomes Csingle ≈
+PG       [g] [g]      [g] [g]    [g] [g]
+                                               
+   g=0 A    B    + (RA   B    + A   RB   )/s f   , and the two strategies place the
+parentheses diﬀerently.
+
+Elementwise accumulation (Fig. 3(a)). For each block g in turn, the three
+products of that block are reduced into a single running FP32 accumulator,
+which is then carried into block g + 1:
+                                                                         
+  Cb = · · · A[0] B [0] + R[0] B [0] /sf + A[0] R[0] /sf + A[1] B [1] + · · · . (15)
+                           A                     B
+
+
+Only one accumulator is needed, which makes this the cheaper option in L0C
+and UB occupancy. The weakness is that every correction term of magnitude
+O(u16) goes directly into a running sum of magnitude O(1), so each addition
+can lose the correction’s low-order bits to swamping.
+
+                                         21
+          (a) elementwise computation                      (b) termwise computation
+
+Figure 3: Computation sequences of the SGEMM-cube precision recovery algorithm. Su-
+perscript [g] indexes the block of the contraction dimension, g = 0, . . . , G; green boxes are
+                               [g]               [g]
+A[g] B [g] , orange boxes are RA B [g] and A[g] RB , and “+” nodes are FP32 additions. In (a)
+the three terms of each block are folded into a single running accumulator; in (b) each of
+the three term streams is accumulated separately and the three results are combined once
+at the end.
+
+
+Termwise accumulation (Fig. 3(b)). The three term streams are accumulated
+separately over all blocks and combined once at the end:
+                                1 X [g] [g]     1 X [g] [g] 
+               XG                    G                 G
+        Cb =       A[g] B [g] +         RA B   +          A RB .     (16)
+               g=0
+                                s f g=0
+                                                  s f g=0
+
+Each of the three sums now aggregates terms of comparable magnitude. The
+corrections accumulate among themselves at full FP32 precision and meet the
+dominant product only once, in the ﬁnal addition, rather than G + 1 times.
+Two extra accumulators are the price, meaning more UB pressure and one
+additional pass of vector adds. We use this variant by default; Sec. 6.2 shows
+it to be the more accurate of the two in the small-exponent regime.
+    Eq. 15 is not the best elementwise order available. Summing the two
+                                                                       [g]
+cross terms within a block before adding the high-high product, (RA B [g] +
+       [g]   
+A[g] RB )/sf + A[g] B [g] , lets the corrections combine at their own scale at
+no additional cost, and is a per-block version of what makes Eq. 16 work.
+Fig. 3(a) reﬂects the order as we originally implemented it. Reordering this
+way should recover part of the gap to termwise accumulation but not all of
+it, since it removes the swamping inside a block and not across blocks. We
+have not measured how much.
+
+5. Implementation and Optimization on Ascend NPU
+5.1. Ascend 910A Architecture
+    The Huawei Ascend 910A NPU adopts the DaVinci architecture (Fig. 4),
+where each AI core integrates FP16 Cube units, a hierarchical memory sys-
+tem (L0A, L0B, L0C, L1, and a Uniﬁed Buﬀer, UB), and dedicated DMA
+
+                                              22
+           Figure 4: DaVinci architecture of Huawei Ascend NPU AI core
+
+
+engines. The aggregate FP16 Cube throughput is 256 TFLOP/s across 32
+AI cores; there are no native FP32 GEMM units. FP32 workloads must
+therefore be approximated on FP16-only engines, which raises challenges in
+both numerical accuracy and system eﬃciency.
+    Two properties of this hierarchy shape the implementation, and both can
+be put in numbers. The ﬁrst is machine balance. Dividing 256 TFLOP/s
+by 1.2 TB/s of HBM bandwidth gives ≈ 213 FLOP/Byte, so a kernel has
+to sustain at least that much arithmetic per byte fetched to stay compute-
+bound. An NVIDIA A100 SXM (312 TFLOP/s FP16 tensor, 2.04 TB/s)
+sits at ≈ 153 FLOP/Byte and an H100 SXM (989 TFLOP/s, 3.35 TB/s) at
+≈ 295 FLOP/Byte. The 910A is therefore about 1.4× more compute-dense
+per byte of bandwidth than the A100, though not more so than the latest
+GPUs; its balance sits at the demanding end of the current range with-
+out being unique. Under the three-GEMM FP32-equivalent convention the
+corresponding operation-count ratio is 85.3/1.2 ≈ 71 FLOP/Byte of logical
+FP32-equivalent work; Sec. 6.3 uses it only as part of a ﬁrst-level diagnos-
+tic rather than as a complete bottleneck classiﬁcation. The second property
+matters more. The hierarchy is managed entirely in software: every main-
+memory → L1, L1 → L0A/L0B and L0C → UB → main-memory movement is
+issued explicitly by the kernel, with no hardware cache to absorb a poor
+blocking choice. This, more than the machine balance, is what stops GPU-
+tuned schedules from porting.
+
+5.2. Relation to Standard GEMM Engineering
+    The blocking and double-buﬀering techniques described below are stan-
+dard practice in high-performance GEMM and follow the structure laid down
+
+
+                                       23
+by Goto and van de Geijn [18]. We claim no novelty for them. Two things in
+this section are speciﬁc to our setting. One is their instantiation on a memory
+hierarchy managed entirely in software, where Nfused provides an L1-capacity
+constraint and a traﬃc proxy guides the initial tile search before measured
+tuning. The other is that the decomposition needs three GEMMs, not one,
+so the same double-buﬀered pipeline (Algorithm 1) is instantiated once per
+term of Eq. 8, and the L1 and L0 budgets of Eq. 21 have to hold both the
+high and the residual FP16 operand copies. A reader already familiar with
+GEMM engineering can skip to the reuse proxy and the block-size constraints
+of Eq. 21.
+    The numerical formulation of Sec. 4 buys accuracy over direct FP16
+GEMM, but throughput on Ascend has to be earned separately. The DaVinci
+memory hierarchy is the binding constraint. Bandwidth from main memory
+to L1 is low relative to Cube throughput, no hardware cache compensates
+for a poor tiling choice, and a naive pipeline leaves the Cube units idle. We
+address these with L1-aware blocking, which cuts memory traﬃc by max-
+imizing reuse of the resident A tile, and double-buﬀered pipelining, which
+overlaps transfers with computation.
+
+5.3. L1-Aware Blocking
+    Eﬃcient utilization of the L1 buﬀer is critical for sustaining high through-
+put on Ascend NPUs, where the bandwidth from main memory to L1 is sub-
+stantially lower than that from L1 to the compute units (Fig. 4). Without
+careful blocking, frequent L1 reﬁlls stall the FP16 cube units, resulting in
+under-utilization of compute resources.
+    To address this bottleneck, we develop an L1-aware blocking strategy tai-
+lored to the hierarchical memory design of Ascend. The design is guided by
+two principles:
+    (1) Maximizing L1 Reuse for Matrix A: Blocks of matrix A are designed
+to reside in L1 for as long as possible, maximizing their reuse across multiple
+inner-loop iterations.
+    (2) Enabling Double Buﬀering for Matrix B: Space is reserved in L1
+for double buﬀering of matrix B blocks, allowing for alternating access and
+prefetching.
+    These principles aim to minimize data movement between main memory
+and L1 while maintaining a steady supply of operands to the cube units.
+Fig. 5 shows the block layout: A blocks are stored in row-major order in L1,
+and B blocks are streamed column-wise into alternating L1 buﬀers.
+
+                                      24
+                 Figure 5: Matrix blocking based on L1 cache reuse
+
+
+L1 Reuse Quantiﬁcation and Traﬃc Proxy. The degree of reuse is quantiﬁed
+by the number of A blocks that can be held in L1 simultaneously:
+                                                       
+                        L1 − 2bk bn            L1      bn       L1
+         Nfused = int                 = int         −2      =f       , (17)
+                           bm bk              bm bk    bm      bm bk
+
+where bm and bk denote the block height and width of A, and f (0.92 ≤ f ≤ 1
+in our experiments) accounts for the correction from bbmn ∼ O(1) and the ﬂoor
+operation. A larger Nfused allows more resident A tiles to share the streamed
+operand under the implemented loop ordering.
+    For the original parameter sweep, we use the following normalized traﬃc
+proxy:                   
+                         
+                                Ar = mk,
+                         
+                         
+                         
+                                       mkn
+                         
+                                Br =          ,
+                                      Ncore bm
+                                                                          (18)
+                         
+                                     2mkn bm
+                         
+                               Crw =            ,
+                         
+                                       f L1
+                         
+                         
+                          dataproxy = Ar + Br + Crw ,
+where m, k, n denote the matrix dimensions, bm , bk , bn the block sizes, Ncore =
+32 the number of AI cores, and f the L1 fusion eﬃciency factor. The three
+terms use the sharing assumptions of the implemented schedule and are useful
+
+
+                                        25
+for ranking candidate blocks, but they are not a complete physical aggregate-
+traﬃc identity: the exact byte count also depends on inter-core replication,
+loop ordering, and the placement of partial results. We therefore treat Eq. 18
+as a heuristic proxy rather than as a proof of a bottleneck.
+Normalized Intensity and First-Level Rooﬂine Proxy. From Eq. (17) and
+Eq. (18), we deﬁne the normalized intensity proxy
+                                          2mnk
+                      OIproxy =                          ,                  (19)
+                                  sA Ar + sB Br + sC Crw
+where 2mnk is the FP32-equivalent FLOP count of a single GEMM and
+sA , sB , sC are the element sizes used by the proxy (in our setting sA = sB =
+sC = 4). A corresponding ﬁrst-level ceiling is plotted as
+                                                           
+                    Pproxy = min Ppeak , βmem→L1 · OIproxy ,               (20)
+
+where Ppeak is the FP32-equivalent compute ceiling and βmem→L1 is the sus-
+tained main-memory→L1 bandwidth. Because Eq. 18 is a scheduling proxy
+rather than a complete aggregate byte count, Pproxy is used only as a qual-
+itative ﬁrst-level diagnostic. The measured blocking and pipeline ablations
+remain the basis for the performance conclusions.
+Hardware Block-Size Constraints. Block sizes are subject to hardware con-
+straints arising from cube computation alignment and buﬀer capacities:
+            
+            
+              bm , bk , bn ≡ 0 (mod 16) (cube alignment)
+            
+            b × b ≤ 64 × 256
+                m       k                (L0A capacity)
+                                                                       (21)
+            
+              bk ×  b n  ≤ 64 × 256     (L0B capacity)
+            
+            
+               bm × bn × 6 ≤ 248 × 1024 (L0C and UB capacity)
+
+Impact on L1 Fusion and the Initial bm Candidate. Exploring the feasible
+(bm , bk , bn ) space under Eq. 21 shows that Nfused decreases with bm bk , while
+f remains high for 0.5 ≤ bn /bm ≤ 2 (Fig. 6). The stationary point of the
+proxy in Eq. 18 is
+                                                           r
+              ∂     mkn       2mkn bm                            f L1
+                            +            = 0 ⇒ bm,proxy =               .
+            ∂bm Ncore bm         f L1                           2 Ncore
+On Ascend 910A this expression gives an initial candidate near the feasible
+multiple bm = 96. Because the proxy does not account for all replication,
+
+                                       26
+          100                                                              1
+                                              b n/b m = 0.5
+          90                                  b n/b m = 1
+                                                                         0.98
+                                              b n/b m = 1.5
+          80                                  b n/b m = 2
+                                                                         0.96
+          70
+                                                                         0.94
+          60
+
+                                                                         0.92     b n/b m = 0.5
+          50
+                                                                                  b n/b m = 1
+
+          40                                                              0.9     b n/b m = 1.5
+                                                                                  b n/b m = 2
+          30                                                             0.88
+           0.4   0.6    0.8   1   1.2   1.4     1.6           1.8           0.4   0.6      0.8    1   1.2   1.4   1.6     1.8
+                                                            10 4                                                        10 4
+
+                 (a) Nfused vs bm × bk                                                  (b) f vs bm × bk
+
+                       Figure 6: Impact of blocking size on Nfused and f
+
+
+
+
+   Figure 7: Comparison of single- and double-buﬀered pipelines based on L1 reuse
+
+
+L0 utilization, DMA setup, and scheduling eﬀects, it is not asserted to be
+a physical optimum. We therefore search the feasible block space experi-
+mentally; Sec. 6.3 reports both the bm = 96 baseline and the measured best
+conﬁguration.
+
+5.4. Double-Buﬀered Pipeline
+     While cache-aware blocking reduces memory traﬃc, the pipeline structure
+still constrains throughput: in a single-buﬀered design, each GEMM step
+must wait for data to be fully loaded into L1 before computation, leaving
+the cube units idle (Fig. 7 (a)). To overcome this limitation, we implement
+a double-buﬀered pipeline that overlaps data movement with computation
+across L1, L0A, and L0B, thereby maximizing concurrency (Fig. 7 (b)).
+
+
+                                                                    27
+    The key idea is to maintain two L1 buﬀers for matrix B blocks: while one
+buﬀer feeds the cube unit, the other prefetches the next block from global
+memory. This ensures that when the current block computation ﬁnishes, the
+next block is already staged in L1. Matrix A blocks, already optimized for
+reuse, remain resident in L1 across multiple inner-loop iterations, following
+the cache-aware blocking strategy in Sec. 5.3.
+    Let Tcomp and Tmem denote the computation and transfer time per block.
+A single-buﬀered pipeline requires Tcomp + Tmem per iteration, whereas the
+double-buﬀered design approaches max(Tcomp , Tmem ), eﬀectively hiding mem-
+ory latency whenever Tcomp & Tmem . In practice, overheads such as DMA
+setup and synchronization may prevent the full hiding of memory latency,
+forming a more practical performance bound of Tcomp + αTmem , where α
+represents the non-overlapped fraction of memory time.
+    The decomposition in Eq. 8 produces three structurally similar GEMM
+terms, each of which can be computed independently. To fully exploit the
+parallelism of the Ascend architecture and hide memory latency, we imple-
+ment each term using a double-buﬀered GEMM pipeline that overlaps data
+transfers with computation. This approach ensures that while one set of
+matrix blocks is being processed by the FP16 cube units, the next set is
+prefetched into L1, thereby keeping the compute units busy and minimizing
+idle cycles. Algorithm 1 outlines the generic procedure for one such term,
+which is directly applicable to Ahalf Bhalf , RA,half Bhalf /sf , and Ahalf RB,half /sf .
+
+6. Experimental Results
+    This section evaluates SGEMM-cube along two axes: (i) numerical accu-
+racy of the FP32 approximation (Sec. 6.2), and (ii) sustained throughput and
+scalability on Ascend NPUs (Sec. 6.3). We compare against FP16 HGEMM
+and FP32 baselines and report how the proposed system-level optimizations
+(Sec. 5) translate into end-to-end performance gains.
+
+6.1. Experimental Setup
+    For each accuracy experiment, matrix entries are independently sampled
+from either a symmetric uniform distribution U[−2e , 2e ] or a non-negative
+uniform distribution U[0, 2e ], where e denotes the FP32 oﬀset exponent. Un-
+less otherwise stated, each conﬁguration is repeated ﬁve times with diﬀerent
+random seeds, and we report the average relative error. The tested scaling
+exponents are sb ∈ {0, 6, 12}, corresponding to sf ∈ {1, 26 , 212 }.
+
+                                           28
+ Algorithm 1: Double-buﬀered GEMM for one decomposition term
+ in SGEMM-cube
+   Input: Matrix term (A, B) partitioned into M × K and K × N blocks; scaling
+           factor sf
+   Output: Accumulated result C ← A × B
+   foreach block row of A in parallel over Ncore cores do
+       foreach group of Nfused A-blocks do
+           // Stage A blocks into L1 (once per group)
+           prefetch FP16 component blocks of A into L1;
+           foreach column block of B do
+               // Double-buffered prefetch of B blocks
+               while computing on buﬀer p do
+                    prefetch next B block to buﬀer q;
+              // GEMM computation
+              Cblk ← Ablk × Bblk + Cblk ;
+              // Write-back if UB capacity reached
+              accumulate and store Cblk to global memory;
+
+
+
+
+   For accuracy evaluation, FP64 DGEMM is used as the reference result.
+FP32 OpenBLAS SGEMM, FP16 HGEMM, and SGEMM-cube are com-
+pared against this FP64 reference. For performance evaluation, through-
+put is computed as 2mnk/t, where t is the measured kernel execution time.
+For SGEMM-cube, we report FP32-equivalent throughput following the con-
+vention that one approximate FP32 GEMM requires three dominant FP16
+GEMM operations.
+   Platforms Three machines are involved. Note that all SGEMM-cube
+kernels run on the Ascend NPU; the Kunpeng CPU listed below is only the
+host and the CPU reference.
+   • Target: Ascend 910A NPU. 32 AI cores at 1 GHz, 256 TFLOP/s
+     FP16 Cube throughput, 1.2 TB/s main-memory bandwidth, and no
+     native FP32 matrix units. This is the platform on which SGEMM-cube
+     and the FP16 HGEMM baseline are measured. Architectural details
+     are given in Fig. 4 and Sec. 5.1.
+
+   • FP32 NPU reference: Ascend 910B3. 20 AI cores at 1.8 GHz, half
+     the L1 capacity per core relative to the 910A, doubled main memory,
+     and 1.6 TB/s bandwidth. Unlike the 910A it supports native FP32
+     GEMM, with a theoretical peak of 73.73 TFLOP/s. We run the vendor
+
+                                       29
+      CANN SGEMM here as an FP32 hardware reference.
+    • Host and CPU reference: Kunpeng 920. 192 64-bit ARM cores
+      across 4 sockets (48 cores/socket) in 8 NUMA nodes, each core with
+      64 KB L1, 512 KB L2 and 48 MB shared L3. This CPU hosts the 910A
+      node and is used only to run the FP64 DGEMM reference and the
+      OpenBLAS FP32 SGEMM baseline; no part of SGEMM-cube executes
+      on it.
+    Baselines and metrics For accuracy, we use FP64 DGEMM as the
+ground-truth reference and FP32 SGEMM (OpenBLAS) as a software base-
+line. On NPUs, we compare FP16 HGEMM and SGEMM-cube (element-
+wise/termwise variants). The relative error is deﬁned in Eq. 22. For perfor-
+mance, we report kernel throughput (TFLOPs) as 2mkn         time
+                                                                 on square or rectan-
+gular matrices, where 2mkn is the total number of ﬂoating-point operations
+and time is the kernel execution time. Unless noted, the termwise accumula-
+tion and cache-aware/double-buﬀered execution are enabled when evaluating
+SGEMM-cube.
+    Input generation To probe underﬂow-prone regimes and cancellation
+eﬀects, we follow two sampling strategies for FP32 inputs: (a) symmetric
+ranges [−2oﬀset exponent , 2oﬀset exponent ] and (b) non-negative ranges [0, 2oﬀset exponent ]
+(Fig. 8). We evaluate scaling exponents sb ∈ {0, 6, 12} (refer to Sec. 4.2).
+
+6.2. Accuracy Evaluation
+    We report the Frobenius-norm relative error
+                                    kCtrue − Ccalculated kF
+                            err =                           .                        (22)
+                                          kCtrue kF
+where Ctrue is obtained via FP64 DGEMM on the Kunpeng CPU, and Ccalculated
+covers SGEMM-cube (both variants), FP16 HGEMM, and FP32 OpenBLAS
+SGEMM.
+    A Frobenius-norm measure aggregates errors across entries and can hide
+a small number of badly computed entries. We do not measure the compo-
+nentwise error directly. Under the range and rounding assumptions stated
+in Sec. 4.4, Eq. 13 bounds the termwise result entry by entry; the measure-
+ments below report the realized normwise error rather than the worst-case
+coeﬃcient. The two views are complementary. What is still missing is an em-
+pirical max-norm study under adversarial rather than random inputs, which
+we leave to future work (Sec. 7).
+
+                                           30
+                   10 -3
+                                                                                                                  10 -3
+                                                                                                                            hgemm
+                                                                                                                            openblas sgemm
+                   10 -4                                hgemm                                                               elementwise sgemm-cube, sb=0
+                                                        openblas sgemm                                                      elementwise sgemm-cube, sb=6
+                                                                                                                  10 -4
+                                                        elementwise sgemm-cube, sb=0                                        elementwise sgemm-cube, sb=12
+                                                        elementwise sgemm-cube, sb=6                                        termwise sgemm-cube, sb=0
+                                                        elementwise sgemm-cube, sb=12                                       termwise sgemm-cube, sb=6
+                   10 -5
+  Relative error
+
+
+
+
+                                                        termwise sgemm-cube, sb=0                                           termwise sgemm-cube, sb=12
+                                                                                                                  10 -5
+
+
+
+
+                                                                                                 Relative error
+                                                        termwise sgemm-cube, sb=6
+                                                        termwise sgemm-cube, sb=12
+
+                   10 -6
+                                                                                                                  10 -6
+
+
+                   10 -7
+                                                                                                                  10 -7
+
+
+                   10 -8
+                       -14     -12   -10        -8         -6       -4      -2          0
+                                           V FP32 offset exponent                                                 10 -8
+                                                                                                                      -14   -12      -10        -8         -6       -4   -2   0
+                                                                                                                                           V FP32 offset exponent
+(a)         Uniform             sampling                                            from
+[−2oﬀset exponent , 2oﬀset exponent ]                                                              (b) Uniform sampling from [0, 2oﬀset exponent ]
+
+                             Figure 8: Relative error vs. oﬀset exponent under diﬀerent input ranges
+
+
+    Fig. 8 sweeps the FP32 oﬀset exponent under the two sampling regimes.
+With symmetric sampling (Fig. 8 (a)), destructive cancellation can depress
+kCtrue kF , amplifying the reported relative error (Eq. 22); this eﬀect is absent
+for non-negative sampling (Fig. 8 (b)). Across both settings, FP16 HGEMM
+exhibits the highest error (∼ 10−4 ). Without scaling (sb = 0), elementwise
+and termwise SGEMM-cube behave similarly, with termwise slightly better
+near zero oﬀset exponent, but both trail FP32 SGEMM, highlighting the ne-
+cessity of residual ampliﬁcation. Setting sb = 12 improves accuracy by 1 ∼ 2
+orders of magnitude in the evaluated low-exponent regime, while sb = 6 is in-
+suﬃcient; as Sec. 4.2 states, this choice is valid only within the corresponding
+upper-range condition.
+    Once scaling is applied the two accumulation strategies separate. With
+sb = 12, elementwise SGEMM-cube is comparable to the baseline SGEMM
+while termwise SGEMM-cube surpasses it in the small-exponent region. Equa-
+tion 13 models the termwise organization only; the elementwise organiza-
+tion incurs additional block-level additions whose eﬀect is measured here
+rather
+P [g]than  [g]
+                   P by
+                covered      that bound. Accumulating the correction streams
+                         [g] [g]
+   g RA B      and g A RB separately (Eq. 16) sums the small contributions
+among themselves
+          P           at FP32 precision and combines them with the dominant
+product g A[g] B [g] only once. This grouping reduces repeated swamping of
+the correction terms and explains the empirical advantage over the tested
+OpenBLAS FP32 baseline. It is not a general claim of superiority over every
+FP32 GEMM accumulation order.
+
+                                                                                            31
+                   10 -3                                                              10 -3                                                                            10 -3
+
+
+
+
+                   10 -4      hgemm                                                   10 -4                   hgemm                                                    10 -4      hgemm
+                              openblas sgemm                                                                  openblas sgemm                                                      openblas sgemm
+                              cann sgemm@910B3                                                                cann sgemm@910B3                                                    cann sgemm@910B3
+  Relative error
+
+
+
+
+                                                                     Relative error
+
+
+
+
+                                                                                                                                                      Relative error
+                              elementwise sgemm-cube, sb=12                                                   elementwise sgemm-cube, sb=12                                       elementwise sgemm-cube, sb=12
+                              termwise sgemm-cube, sb=12                                                      termwise sgemm-cube, sb=12                                          termwise sgemm-cube, sb=12
+                   10 -5                                                              10 -5                                                                            10 -5
+
+
+
+
+                   10 -6                                                              10 -6                                                                            10 -6
+
+
+
+
+                   10 -7                                                              10 -7                                                                            10 -7
+                       10 3   10 4                            10 5                        10 3        10 4             10 5                   10 6                         10 3   10 4                            10 5
+
+
+
+
+ (a) Relative error vs. m and n                                                               (b) Relative error vs. k                               (c) Relative error vs. m, k, and n
+
+                                             Figure 9: Relative error vs. input matrix sizes
+
+
+    Fig. 9 examines how error scales with matrix size at oﬀset exponent = 0.
+Varying m and n with ﬁxed k = 64×44 (Fig. 9 (a)) leaves the error nearly un-
+changed since accumulation depth is governed by k. Increasing k (Fig. 9 (b)
+and (c)) stresses summation stability; here, termwise SGEMM-cube consis-
+tently outperforms FP32 OpenBLAS SGEMM and the elementwise variant,
+aligning with our design that sums smaller-magnitude contributions ﬁrst.
+
+6.3. Performance Evaluation
+Rooﬂine-Guided Observations. Using Eq. 17, Eq. 18, and Eq. 19, we compute
+the normalized intensity proxy for each (bm , bk , bn ) conﬁguration and plot the
+ﬁrst-level ceiling of Eq. 20. The FP32-equivalent compute ceiling is deﬁned
+as one third of the hardware’s native FP16 peak, accounting for the three
+primary matrix multiplications in Eq. 8. Figure 10 overlays the measured
+single-buﬀer and double-buﬀer performance on this proxy. Because Eq. 18 is
+not a complete aggregate byte model, the ﬁgure is used only as a qualitative
+view of the parameter sweep and does not by itself prove that every point
+is compute-bound. The robust observation is empirical: double buﬀering
+improves realized throughput by overlapping data transfer and computation,
+while both implementations remain below the three-GEMM compute ceiling.
+    Figure 10 has two additional limitations. It represents only the main-
+memory → L1 path, whereas a complete hierarchical analysis would add sep-
+arate L1 → L0A/L0B and L0C → UB ceilings and would count aggregate traf-
+ﬁc consistently across cores. Its linear axes also diﬀer from the conventional
+log–log Rooﬂine presentation. We therefore do not use this ﬁgure to local-
+ize the residual gap to the compute ceiling; instruction-level and multi-level
+traﬃc measurements would be required for that purpose.
+
+
+
+                                                                                                             32
+                                       120
+                                                                              Memory-bound (BW=1.16 TB/s)
+                                       110                                    Compute peak = 85.33 TFLOP/s
+                                                                              Knee
+                                       100
+                                                                              Single-buffer
+                                                                              Double-buffer
+                                       90
+               Performance (TFLOP/s)
+                                       80
+
+                                       70
+
+                                       60
+
+                                       50
+
+                                       40
+
+                                       30
+
+                                       20
+
+                                       10
+                                             100   200    300    400    500   600    700      800   900   1000
+                                                         Operational Intensity (FLOPs/Byte)
+
+Figure 10: First-level intensity proxy for the single-buﬀer and double-buﬀer schemes on
+Ascend 910A. The plot is retained as a qualitative view of the parameter sweep; the
+measured throughput improvement from double buﬀering does not rely on a compute-
+bound classiﬁcation.
+
+
+Pipeline Ablation (Single vs. Double buﬀering). Fig. 11 sweeps block sizes
+and contrasts pipeline designs on 910A. The single-buﬀered pipeline peaks
+at 41.7 TFLOP/s (Fig. 11(a)). Enabling double buﬀering raises the peak
+to 65.3 TFLOP/s (Fig. 11(b)), a 57% gain by overlapping DMA transfers
+with compute and reducing stalls. Normalized to the FP32-equivalent com-
+pute roof on 910A (raw FP16 peak 256 TFLOP/s), this attains 77% of
+256/3=85.3 TFLOP/s. Low points at small blocks are explained by poor
+L0A/L0B utilization (pipeline bubbles) not explicitly captured by Eq. 21.
+The best conﬁguration (bm , bk , bn , Nfused )=(176, 64, 176, 44) attains the max-
+imum throughput.
+
+Size scaling and cross-platform comparison. Fig. 12 studies scaling. Increas-
+ing m, n pushes throughput past 60 TFLOP/s on 910A (Fig. 12(a)), slightly
+surpassing CANN FP32 SGEMM on 910B3 despite 910B3 having native
+FP32 units. As k grows (Fig. 12(b)), both SGEMM-cube@910A and CANN
+FP32@910B3 remain stable; SGEMM-cube reaches ∼60 TFLOP/s versus
+∼63 TFLOP/s on 910B3. When jointly scaling m, k, n (Fig. 12(c)), CANN
+FP32@910B3 degrades at very large sizes, whereas SGEMM-cube@910A
+maintains stable performance and eventually surpasses it, indicating that
+
+                                                                       33
+                                 90                                                                                                                                      90
+                                        b n / b m = 0.5                                                                                                                         b n / b m = 0.5
+                                                                                                                                                                                                                                (bm , bk, bn , N fused, Perf.) =
+                                 80     bn / bm = 1                                                                                                                      80     bn / bm = 1
+                                                                                                                                                                                                                                (176, 64, 176, 44, 65.3 T)
+                                        b n / b m = 1.5                                                                                                                         b n / b m = 1.5
+                                 70                                                                                                                                      70
+          Performance (TFlops)
+
+
+
+
+                                                                                                                                                 Performance (TFlops)
+                                        bn / bm = 2                         (bm , bk, bn , N fused, Perf.) =                                                                    bn / bm = 2
+                                                                            (192, 80, 192, 32, 41.7 T)
+                                 60                                                                                                                                      60
+
+                                 50                                                                                                                                      50
+
+                                 40                                                                                                                                      40
+
+                                 30                                                                                                                                      30
+
+                                 20                                                                                                                                      20
+
+                                 10                                                                                                                                      10
+                                  0.4   0.6       0.8           1           1.2           1.4                             1.6    1.8                                      0.4   0.6       0.8                               1           1.2         1.4            1.6        1.8
+                                                                                                                                     4
+                                                                                                                                10                                                                                                                                         10 4
+
+                                 (a) Performance of single-buﬀered pipeline                                                                                       (b) Performance of double-buﬀered pipeline
+
+                                              Figure 11: Performance impact of matrix blocking with L1 reuse
+                         80                                                                                        80                                                                                                80
+
+                         70                                                                                        70                                                                                                70
+
+                         60                                                                                        60                                                                                                60
+  Performance (TFlops)
+
+
+
+
+                                                                                            Performance (TFlops)
+
+
+
+
+                                                                                                                                                                                              Performance (TFlops)
+                         50                                                                                        50                                                                                                50
+
+                         40                                                                                        40                                                                                                40
+
+                         30                                                                                        30                                                                                                30
+
+                         20                                                                                        20                                                                                                20
+                                                      cann sgemm@910B3                                                                       cann sgemm@910B3                                                                                         cann sgemm@910B3
+                         10                           fp32 peak@910B3                                              10                        fp32 peak@910B3                                                         10                               fp32 peak@910B3
+                                                      termwise sgemm-cube, sb=12                                                             termwise sgemm-cube, sb=12                                                                               termwise sgemm-cube, sb=12
+                             0                                                                                     0                                                                                                 0
+                             10 3                 10 4                             10 5                            10 3              10 4                               10 5      10 6                               10 3                          10 4                            10 5
+
+
+
+          (a) Performance vs. m and n                                                                                     (b) Performance vs. k                                            (c) Performance vs. m, k, and n
+
+                                                                    Figure 12: Performance vs. input matrix sizes
+
+
+L1-aware blocking and double buﬀering sustain utilization even when matri-
+ces outgrow typical cache capacities.
+
+6.4. Discussion: What Transfers to Other Hardware
+    Ascend NPUs are not yet widely available outside a small number of
+installations. We should be clear about which of our results depend on that
+hardware and which do not.
+    Hardware-independent under the stated arithmetic model. The decom-
+position and range inequalities of Sec. 4 are format-level results, but the
+concrete error bound of Sec. 4.4 requires FP16 products to be exactly repre-
+sentable in FP32 and the three termwise accumulations and ﬁnal additions
+to follow the stated RN model. The scale is range-dependent: sb = 12 is
+valid only under the upper-exponent condition in Eq. 7, while sb = 11 is the
+conservative ﬁxed choice over the full normal-FP16 high-component range.
+
+
+                                                                                                                                            34
+The arithmetic motivation for termwise accumulation transfers to other de-
+vices, but its measured advantage must be re-evaluated for their reduction
+order. Under the assumed model, the exact low-low coeﬃcient is dominated
+by γk for k ≥ 5, and the complete bound is within a factor of two of the
+classical FP32 bound for k ≥ 15.
+    Hardware-dependent. The L1-capacity relation in Eq. 17, the constraints
+of Eq. 21, the traﬃc proxy in Eq. 18, and every measured throughput are spe-
+ciﬁc to the 910A. The general strategy transfers—keep one operand resident
+and double-buﬀer the streamed operand—but aggregate traﬃc, feasible tile
+sizes, and the best bm must be re-derived and re-measured for each target.
+On GPUs and TPUs the relevant capacities are shared memory and registers
+rather than L1/L0A/L0B/UB, and hardware caching changes the cost of a
+poor choice.
+    One systems observation is worth carrying across. Double buﬀering alone
+accounts for a 57% throughput gain here (Sec. 6.3), lifting the kernel from
+41.7 to 65.3 TFLOP/s without changing its operational intensity. Where
+no hardware prefetcher or cache is available to hide transfer latency, explicit
+pipelining is not a late-stage tuning step but a ﬁrst-order design decision, and
+an emulation kernel ported to such a device ought to be structured around
+it from the start. We have no matched measurements on a cache-based
+accelerator and so oﬀer no quantitative comparison.
+
+7. Limitations
+    Numerical scope. SGEMM-cube is not a bit-exact FP32 emulation. The
+ﬁrst-order form of the termwise bound contains the scheme-speciﬁc 14u32
+contribution in Eq. 14, while Eq. 13 retains the higher-order terms. Nor
+does the method cover the full FP32 dynamic range: inputs outside the
+FP16 representable window need additional exponent management or input
+scaling, which the current version does not implement. The experiments use
+the ﬁxed scale sf = 212 within the stated exponent window; covering the full
+normal-FP16 high-component range requires sb = 11, dynamic scaling, or an
+overﬂow guard. Our analysis also assumes that the Cube unit accumulates
+FP16 products into FP32 with round-to-nearest. Characterizing the unit’s
+internal rounding independently, along the lines of the Tensor Core study of
+Fasi et al. [27], would put that assumption on ﬁrmer ground.
+    Evaluation scope. The accuracy study reports Frobenius-norm relative er-
+rors on randomly sampled inputs. Equation 13 bounds the termwise compo-
+
+                                      35
+nentwise error a priori under the stated arithmetic assumptions, but we never
+measure it, and a normwise average can hide a small number of badly com-
+puted entries. A max-norm study using adversarially constructed, cancellation-
+heavy inputs is the most useful experiment missing from this paper. The
+ﬁrst-level proxy in Fig. 10 is also incomplete: it uses the schedule-normalized
+traﬃc expression of Eq. 18, covers only the main-memory → L1 path, and
+uses linear axes. A consistent aggregate, hierarchical Rooﬂine analysis would
+be needed to localize the residual gap to the compute ceiling.
+    Performance scope. Main-memory bandwidth alone does not explain the
+gap to the three-GEMM FP32-equivalent peak. DMA setup overhead, syn-
+chronization cost, instruction-scheduling overhead, imperfect L0A/L0B uti-
+lization for small tiles, and the conversion and reconstruction work around
+the Cube GEMMs are all plausible contributors. Separating them requires
+instruction- and pipeline-level proﬁling that we have not done.
+    Portability and reproducibility. The implementation targets the Ascend
+910A, and that hardware is not broadly available for rent or through re-
+search clusters, so third parties cannot easily reproduce the performance
+results. We have tried to keep the reproducible parts of this work indepen-
+dent of the hardware. The analysis of Sec. 4 and Sec. 4.4 can be checked
+on paper, and the accuracy experiments of Sec. 6.2 can be replicated on any
+platform by emulating FP16 rounding in software. The blocking constants
+and throughput ﬁgures cannot.
+
+8. Conclusion
+     This paper presented SGEMM-cube, a precision-recovery approximation
+for FP32 GEMM on Ascend NPUs with FP16 Cube units. It follows the
+Ootomo-style two-word splitting strategy, a ﬁxed-length multiword scheme
+distinct from the error-free Ozaki scheme, and rebuilds the matrix product
+from three dominant FP16 GEMM terms with FP32 accumulation. SGEMM-
+cube is not a bit-exact FP32 emulation and does not cover the full FP32 dy-
+namic range. It targets near-FP32 accuracy for inputs representable through
+FP16 high and residual components.
+     The analysis supplies explicit constants for this case. When the FP16
+high component remains normal and the scaled residual stays within range,
+the two-word representation retains 22 signiﬁcand bits, with a representation-
+error target of 2−22 . The omitted low-low product is bounded entrywise by
+u216 (1 + u16)2 |A||B|; its leading term is 2−22 |A||B|, and the exact coeﬃcient is
+
+                                        36
+dominated by the classical FP32 accumulation bound for k ≥ 5. Under the
+stated termwise RN model, Eq. 13 gives the conservative complete bound,
+while Eq. 14 reduces it to the familiar ﬁrst-order form (γk + 14u32 )|A||B|.
+Retaining the higher-order terms places the factor-of-two crossover at k = 15.
+This is the two-word FP16/FP32 specialization of the multiword analysis
+together with the narrow-range scaling principle. The scaling analysis also
+makes clear that sb = 12 is an experimental, range-dependent choice rather
+than a ﬁxed guarantee over the full FP16 range. Termwise reconstruction
+is more stable than elementwise accumulation in the evaluated low-exponent
+regime.
+    The implementation improves substantially on native FP16 GEMM and is
+comparable to, and in some tested cases more accurate than, the OpenBLAS
+FP32 SGEMM baseline for the evaluated input distributions and exponent
+range. With L1-aware blocking and double-buﬀered pipelining adapted to
+Ascend’s software-managed memory hierarchy it reaches 65.3 TFLOP/s on
+an Ascend 910A, 77% of the three-GEMM FP32-equivalent peak, with double
+buﬀering alone responsible for a 57% gain.
+    Several things remain to be done: a componentwise accuracy study un-
+der adversarial inputs, a hierarchical rooﬂine that separates the L1 and L0
+bandwidth ceilings, explicit exponent management to widen the supported
+dynamic range, input-dependent dynamic scaling, and a released implemen-
+tation. Extending the approach to INT8 and FP8 matrix units is also of
+interest, though the narrow-range diﬃculties become considerably more se-
+vere there.
+
+References
+ [1] C. Ambati, T. Diep, AMD MI300X GPU performance analysis (2025).
+     arXiv:2510.27583, doi:10.48550/arXiv.2510.27583.
+ [2] R. Kaplan, Intel Gaudi 3 AI accelerator: Architected for gen AI training
+     and inference, in: 2024 IEEE Hot Chips 36 Symposium (HCS), 2024,
+     pp. 1–16. doi:10.1109/HCS61935.2024.10665178.
+ [3] H. Liao, J. Tu, J. Xia, H. Liu, X. Zhou, H. Yuan, Y. Hu, Ascend:
+     A scalable and uniﬁed architecture for ubiquitous deep neural network
+     computing: Industry track paper, in: 2021 IEEE International Sympo-
+     sium on High-Performance Computer Architecture (HPCA), 2021, pp.
+     789–801. doi:10.1109/HPCA51647.2021.00071.
+
+                                     37
+ [4] H. Yu, H. Li, H. Shi, T. S. Huang, G. Hua, Any-precision deep neural
+     networks, Proceedings of the AAAI Conference on Artiﬁcial Intelligence
+     35 (12) (2021) 10763–10771. doi:10.1609/aaai.v35i12.17286.
+
+ [5] B. Zhuang, L. Liu, M. Tan, C. Shen, I. Reid, Training quantized neural
+     networks with a full-precision auxiliary module, in: Proceedings of the
+     IEEE/CVF Conference on Computer Vision and Pattern Recognition,
+     2020, pp. 1488–1497. doi:10.1109/CVPR42600.2020.00156.
+
+ [6] A. Vansteenkiste, J. Leliaert, M. Dvornik, M. Helsen, F. Garcia-Sanchez,
+     B. Van Waeyenberge, The design and veriﬁcation of MuMax3, AIP Ad-
+     vances 4 (10) (2014) 107133. doi:10.1063/1.4899186.
+
+ [7] G. P. Müller, M. Hoﬀmann, C. Dißelkamp, D. Schürhoﬀ, S. Mavros,
+     M. Sallermann, N. S. Kiselev, H. Jónsson, S. Blügel, Spirit: Multi-
+     functional framework for atomistic spin simulations, Physical Review B
+     99 (22) (2019) 224414. doi:10.1103/PhysRevB.99.224414.
+
+ [8] B. D. Wozniak, F. D. Witherden, F. P. Russell, P. E. Vincent,
+     P. H. J. Kelly, GiMMiK—generating bespoke matrix multiplication
+     kernels for accelerators: Application to high-order computational
+     ﬂuid dynamics, Computer Physics Communications 202 (2016) 12–22.
+     doi:10.1016/j.cpc.2015.12.012.
+
+ [9] M. J. Cawkwell, E. J. Sanville, S. M. Mniszewski, A. M. N. Niklasson,
+     Computing the density matrix in electronic structure theory on graphics
+     processing units, Journal of Chemical Theory and Computation 8 (11)
+     (2012) 4094–4101. doi:10.1021/ct300442w.
+
+[10] A. Haidar, S. Tomov, J. Dongarra, N. J. Higham, Harnessing GPU
+     tensor cores for fast FP16 arithmetic to speed up mixed-precision iter-
+     ative reﬁnement solvers, in: SC18: International Conference for High
+     Performance Computing, Networking, Storage and Analysis, 2018, pp.
+     603–613. doi:10.1109/SC.2018.00050.
+
+[11] N. J. Higham, T. Mary, Mixed precision algorithms in nu-
+     merical linear algebra, Acta Numerica 31 (2022) 347–414.
+     doi:10.1017/S0962492922000022.
+
+
+
+
+                                     38
+[12] K. Ozaki, T. Ogita, S. Oishi, S. M. Rump, Error-free transformations
+     of matrix multiplication by using fast routines of matrix multiplica-
+     tion and its applications, Numerical Algorithms 59 (1) (2012) 95–118.
+     doi:10.1007/s11075-011-9478-1.
+
+[13] H. Ootomo, R. Yokota, Recovering single precision accuracy from tensor
+     cores while surpassing the FP32 theoretical peak performance, The In-
+     ternational Journal of High Performance Computing Applications 36 (4)
+     (2022) 475–491. doi:10.1177/10943420221090256.
+
+[14] H. Ootomo, K. Ozaki, R. Yokota, DGEMM on integer matrix multipli-
+     cation unit, The International Journal of High Performance Computing
+     Applications 38 (4) (2024) 297–313. doi:10.1177/10943420241239588.
+
+[15] A. Gholami, Z. Yao, S. Kim, C. Hooper, M. W. Mahoney,
+     K. Keutzer, AI and memory wall, IEEE Micro 44 (3) (2024) 33–39.
+     doi:10.1109/MM.2024.3373763.
+
+[16] M. Fasi, N. J. Higham, F. Lopez, T. Mary, M. Mikaitis, Matrix mul-
+     tiplication in multiword arithmetic: Error analysis and application to
+     GPU tensor cores, SIAM Journal on Scientiﬁc Computing 45 (1) (2023)
+     C1–C19. doi:10.1137/21M1465032.
+
+[17] T. Mary, M. Mikaitis, Error analysis of matrix multiplication with nar-
+     row range ﬂoating-point arithmetic, SIAM Journal on Scientiﬁc Com-
+     puting 47 (4) (2025) B785–B800. doi:10.1137/24M1685109.
+
+[18] K. Goto, R. A. van de Geijn, Anatomy of high-performance matrix mul-
+     tiplication, ACM Transactions on Mathematical Software 34 (3) (2008)
+     12:1–12:25. doi:10.1145/1356052.1356053.
+
+[19] P. Micikevicius, S. Narang, J. Alben, G. Diamos, E. Elsen, D. Gar-
+     cia, B. Ginsburg, M. Houston, O. Kuchaiev, G. Venkatesh, H. Wu,
+     Mixed precision training, International Conference on Learning Rep-
+     resentations (ICLR) (2018). arXiv:1710.03740.
+
+[20] M. Rakka, M. E. Fouda, P. Khargonekar, F. Kurdahi, Mixed-
+     precision neural networks: A survey (2022). arXiv:2208.06064,
+     doi:10.48550/arXiv.2208.06064.
+
+
+
+                                    39
+[21] Z. Liu, X. Chu, X. Lv, H. Meng, H. Liu, G. Zhu, H. Fu, G. Yang, Sun-
+     wayLB: Enabling extreme-scale lattice boltzmann method based com-
+     puting ﬂuid dynamics simulations on advanced heterogeneous supercom-
+     puters, IEEE Transactions on Parallel and Distributed Systems 35 (2)
+     (2024) 324–337. doi:10.1109/TPDS.2023.3343706.
+
+[22] D. Mukunoki, K. Ozaki, T. Ogita, T. Imamura, DGEMM using tensor
+     cores, and its accurate and reproducible versions, in: High Performance
+     Computing, Vol. 12151 of Lecture Notes in Computer Science, 2020, pp.
+     230–248. doi:10.1007/978-3-030-50743-5_12.
+
+[23] Y. Uchino, K. Ozaki, T. Imamura, Performance enhancement of the
+     Ozaki scheme on integer matrix multiplication unit, The International
+     Journal of High Performance Computing Applications 39 (3) (2025) 462–
+     476. doi:10.1177/10943420241313064.
+
+[24] S. Markidis, S. W. Der Chien, E. Laure, I. B. Peng, J. S. Vetter, NVIDIA
+     tensor core programmability, performance & precision, in: 2018 IEEE
+     International Parallel and Distributed Processing Symposium Work-
+     shops (IPDPSW), 2018, pp. 522–531. doi:10.1109/IPDPSW.2018.00091.
+
+[25] B. Feng, Y. Wang, G. Chen, W. Zhang, Y. Xie, Y. Ding, EGEMM-
+     TC: Accelerating scientiﬁc computing on tensor cores with extended
+     precision, in: Proceedings of the 26th ACM SIGPLAN Symposium on
+     Principles and Practice of Parallel Programming, 2021, pp. 278–291.
+     doi:10.1145/3437801.3441599.
+
+[26] Z. Ma, H. Wang, G. Feng, C. Zhang, L. Xie, J. He, S. Chen, J. Zhai, Ef-
+     ﬁciently emulating high-bitwidth computation with low-bitwidth hard-
+     ware, in: Proceedings of the 36th ACM International Conference on
+     Supercomputing, 2022, pp. 1–12. doi:10.1145/3524059.3532377.
+
+[27] M. Fasi, N. J. Higham, M. Mikaitis, S. Pranesh, Numerical behav-
+     ior of NVIDIA tensor cores, PeerJ Computer Science 7 (2021) e330.
+     doi:10.7717/peerj-cs.330.
+
+[28] G. Li, J. Xue, L. Liu, X. Wang, X. Ma, X. Dong, J. Li,
+     X. Feng, Unleashing the low-precision computation potential of ten-
+     sor cores on GPUs, in: 2021 IEEE/ACM International Symposium
+
+
+                                     40
+    on Code Generation and Optimization (CGO), 2021, pp. 90–102.
+    doi:10.1109/CGO51591.2021.9370335.
+
+[29] Z. Lin, A. Sun, X. Zhang, Y. Lu, MixPert: Optimizing mixed-precision
+     ﬂoating-point emulation on GPU integer tensor cores, in: Proceedings
+     of the 25th ACM SIGPLAN/SIGBED International Conference on Lan-
+     guages, Compilers, and Tools for Embedded Systems, 2024, pp. 34–45.
+     doi:10.1145/3652032.3657567.
+
+[30] P. Blanchard, N. J. Higham, F. Lopez, T. Mary, S. Pranesh, Mixed
+     precision block fused multiply-add: Error analysis and application to
+     GPU tensor cores, SIAM Journal on Scientiﬁc Computing 42 (3) (2020)
+     C124–C141. doi:10.1137/19M1289546.
+
+[31] W. Xue, K. Yang, Y. Liu, D. Fan, P. Xu, Y. Tian, Unlocking high
+     performance with low-bit NPUs and CPUs for highly optimized HPL-
+     MxP on cloud brain II, in: SC24: International Conference for High
+     Performance Computing, Networking, Storage and Analysis, 2024, pp.
+     1–16. doi:10.1109/SC41406.2024.00088.
+
+[32] IEEE, IEEE Standard for Floating-Point Arithmetic, Tech. Rep.
+     IEEE Std 754-2019 (Revision of IEEE 754-2008), IEEE (2019).
+     doi:10.1109/IEEESTD.2019.8766229.
+
+
+
+
+                                   41
+

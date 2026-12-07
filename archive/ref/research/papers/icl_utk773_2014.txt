@@ -1,0 +1,775 @@
+                     2014 IEEE 28th International Parallel & Distributed Processing Symposium Workshops
+
+
+
+
+        New Algorithm for Computing Eigenvectors of the Symmetric Eigenvalue Problem
+
+
+                                     Azzam Haidar1 , Piotr Luszczek1 , and Jack Dongarra1,2,3
+                                                  1
+                                                      University of Tennessee Knoxville
+                                                      2
+                                                        Oak Ridge National Laboratory
+                                                         3
+                                                           University of Manchester
+
+
+                               Abstract                                         transformation matrix, that doubles the computational
+                                                                                complexity of the back-transformation procedure. Worse
+        We describe a design and implementation of a multi-stage                still, the back-transformation is performed with computate-
+     algorithm for computing eigenvectors of a dense symmetric                  bound routines that run at high percentage of the peak
+     matrix. We show that reformulating the existing algorithms                 performance. They are essentially based on the dense
+     is beneﬁcial in terms of performance even if that doubles the              matrix-matrix multiplies. Seemingly then, the use of
+     computational complexity. Through detailed analysis, we show               the two-stage algorithm is discouraged due to these
+     that the effect of the increase in the asymptotic operation count          challenges. Overcoming them is the motivation of the
+     may be compensated by a much improved performance rate. Our                research presented here.
+     performance results indicate that using our approach achieves
+     very good speedup and scalability even when directly compared              2. Related Work
+     with the existing state-of-the-art software.
+                                                                                   Solving the symmetric eigenvalue problem continues to
+                                                                                be an active research ﬁeld. Recently, many researchers took
+                            Index Terms                                         interest in this area and have developed various strategies
+                                                                                with a number of efﬁcient software implementations.
+        symmetric eigenvalue problem; eigenvectors; dynamic runtime             LAPACK [7] and ScaLAPACK [8] are considered robust
+     scheduling                                                                 pieces of open source software for shared- and distributed-
+                                                                                memory systems, respectively. Hardware vendors provide
+     1. Introduction and Motivation                                             well-tuned versions o LAPACK and ScaLAPACK. Recent
+                                                                                work has concentrated on accelerating the individual
+       Two-stage algorim was applied in the context of the                      components of the solvers, and, in particular, the reduction
+     symmetric eigenvalue problem and achieved signiﬁcant                       to the tridiagonal form, which is the most time consuming
+     performance gains [1], [2], [3], [4], [5]. However, there was              phase. A new type of algorithm that departs from the stan-
+     no attempt made to compute the eigenvectors using the                      dard one-stage reduction algorithms was introduced. The
+     two-stage approach. This work is, to our knowledge, the                    idea behind this recent technique is to split the reduction
+     ﬁrst attempt to provide this missing piece of functionality                phase into two or more stages, recasting the expensive
+     by addressing a variety of algorithmic challenges as well as               memory-bound operations that occur during the panel
+     by engineering an implementation that outperforms any                      factorization into compute-bound operations to beneﬁt
+     of the widely available software.                                          from the gains in peak performance of modern processors.
+       The two-stage method is effective method, for obtaining                  One of the ﬁrst uses of a two-stage reduction occurred in
+     eigenvalues of a symmetric (or hermitian) matrix, in                       the context of out-of-core solvers for generalized symmetric
+     comparison to the classic one-stage algorithm due to                       eigenvalue problems [9]. Then, a multi-stage method was
+     the lack of increase in computational complexity (for                      used to reduce a matrix to the tridiagonal, bidiagonal and
+     the highest order term): O(4/3 n3 ), and because it recasts                Hessenberg forms [10]. Consequently, a framework called
+     memory-bound operations as compute-bound kernels.                          Successive Band Reduction (SBR) was developed [11], [12] to
+     Thus, the challenge is shifted from dealing with scarcity of               provide the beneﬁts of the approach as a software library.
+     bandwidth to obtaining a device with higher computational                  Communication bounds for such reductions have been
+     power – clearly, a desirable situation if one considers                    established under the Communication Avoiding frame-
+     the current technology trends [6]. This recasting alone                    work [5]. The authors also show a model-driven optimiza-
+     produces appreciative increase in performance [1]. Further                 tion of a communication-optimal algorithm that is based
+     tuning contributes even more to the performance gains by                   on the two-stage approach [13]. A multi-stage approach has
+     reordering and merging the computational steps [3]. The                    also been applied to the Hessenberg reduction [14], [15].
+     drawback, that is commonly raised against the two-stage                    A rekindled interest in tile algorithms was also recently
+     method, is the introduction of an additional similarity                    seen when applied to the two-stage tridiagonal [3], [1]
+
+
+978-1-4799-4116-2/14 $31.00 © 2014 IEEE                                  1150
+DOI 10.1109/IPDPSW.2014.130
+and bidiagonal reductions [4]. The ﬁrst stage in these              The former operates on a small amount of data of
+implementations is implemented using high performance               the size nb × n, where nb and n are the width of
+kernels and asynchronous execution while the second stage           the band and the size of the matrix, respectively.
+is implemented based on cache-aware kernels and a task              Most operations in this stage are memory-bound and
+coalescing technique [3]. Recently, a distributed-memory            the parallelism is limited. Hence, it is better to let
+eigensolver library called ELPA [16] was developed for              this stage run on a small number of cores, which
+codes used in electronic structure calculations. It includes        increases data locality, rather than to let all the cores
+one-stage and two-stage tridiagonalization algorithms, the          work, which increases the data coherence trafﬁc. The
+corresponding eigenvector transformation, and a modiﬁed             latter applies the Householder reﬂectors generated
+divide-and-conquer routine that is capable of computing             by the bulge chasing stage in a complicated fashion
+the entire eigenspace or a portion thereof.                         and resolves the overlap between the reﬂector blocks.
+   Perhaps the most closely related research is our work            We combine the computation splitting (a technique
+on the parallelization of the bi-diagonal reduction on              based on the available number of resources and on the
+multicore processors [17]. The one and only similarity to           size of the Level 2 cache) with hybrid task scheduling.
+this paper is the use of a two-stage approach for a runtime         This combination is the main factor, that is used to
+scheduler that results in extra ﬂoating-point operations.           determine the block size required for data reuse, and
+The differences far more pronounced when this work is               the way in which parallelism is extracted for high
+scrutinized in more detail. In particular, in the current           performance. Section 6 provides further details about
+paper we develop and thoroughly analyze the performance             these techniques.
+model of the computational stages (see Section 4) and             • High performance ﬁne-tuned, memory-cognizant,
+use it to guide the algorithmic optimizations in Section 5          and compute-bound tasks. Our goal from the onset
+and implementation tuning in Section 6. Clearly, most if            was to use modern hardware efﬁciently by providing
+not all of the computationally crucial kernels had to be            plentiful parallelism that relies on splitting the com-
+written from scratch to take full advantage of the symmetry         putation into tasks that either increase computational
+of the eigen-value problem, which includes both a new               intensity or reduce data movement. Two main issues
+implementation and tuning to achieve optimal cache use              should be taken into consideration here. First, the
+for a smaller memory and ﬂoating-point count of these               task splitting and determination of granularity is es-
+kernels. The scheduling strategy and the prioritization             sential for obtaining high performance and scalability.
+of tasks has to account for a much more skewed timing               Moreover, the data reuse among the CPU-cores should
+characteristics where the compute-intensive tasks become            also be taken into consideration in order to minimize
+twice as short (as determined by the ﬂop-count) while the           communication and achieve good execution rate. To
+latency- and bandwidth-bound tasks continue running into            that end, we developed new ﬁne-tuned and memory-
+the same memory system bottlenecks: limited transfer rate           cognizant BLAS-like kernels for use during the second
+and very long fetch delays. This ﬁnally leads to the much           stage of the TRD reduction, i.e., for the bulge chasing
+greater inﬂuence of the Amdahl fraction [18] that deals             procedure. Another set of kernels was developed for
+with the memory-bound portion of the computation which              the update of the eigenvectors by the transformation
+in turn makes it more challenging to achieve good scaling           matrices. This is in contrast to the kernels that have
+and performance for a wide range of core counts and                 been developed by Luszczek et al. [1] only for the ﬁrst
+matrix sizes – the computational intesity of cache-resident         stage of the reduction to the tridiagonal form.
+kernels was much higher in our previous work [17].                  Sections 5 and 6 provide more information about
+                                                                    these new ﬁne-tuned and cache-friendly numerical
+3. Research Contributions                                           kernels.
+                                                                  • Examining the trade-off between higher perfor-
+                                                                    mance and extra computation. A judicious determi-
+   Besides the software development efforts that we inves-
+                                                                    nation of this trade-off reduces overall execution time,
+tigate to accomplish an efﬁcient implementation, we high-
+                                                                    which we believe will become increasingly important
+light three main contributions related to the algorithm’s
+                                                                    for the current and the future hardware designs. We
+design:
+                                                                    employ an advanced optimization strategy, which
+   • Mapping computation to hardware via both dynamic
+                                                                    consists of aggregating multiple applications of House-
+     and static scheduling. We developed our algorithm              holder reﬂectors occurring within a single data block.
+     in a way that facilitates mapping of computational             This removes the communications overhead as well as
+     tasks to the strengths of the available hardware               enhances the memory reuse while at the same adds
+     components, and taking appropriate care of the data            a small extra cost. We show in Section 7 how this
+     reuse. Our algorithm also uses techniques to mix               allows to obtain high performance algorithms that
+     between dynamic and static scheduling to extract               signiﬁcantly outperform any of the currently available
+     both efﬁcient scaling and performance. The impact              alternatives.
+     of these techniques may be observed during either
+     the bulge chasing stage or the eigenvectors update.
+
+
+                                                               1151
+   Routine   Method      TRD     Gen. Q      Eig of T     Update Z                stages that result in, ﬁrst, symmetric band form, and, later,
+                         4/ n3               4∼8/ n3        4n3
+   EVD        D&C          3        0            3                                tridiagonal form:
+   EVR       MRRR        4/ n3      0        O(n2 )         4n3
+                           3
+   EV          QR        4/ n3   24/3 n3      ≈ 6n3          0                                            4 n3     n2    n3
+                           3
+                                                                                                 t2-s =        + 6D  + 4 f                    (5)
+Table 1. Three most common methods for symmetric eigenvalue                                               3 αp     αp    αp
+                         problem.
+                                                                                  where D is the size of band after the ﬁrst stage and p  is
+                                                                                  the level of parallelism available in the second stage (bulge
+             Reduction    Operations       Sandy Bridge                           chasing): p  ⩽ min(D, p).
+             TRD           4× SYMV          45 Gﬂop/s                                Clearly, the one stage algorithm does not scale:
+             BRD           4× GEMV          26 Gﬂop/s                             limp→∞ t1-s = 4/3n3 /β as well as the two-stage one:
+             HRD          10× GEMV          13 Gﬂop/s                             limp→∞ t2-s = 6Dn2 /(αp  ). And for large problem sizes,
+ Table 2. Operation types and their counts for three two-sided                                                                 t
+                                                                                  two stage approach is superior: limp→∞ t 1-s = αp/β+         /2 f
+                                                                                                                                              3
+
+                          reductions.                                                                                           2-s      1+3f
+                                                                                                                                p
+                                                                                  considering the fact that the quantity α /β may easily
+                                                                                  exceed a few orders of magnitude even for a single socket
+                                                                                  multicore system – typical values are given as an example
+4. Algorithmic Complexity Study                                                   in Table 3 which are based on the operation types and
+                                                                                  counts included in Table 2. The question then remains in
+   In this paper, we make design choices that signiﬁcantly                        what range of problem sizes n the two-stage algorithm is
+affect the algorithmic complexity of our algorithm by                             viable or for each n t1-s = t2-s . By substitution in (4) and
+increasing it almost two-fold. This section details this                          (5) we obtain
+aspect of our work.                                                                                                      9βD
+   Computing eigenvalues of a dense Hermitian matrix A                                         n(α, β, D, f, p) =                              (6)
+                                                                                                                    2αp − 3fβ − 2β
+using an LAPACK algorithm proceeds by reducing A to a
+triangular form:                                                                  which from the theoretical stand-point allows for a wide
+                       A = ZΛZH .                      (1)                        range of problem sizes to beneﬁt from our two-stage
+                                                                                  algorithm.
+Computation of eigenvectors then proceeds                                            We do not concern ourselves here with the complexity
+                                                                                  of the second stage of the two-stage algorithm, the bulge-
+                           T = EΛEH                                  (2)          chasing procedure, because involves only a low-order
+with matrices Q1 and Q2 from the two stages:                                      terms. In particular,
+                                                                                                        the estimate of the operation count
+                                                                                  is n2 1 + nibb where ib and nb are internal and external
+        Z = Q1 Q2 E = (I − V1 T1 V1H )(I − V2 T1 V2H )E.             (3)
+                                                                                  blocking factors.
+where (V1 , T1 ) and (V2 , T2 ) represent the Householder
+reﬂectors generated during the ﬁrst and second reduction                          4.1. Comparison with the Bi-Diagonal Reduction
+stages, respectively. Table 1 presents the computational
+complexity that results from using one of the common                                 The analysis presented above could apply with an
+methods when the single stage approach is taken (Q2 ≡ I).                         appropriate scaling to our bi-diagonal reduction code [17].
+   Our model for execution time allows us to ascertain                            However, we did not apply this model before and therefore
+the validity of the two-stage approach for the case when                          it should be considered as a new contribution of this paper.
+both eigenvalues and eigenvectors are calculated. In the                             Furthermore, we would like to show how the symmetric
+one-stage approach we essentially have two components –                           eigenvalue problem is more sensitive to the hardware
+ﬁrst for the eigenvalues and second for the eigenvectors –                        speciﬁcation and the software implementation in com-
+each of which has cubic complexity:                                               parison with the SVD algorithm that we have succesfully
+                                                                                  parallelized before [17].
+                               4 n3   n3
+                      t1-s =        +2 f                             (4)             To simplify the exposition we can assume that the 3-
+                               3 β    αp
+                                                                                  stage process of computing eigen-values and eigen-vectors
+where α is the execution rate of xGEMM measured in                                of a symmetric matrix has the complexity:
+ﬂop/s, β is the execution rate for xGEMV, and f is the                                             4 3
+fraction of the number of desired eigenvectors (0 < f ⩽ 1).                                          n + O(n2 ) + 2n3 + 2n3             (7)
+                                                                                                   3
+For the two-stage approach, we need to account for both
+                                                                                  where the ﬁrst compent represents reduction to block tri-
+                                                                                  diagonal form, the second one – bulge-chasing to achieve
+       Parameter   AMD Magny-Cours          Intel Sandy Bridge                    tri-diagonal form, and the third one – computation of
+           α          10 Gﬂop/s                 20 Gﬂop/s                         the corresponding eigen-vectors. In comparison, our SVD
+           β           40 MB/s                    80 MB/s
+           p              12                         8                            algorithm that computes both singular values and singular
+Table 3. Sample values of the parameters used in the complexity                   vectors [17] has the complexity:
+                            formulas.                                                               8 3
+                                                                                                      n + O(n2 ) + 4n3 + 4n3                   (8)
+                                                                                                    3
+
+
+                                                                           1152
+which stems from the lack of symmetry in the SVD code                                                                                                                                * 
+and causes the ﬂoating-point instruction count to double.                               * 
+                                                                                *
+   The O(n3 ) components are amenable to parallelization                         '*
+because they are based on compute-intensive tasks that                           &*
+                                                                                 %*
+readily beneﬁt from the increased number of cores. The                           $*
+                                                                                 #*
+O(n2 ) component, on the other hand, is strictly memory-                         "*
+                                                                                 !*
+bound and not only suffers due to the lack of memory                              *
+bandwidth but also is sensitive to the memory latency since                      *
+                                                                                  *
+it involves small vectors. The square component is the
+
+
+
+
+                                                                                             "
+                                                                                                            #
+                                                                                                                           $
+                                                                                                                                          %
+                                                                                                                                                         &
+                                                                                                                                                                        '
+                                                                                                                                                                                       
+                                                                                                                                                                                                       
+                                                                                                                                                                                                                     "
+                                                                                                                                                                                                                                    $
+                                                                                                                                                                                                                                                   &
+                                                                                                                                                                                                                                                                   
+                                                                                                                                                                                                                                                                                 
+                                                                                                                                                                                                                                                                                                 "
+Amdahl fraction [18] of both algorithms but our previously
+
+
+
+
+                                                                                                                                                                                                                                                                                 
+parallelized SVD code [17] has disproportionally larger
+                                                                                                                                                                               (a)
+amount of readily parallizable workload. In comparison, the
+eigenvalue implementation, that we present here, is much
+                                                                                                                                                                                                     
+more sensitive to insufﬁcient parallelization and below we                                     ! ,                                                                                        "! , 
+present ways of dealing with this problem. This of course                                   !! , 
+
+is compounded by the fact that our multi-stage algorithm                        ! ,
+                                                                                 ) ,
+practically doubles the number of ﬂoating-point operations                       ( ,
+                                                                                 ' ,
+when compared with the traditional implementations.                              & ,
+                                                                                 % ,
+                                                                                 $ ,
+                                                                                 # ,
+5. Two-Stage Asynchronous               Algorithm      for                       " ,
+                                                                                 ! ,
+                                                                                   ,
+Tridiagonal Reduction
+
+
+
+
+                                                                                             $
+                                                                                                            %
+                                                                                                                           &
+                                                                                                                                          '
+                                                                                                                                                         (
+                                                                                                                                                                        )
+                                                                                                                                                                                       ! 
+                                                                                                                                                                                                      !"
+                                                                                                                                                                                                                     !$
+                                                                                                                                                                                                                                    !&
+                                                                                                                                                                                                                                                   !(
+                                                                                                                                                                                                                                                                  " 
+                                                                                                                                                                                                                                                                                 ""
+                                                                                                                                                                                                                                                                                                "$
+   Due to its computational complexity and data access
+                                                                                                                                                                               (b)
+patterns, the reduction to the tridiagonal form is challeng-
+ing to implement and optimize. Two approaches exist. The               Figure 1.(a) The percentage of the time spent in each kernel of the
+standard one-stage approach from LAPACK [7], whereby                  eigensolver using the standard one stage approach to compute
+the block Householder transformations are used to directly            the tridiagonal form; (b) the corresponding percentages for the
+reduce the dense matrix to tridiagonal form. A newer                  two-stage approach.
+algorithm that we refer to as two-stage approach, whereby
+a block Householder of transformations are used to ﬁrst
+reduce the matrix to a band form, and then, in the second             project [19]. The techniques used here are similar to the
+stage, bulge chasing procedure is used to reduce the                  one developed previously for multicore processors and
+band matrix to the tridiagonal form [3]. The one-stage                eigenvalue-only calculation [3]. In the following we strive
+approach is memory-bound because each reﬂector relies on              for completeness as we begin by brieﬂy describing the ﬁrst
+a symmetric matrix-vector multiplication with the trailing            stage (the reduction from dense to band), then we explain
+submatrix, which cuases the entire trailing submatrix to              in detail the reduction from band to the tridiagonal form
+be loaded into main memory without any regard to data                 and its ﬁne-grain scheduling techniques.
+reuse in the cache hierarchy. The resulting performance is
+bound by the main memory bandwidth for larger matrices                5.1. The First Stage: Reduction to the Band Form
+and exhibits a moderate speedup for smaller matrices that
+ﬁt entirely in one of the cache levels. Figure 1a shows                  The two-stage approach overcomes the memory band-
+the percentage of the total time for each of the three                width limitations of the one-stage approach. The ﬁrst stage
+components of the eigenvector routine using the standard              (the reduction to band) is compute-intensive and may be
+one-stage reduction approach when all the eigenvectors                performed efﬁciently using optimized kernels from Level
+are requested. When only a portion of eigenvectors are                3 BLAS. In particular, it relies on tile algorithms [20]. The
+needed, the reduction to the tridiagonal form consumes                matrix is split into tiles, whereby data within a tile is
+even greater portion of the execution time while the                  contiguous in memory and thus avoids the cache and TLB
+share of other phases diminishes. The ﬁgure indicates                 misses associated with strided access. The computation is
+that the reduciton to the tridiagonal form requires 90% of            then broken into tasks and proceeds that are organized
+the total computation time when only eigenvalues (or a                into a directed acyclic graph (DAG) [21]. The nodes
+small portion of eigenvectors) are needed and over 60%                represent tasks and the edges are the data dependences.
+of execution time when all the eigenvectors are requested.            Restructuring linear algebra algorithms as a sequence
+This, aside from the promising analysis from Section 4, was           of tasks that operate on blocks of data removes the
+the main motivation for our work, to extend the two-stage             bottleneck of BSP (or fork-join stages) barriers [22], [23]
+algorithm for computing both eigenvalues and eigenvectors.            and increases data locality. This required implementations
+To ease the development on the multicore architectures we             of new computational kernels [3], [2], [1], [4], [24] to be
+used the software infrastructure provided by the PLASMA               able to operate within the new algorithm and on the new
+
+
+                                                               1153
+  0                                  0                                             entries, as shown in Figure 2b, which must be annihilated
+                                                                                   by early enough in order to avoid the excessive growth of
+  5                                  5
+                                                                                   this ﬁll-in structure. Note that the triangular bulges created
+ 10                                 10                                             by the annihilation process of the sweep i overlap with
+                                                                                   those of the sweep i + 1, because of only one column shift
+ 15                                 15
+                                                                                   to the right and one row down. It is shown in Figure 2d,
+ 20                                 20                                             as the lower triangular portion of the cyan squares (the
+                                                                                   bulge created in sweep i + 1) overlaps with the lower
+ 25                                 25                                             triangular portion of the blue squares (corresponding to
+      0     5   10   15   20   25        0     5      10     15   20   25
+                                                             25                    the bulges created by the previous sweep i). Thus, during
+          (a) xHBCEU (red).                  (b) xHBREL (blue).
+                                                                                   the annihilation of sweep i, if we eliminate each of the
+  0                                  0                                             triangular bulges (the lower blue triangular of Figure 2b)
+                                                   sweep 1
+                                                                                   with a call to xHBREL for sweep i, then, at the next step,
+                                                     sweep 2
+  5                                  5
+                                                                                   the annihilation of sweep i + 1 creates a triangular bulge
+ 10                                 10                                             which will overlap with the one previously eliminated and
+                                                                                   cause appearance of ﬁll-in in the overlapped region. We
+ 15                                 15                                             can reduce the computational cost by only eliminating
+ 20                                 20
+                                                                                   the non-overlapped region of bulge, i.e., its ﬁrst column,
+                                                                                   instead of eliminating the entire triangular bulge created
+ 25                                 25                                             for sweep i. The remaining columns can be delayed for
+      0     5   10   15   20   25        0     5      10     15   20   25
+                                                             2                     elimination during the subsequent annihilation sweeps.
+          (c) xHBLRU (green)                 (d) bulge overlap.                    On the one hand, we can avoid an excessive growth of
+ Figure 2. Kernel execution of the TRD algorithm during the                        bulges – a bulge created once will expand dramatically
+second stage.                                                                      if not chased down the diagonal. On the other hand,
+                                                                                   our delayed annihilation allows us to reduce the extra
+                                                                                   computation. We designed our cache friendly xHBREL
+data structures.                                                                   kernel to take advantage of the fact that the created
+                                                                                   bulge (the blue block) remains in cache and so right
+5.2. The Second Stage: Reduction to the Tridiagonal                                after the annihilation the ﬁrst column occurs, the left
+Form                                                                               update is immediately applied to the remaining columns
+                                                                                   of the blue block. The third kernel, xHBLRU, continues
+   There are numerous shortcomings of the basic bulge                              the application of reﬂectors from the left to the green
+chasing procedure that triggered development of the                                block of Figure 2c. Since, the green block is remaining
+memory-aware numerical kernels and the scheduling                                  in cache, hence the kernel proceeds with the application
+techniques used here. The most problematic aspect of                               from the right to the symmetric portion. The annihilation
+the standard procedure is the element-wise elimination [3].                        resulting from each sweep comprises a single call to the
+We developed a bulge chasing that uses a very similar                              ﬁrst kernel followed by a repetitive calls to a repetition of
+algorithm but differs in using a column-wise elimination.                          the second and the third kernels. The implementation
+Our modiﬁcation adds a small amount of extra work but                              of this stage is done by using either a dynamic or a
+allows the use of the Level 3 BLAS kernels to compute                              static runtime environment that we developed [19]. In
+the transformations and to apply them in the form of the                           our opinion, this stage is one of the main challenges of
+orthogonal matrix Q2 which is the result of computation                            the overall algorithm as it poses challenges of tracking the
+in this phase. Below we present a brief description of                             data dependences. The annihilation from the subsequent
+the column-wise bulge chasing approach as well as the                              sweeps will generate computational tasks, which will have
+technique used for task scheduling and the enhancement                             partially overlapped data between tasks from previous
+of data locality. The bulge chasing algorithm consists of                          sweeps as seen in Figure 2d. We have used our data
+three new kernels. The ﬁrst kernel is called xHBCEU and                            translation layer (DTL) [1], and supplemented it with
+it triggers the beginning of each bulge chasing sweep by                           functional dependencies [3] to handle the dependences,
+annihilating the extra non-zero entries within a single                            and to provide sufﬁcient information to the runtime to
+column by calling the LAPACK’s xLARFG function. This is                            achieve the correctness in scheduling.
+shown in Figure 2a. The kernel then applies the computed
+elementary Householder reﬂectors to both sides of the                              6. The Application of the Orthogonal Matrices
+appropriate symmetric data block (red triangle), that is
+loaded into the cache memory. The second kernel, xHBREL,
+                                                                                   Q1 and Q2
+continues the application from the right derived from
+the previous kernel, either xHBCEU or xHBLRU. This                                   In this section, we discuss the application of the
+subsequently generates triangular bulges, new non-zero                             Householder reﬂectors generated from the two stages
+                                                                                   of the reduction to the tridiagonal form. We focus the
+
+
+                                                                            1154
+                                                                                                                                                   0
+discussion from §4 on the two-stage algorithm, whereby                    0
+
+
+the ﬁrst stage reduces the original Hermitian matrix A to                                                                                          5
+a band matrix B by applying a unitary Q1 to both sides of
+                                                                          5
+
+                                                                                                                                                           14
+A such that we obtain A = Q1 BQH1 . In the second stage,                 10                                                                       10                10
+the bulge chasing procedure reduces the band matrix B                                                                                                      15
+                                                                                                                                                                              7
+to a tridiagonal form by applying the unitary matrix Q2                  15                                                                       15
+                                                                                                                                                                    11
+                                                                                                                                                                                    4
+to both sides of B yielding B = Q2 T QH2 . This requires the                                                                                                                  8           2
+eigensolver iteration to update matrix E of Eq. (2) with                 20                                                                       20
+                                                                                                                                                                    12
+                                                                                                                                                                                    5           1
+the Householder reﬂectors generated during the reduction                                                                                                                      9
+                                                                                                                                                                                          3         0
+                                                                         25                                                                       25                13
+phase according to Eq. (3).                                                   0                5       10           15        20        25             0   5             10         615        20       25
+
+
+                                                                                                            (a)                                                               (b)
+   From the practical standpoint, the application of the
+V2 reﬂectors is not as straightforward as the application
+of V1 . To show this, we begin by ﬁrst describing the
+complexity and the design of the algorithm for applying V2 .
+                                                                                                                                                                              0
+
+
+We show the structure of V2 in Figure 3b. Note that the
+                                                                                                                                                                              1
+reﬂectors being applied represent the annihilation of the
+band matrix columns, and thus, each one is of length nb
+– the bandwidth size. A naı̈ve implementation would take                                                                                                                      2
+
+
+each reﬂector and apply it in isolation to the matrix E. Such                              core 0 core 1 core 2 core 0 core 1
+an implementation is memory-bound because relies on                                0
+                                                                                                                                                                     3              4
+
+
+Level 2 BLAS operations. If we want to group the separate
+anihilation operations and take advantage of the efﬁciency                         5                                                                                 5              7
+
+of Level 3 BLAS routines, we must pay attention to the
+overlap between the data they access as well as the fact                          10
+                                                                                                                                                               6              8           10
+
+that their application must follow the speciﬁc dependency
+                                                                                  15
+order dictated by the bulge chasing procedure. For example,                                4                                                                   9              11          14
+
+for sweep i, the annihilation of the column at position                           20
+                                                           (k)
+Bi,i:i+nb generates a set of k Householder reﬂectors vi ,                                  5                                                                   13             12          15
+
+each of length nb represented as column i of the matrix                           25
+
+
+V2 , which is shown in Figure 3b. The columns related to the
+                                                                                       0           5        10           15        20        25
+
+                                                                                                                  (c)                                                     (d)
+annihilation of sweep i + 1, are those presented in column
+i + 1 of V2 and so on with the caveat that each subsequent               Figure 3. (a) Tiling of V1 , (b) Blocking technique to apply V2 , (c)
+column is shifted one element below the previous column.                Distribution of the eigenvectors matrix that create independent
+Despite the dependences of this bulge chasing procedure,                fashion of applying Q2 which increase locality per core, (d) Por-
+                                         (k)
+it is possible to group the reﬂectors vi from sweep i with              tion of the DAG showing the dependency of the V's of V2 .
+those from sweep i + 1, i + 2,. . . , i +  and to apply them
+together in blocked fashion. This grouping is represented
+by the diamond-shaped region in Figure 3b. While each of                to the cache resuse afforded by groupping. The size of each
+those diamonds may be considered as a single block, their               block of E is small enough so that more than one of them
+application to the E matrix has to follow the order inherited           ﬁts in the L2 cache for increased data locality. For example,
+from the bulge chasing stage. For example, applying the                 core 1 applies all the portion of V to the magenta block of
+green block 4 and the red block 5 of the V2 in Figure 3b                Figure 3c, then it moves to its next assigned block – the
+modiﬁes the green block row 4 and the red block row 5,                  black block. The draw back is that we had to implement a
+respectively, of the eigenvector matrix E shown in Figure 3c.           new kernel that deals with the diamond-shape blocks in a
+This allows to observe the overlapping between the regions.             way that increases the cache reuse.
+The order dictates that block 4 needs to be applied before                 By comparison, the application of V1 to the resulting
+block 5. We have shown a sample of these dependences                    matrix, G = (I − V2 T2 V2H )E, may be done simply by using
+by the arrows in Figure 3b. We also represented them                    our tile algorithm. For one, there is no overlap between
+by the DAG in Figure 3d. This pattern of dependences                    the different parts of V1 . Each tile of a column block of
+allows a very limited number of parallel and pipelined                  V1 modiﬁes a different area of the matrix G. In Figure 3a,
+tasks. In practice however, it is possible to compute these             any tile of the magenta column modiﬁes different area
+efﬁciently by focusing on the matrix E and on how it is                 of G and so they can be applied independently. Also, the
+split into blocks of columns over the number of cores as                operations can be merged as shown in Figure 3a, which
+shown in Figure 3c. We can then apply each diamond block                renders their application a compute-intensive task that may
+independently to the appropriate portion of E. Moreover,                be achieved with efﬁcient BLAS 3 kernels. The elements
+this method does not require any data communication
+between cores reducing cache conﬂict misses in addition
+
+
+                                                                 1155
+of V1 are stored in a tile fashion as shown in Figure 3a                                 2.6
+                                                                                                    Our DSYEVD 100% of EV
+to increase data locality. The application “from the left”                               2.4
+                                                                                                    MKL DSYEVD 100% of EV
+has to satisfy only one constraint whereby the v4,3 – the                                2.2
+                                                                                             2
+black tile (4,3) – has to be applied before the magenta
+
+
+
+
+                                                                               Speedup
+                                                                                         1.8
+v4,2 . Similary, the magenta v4,2 needs to be aplied before
+                                                                                         1.6
+the blue v4,1 . The parallelism comes from two sources: the
+                                                                                         1.4
+matrix G is a set of independent tiles slated for update and,                            1.2
+also, the application of blocks of the V1 is independent. As                                 1
+a result, the design of the tile algorithm generates a large                             0.8
+number of independent tasks that can be applied in an                                    0.6
+                                                                                                  2k 4k 6k 8k 10k12k14k16k18k20k22k24k
+asynchronuous manner using either a static or dynamic                                                        Matrix size
+scheduling.                                                                                                    (a)
+
+7. Performance Results                                                                   2.6
+                                                                                                    Our DSYEVR 100% of EV
+                                                                                         2.4
+                                                                                                    MKL DSYEVR 100% of EV
+   Our experiments have been performed on the largest                                    2.2
+                                                                                           2
+shared memory system that we could access. It is rep-
+
+
+
+
+                                                                              Speedup
+                                                                                         1.8
+resentative of a vast class of servers and workstations                                  1.6
+commonly used for computationally intensive workloads.                                   1.4
+We benchmark all implementations on a four-socket system                                 1.2
+with AMD Opteron™ 6180 SE processor, each comprising                                       1
+12 cores for the total of 48 cores, running at 2.5 GHz with                              0.8
+128 GiB of main memory. The cores were evenly spread                                     0.6
+                                                                                                  2k 4k 6k 8k 10k12k14k16k18k20k22k24k
+among two physical mother boards. The Level 2 cache size                                                     Matrix size
+per core was 512 KiB. All computations were performed                                                          (b)
+in double precision arithmetic. The theoretical peak for
+                                                                                         9
+this machine in double precision was 480 Gﬂop/s or 10.1                                            Our DSYTRD
+                                                                                         8
+Gﬂop/s per core. There are a number of software packages                                           MKL DSYTRD
+                                                                                         7
+that include an eigensolver. We used the latest MKL (Math
+                                                                               Speedup
+
+
+
+                                                                                         6
+Kernel Library) [25] version 13.1, which is a commercial
+                                                                                         5
+software library from Intel that is a highly optimized
+for Intel processors but remains competitive on AMD                                      4
+
+hardware especially for small matrix sizes that we need for                              3
+our tile algorithm implementation. The library includes a                                2
+comprehensive set of mathematical routines implemented                                   1
+in a way to run well on most x86 multicore processors. In                                        2k 4k 6k 8k 10k12k14k16k18k20k22k24k
+                                                                                                            Matrix size
+particular, MKL includes the LAPACK-equivalent routines
+                                                                                                               (c)
+to compute the tridiagonal reduction DSYTRD (with the
+QR iteration), or to ﬁnd the eigenpairs DSYEVD (divide                                   4.6
+                                                                                                    Our DSYEVR 20% of EV
+and conquer – D&C – algorithm) and DSYEVR (the Multiple                                  4.2
+                                                                                                    MKL DSYEVR 20% of EV
+Relatively Robust Representations – MRRR – approach).                                    3.8
+                                                                                         3.4
+   We performed an extensive study with a large number
+                                                                              Speedup
+
+
+
+
+                                                                                           3
+of experimental tests to provide comprehense information
+                                                                                         2.6
+for the wide range of possible testing scenarios to take                                 2.2
+into accounts various runtime effects that might inﬂuence                                1.8
+the performance and the outcome of comparisons. We                                       1.4
+computed the eigenpairs of a symmetric eigenvalue prob-                                    1
+lems, by varying the size of matrices from 2000 to 24, 000                               0.6
+                                                                                                  2k 4k 6k 8k 10k12k14k16k18k20k22k24k
+using the all of the available 48 cores of the machine.                                                      Matrix size
+As a point of reference against our prior results [1], [2],                                                    (d)
+[3], [4], we report the results of improvements that our                Figure 4. Speedup comparison versus the MKL librairies for
+two-stage implementation brings to the reduction to the                different eigensolver.
+tridiagonal form compared against the one-stage approach.
+We compare against MKL as it contains a state-of-the-art
+implementation and is superior in terms of performance                 Intel’s MKL library. Asymptotically, our code achieves
+when compared with all the available numerical linear                  over 8-fold speedup for the largest matricees tested. This
+algebra libraries. Figure 4c shows the comparison between              is the result of the effcient implementation of the ﬁrst
+our implementation versus the DSYTRD routine from                      stage (reduction to band) which is the compute intensive
+
+
+                                                                1156
+stage, and from the careful design and implementation                                              
+of the second stage that maps both the algorithm and                                             
+the data to the hardware using cache-friendly kernels                                              
+                                                                                    
+and scheduling that takes data locality into account. In
+Figures 4a and 4b, we illustrate the speedup obtained by
+
+
+
+
+                                                                         
+                                                                                    
+our algorithm when computing all the eigenvectors using
+either the D&C or the MRRR as the tridiagonal eigensolver.
+                                                                                    
+We still observe a signiﬁcant speedup over the optimized
+MKL solver: our implementation is twice as fast. It is not
+                                                                                    
+as high as eigenvalues-only scenario due to the complexity
+argument presented in §4. Also note, that the time to
+compute the eigenpairs (λ, Z) of the matrix A, is the sum                            
+                                                                                                                  
+of the time required for three steps: (1) the time to perform                                                      
+
+the tridiagonal reduction, which could enjoy as big as 8-               Figure 5. The effect of the tile size on the performance of both
+fold speedup; (2) the time to compute the eigenvectors                 stages for a matrix of size 16, 000 using 48 cores of system A.
+of the tridiagonal form, and (3) the time to update these
+eigenvectors (the back transformation). Since our work is
+focused on improving and optimizing phases 1 and 3, they               exactly same assumptions as are applicable to our current
+are now around 3 times faster than those of the one-stage              implementation. We then proceed in perusing the model
+approach. This makes the phase 2 dominate the execution                for tuning and showing the effects of the current design
+time as predicted by Amdahl’s law [18]. In fact, it now                in the results presented below.
+consists of 50% of the new reduced total time, which is                   As the model given by Eqs. (9) and (10) suggests,
+shown in Figure 1b. Finally, observe that that the time                bandwidth size, which also is the tile size, is an important
+required to compute the eigenvectors of the tridiagonal                aspect of tuning the code in order to achieve near optimal
+matrix (phase 2) is the same as the one for the MKL solver.            performance. Unlike the ﬁrst stage kernels, in the second
+In the end, reaching a two-fold speedup is worthwhile                  stage sensitivity to memory bandwidth is the key due to
+effort. In Figure 4d, we show the speedup obtained by                  reliance on Level 2 BLAS operations – their performance
+our algorithm when only 20% of the eigenvectors are                    depends on how much data can ﬁt in the cache memory.
+needed, which is a scenario that might occur in practice for           Thus, if the tile size chosen for the ﬁrst stage is too large,
+applications that do not require the full set of eigenvalues.          the second stage may encounter signiﬁcant difﬁculties in
+This case is similar and the graph exhibits a familiar trend           coping with the memory bus latency. Figure 5 illustrates
+to the one presented in Figure 4c, with the 4-fold speedup             this effect with respect to nb parameter and how it affects
+achieved. We would like to highlight the fact that when                the ﬁrst stage (reduction to general band) by showing the
+a portion of the eigenvectors is needed, the cost of our               blue curve with the “+” markers. And for the second stage
+algorithm may be reduced dramatically as both phase 2                  (the bulge chasing), the green curve with the “diamond”
+and phase 3 require less operation and thus are faster,                marker. On the one hand, the tile size needs to be large
+which is represented the fraction f in Eq. (4) and (5). In             (120 < nb < 300) to extract high performance from the
+concrete terms, our algorithm requires 150 seconds to ﬁnd              ﬁrst stage but with limit due to effect it has in the second
+f = 20% of the eigenvectors for a matrix of size 20,000,               stage. Evidently, for nb > 360, we lose all the gains
+and 400 seconds when all vectors are requested. Achieving              obtained from the locality and the cache reuse as the
+such speedups is one of the initial pieces of motivation to            data does not ﬁt into the Level 2 cache and we also lose
+extend the two-stage algorithm for eigenvectors.                       substantial degree of the parallelism because the number
+                                                                       of tiles nt = n/nb decreases precipitously. The tile size
+7.1. The Effects of the Bandwidth Size                                 has to be small enough to extract high performance from
+                                                                       the bulge chasing stage, which has to do with the cache
+  We have previously developed [4] a performance model                 containment of tile data. Thus, a judcious trade-off between
+for the bulge chasing stage of a two-stage algorithm that              the stages is offers an optimal choice. In our experiments,
+was helpful in predicting an optimal blocking factor nb =              we found that 120 < nb < 200 looks to be the best
+80. The execution time tx was modeled as:                              compromise which is in line with the predictions offered
+                                                                       by the performance model.
+                          1
+                    tx = × n2 × nb                     (9)
+                          α                                            8. Conclusions and Future Work
+the communication time tc was modeled as:
+                                                                        In this paper, we presented a novel implementation of an
+                              nb     γ
+                 tc = n 2 ×      +                    (10)             algorithm that computes eigenvalues and of eigenvectors
+                              β     nb
+                                                                       (or a chosen subset thereof) for symmetric or hermitian
+where parameters α, β, and γ are the same as given                     matrices. Our algorithm is based on the two-stage approach
+in Table 3. The derivation of the model relies on the                  and thus performs twice as many ﬂoating operations when
+
+
+                                                                1157
+asked to compute the eigenvectors when compared with                            [7] E. Anderson, Z. Bai, C. Bischof, L. S. Blackford, J. W. Demmel,
+the classic one-stage approach. Such a drastic increase in                          J. J. Dongarra, J. Du Croz, A. Greenbaum, S. Hammar-
+                                                                                    ling, A. McKenney, and D. Sorensen, LAPACK Users’ Guide.
+operation count might have been considered a hindrance
+                                                                                    Philadelphia, PA: SIAM, 1992, http://www.netlib.org/lapack/
+just a few years back but on modern hardware it has                                 lug/.
+become an advantage due to the overall structure of the
+code and its design, that is geared towards high ﬂop-counts                     [8] L. S. Blackford, J. Choi, A. Cleary, E. D’Azevedo, J. Demmel,
+and comparatively low memory bandwidth. In particular,                              I. Dhillon, J. Dongarra, S. Hammarling, G. Henry, A. Petitet,
+we attribute this to the formulation of the algorithm in                            K. Stanley, D. Walker, and R. C. Whaley, ScaLAPACK Users’
+                                                                                    Guide. Philadelphia, PA: Society for Industrial and Applied
+terms efﬁcient kernel routines and we show their beneﬁt                             Mathematics, 1997.
+both theoretically as well as in a practical setting. With a
+two-fold increase in the operation count, we were still able                    [9] R. G. Grimes and H. D. Simon, “Solution of large, dense
+to achieve two-fold speedup over the current of state-of-                           symmetric generalized eigenvalue problems using secondary
+the-art software packages that achieve the highest speed on                         storage,” ACM TOMS, vol. 14, pp. 241–256, September 1988.
+the tested hardware. Because of good scalability properties                         [Online]. Available: http://doi.acm.org/10.1145/44128.44130
+of our algorithm, we believe that our approach lends itself
+                                                                            [10] B. Lang, “Efﬁcient eigenvalue and singular value compu-
+well to distributed memory implementations and we plan                           tations on shared memory machines,” Parallel Computing,
+to pursue this direction in the future. Similarly, we consider                   vol. 25, no. 7, pp. 845–860, 1999.
+a future implementation on hardware accelerators such as
+GPUs or coprocessors to be good candidates for validation                       [11] C. H. Bischof, B. Lang, and X. Sun, “Algorithm 807: The
+of our approach.                                                                     SBR Toolbox—software for successive band reduction,” ACM
+                                                                                     TOMS, vol. 26, no. 4, pp. 602–616, 2000.
+
+References                                                                  [12] P. Bientinesi, F. D. Igual, D. Kressner, and E. S. Quintana-
+                                                                                 Ortı́, “Reduction to condensed forms for symmetric
+                                                                                 eigenvalue problems on multi-core architectures,” in
+ [1] P. Luszczek, H. Ltaief, and J. Dongarra, “Two-stage tridi-                  Proceedings of the 8th international conference on Parallel
+     agonal reduction for dense symmetric matrices using tile                    processing and applied mathematics: Part I, ser. PPAM’09.
+     algorithms on multicore architectures,” in IPDPS 2011: IEEE                 Berlin, Heidelberg: Springer-Verlag, 2010, pp. 387–395.
+     International Parallel and Distributed Processing Symposium.                [Online]. Available: http://dl.acm.org/citation.cfm?id=1882792.
+     Anchorage, Alaska, USA: IEEE Computer Society, May 16-20                    1882839
+     2011, pp. 944–955.
+                                                                                [13] G. Ballard, J. Demmel, and N. Knight, “Avoiding
+ [2] H. Ltaief, J. Kurzak, and J. Dongarra, “Parallel band two-                      communication in successive band reduction,” EECS
+     sided matrix bidiagonalization for multicore architectures,”                    Department, University of California, Berkeley, Tech. Rep.
+     IEEE TPDS, vol. 21, no. 4, April 2010.                                          UCB/EECS-2013-131, Jul 2013. [Online]. Available: http://www.
+                                                                                     eecs.berkeley.edu/Pubs/TechRpts/2013/EECS-2013-131.html
+ [3] A. Haidar, H. Ltaief, and J. Dongarra, “Parallel reduction to
+     condensed forms for symmetric eigenvalue problems using                [14] L. Karlsson and B. Kågström, “Parallel two-stage reduc-
+     aggregated ﬁne-grained and memory-aware kernels,” in                        tion to Hessenberg form using dynamic scheduling on
+     Proceedings of 2011 International Conference for High Performance           shared-memory architectures,” Parallel Computing, 2011,
+     Computing, Networking, Storage and Analysis, ser. SC ’11. New               dOI:10.1016/j.parco.2011.05.001.
+     York, NY, USA: ACM, 2011, pp. 8:1–8:11. [Online]. Available:
+     http://doi.acm.org/10.1145/2063384.2063394                                 [15] B. Kågström, D. Kressner, E. Quintana-Orti, and G. Quintana-
+                                                                                     Orti, “Blocked Algorithms for the Reduction to Hessenberg-
+ [4] H. Ltaief, P. Luszczek, and J. Dongarra, “High                                  Triangular Form Revisited,” BIT Numerical Mathematics,
+     Performance Bidiagonal Reduction using Tile Algorithms on                       vol. 48, pp. 563–584, 2008.
+     Homogeneous Multicore Architectures,” ACM Transactions on
+     Mathematical Software, vol. 39, no. 3, pp. 16:1–16:22, May 2013.       [16] T. Auckenthaler, V. Blum, H. J. Bungartz, T. Huckle,
+     [Online]. Available: http://dx.doi.org/10.1145/2450153.2450154              R. Johanni, L. Krämer, B. Lang, H. Lederer, and P. R.
+                                                                                 Willems, “Parallel solution of partial symmetric eigenvalue
+ [5] G. Ballard, J. Demmel, and I. Dumitriu, “Communication-                     problems from electronic structure calculations,” Parallel
+     optimal parallel and sequential eigenvalue and singular value               Comput., vol. 37, no. 12, pp. 783–794, Dec. 2011. [Online].
+     algorithms,” EECS University of California, Berkeley, CA,                   Available: http://dx.doi.org/10.1016/j.parco.2011.05.002
+     USA, Technical Report EECS-2011-14, February 2011, LAPACK
+     Working Note 237.                                                          [17] A. Haidar, J. Kurzak, and P. Luszczek, “An improved
+                                                                                     parallel singular value algorithm and its implementation for
+ [6] P. Kogge, K. Bergman, S. Borkar, D. Campbell, W. Carlson,                       multicore hardware,” in SC13, The International Conference for
+     W. Dally, M. Denneau, P. Franzon, W. Harrod, K. Hill,                           High Performance Computing, Networking, Storage and Analysis,
+     J. Hiller, S. Karp, S. Keckler, D. Klein, R. Lucas, M. Richards,                Denver, Colorado, USA, November 17-22 2013.
+     A. Scarpelli, S. Scott, A. Snavely, T. Sterling, R. S. Williams,
+     and K. Yelick, “Exascale computing study: Technology                   [18] G. M. Amdahl, “Validity of the single-processor approach
+     challenges in achieving exascale systems,” Department of                    to achieving large scale computing capabilities,” in AFIPS
+     Computer Science and Engineering, University of Notre                       Conference Proceedings, vol. 30. Atlantic City, N.J.: AFIPS
+     Dame, Tech. Rep. TR-2008-13, September 28 2008.                             Press, Reston, VA, APR 18-20 1967, pp. 483–485.
+
+
+
+                                                                         1158
+[19] E. Agullo, J. Demmel, J. Dongarra, B. Hadri, J. Kurzak,                 [23] ——, “A bridging model for parallel computation,” Com-
+     J. Langou, H. Ltaief, P. Luszczek, and S. Tomov, “Numerical                  munications of the ACM, vol. 33, no. 8, Aug. 1990, dOI
+     linear algebra on emerging architectures: The PLASMA and                     10.1145/79173.79181.
+     MAGMA projects,” J. Phys.: Conf. Ser., vol. 180, no. 1, 2009.
+                                                                             [24] A. Haidar, H. Ltaief, P. Luszczek, and J. Dongarra, “A
+[20] E. Agullo, B. Hadri, H. Ltaief, and J. Dongarra, “Comparative                comprehensive study of task coalescing for selecting paral-
+     study of one-sided factorizations with multiple software                     lelism granularity in a two-stage bidiagonal reduction,” in
+     packages on multi-core hardware,” SC ’09: Proceedings of the                 Proceedings of the IEEE International Parallel and Distributed
+     Conference on High Performance Computing Networking, Storage                 Processing Symposium. Shanghai, China: IEEE Computer
+     and Analysis, 2009.                                                          Society, May 21-25 2012, pp. 25–35.
+
+[21] A. Buttari, J. Dongarra, J. Kurzak, J. Langou, P. Luszczek,             [25] Intel, “Math Kernel Library,” Available at http://software.
+     and S. Tomov, “The impact of multicore on math software,”                    intel.com/en-us/articles/intel-mkl/.
+     in Applied Parallel Computing. State of the Art in Scientiﬁc
+     Computing, 8th International Workshop, PARA, ser. LNCS,
+     B. Kågström, E. Elmroth, J. Dongarra, and J. Wasniewski,
+     Eds., vol. 4699. Springer, 2006, pp. 1–10.
+
+[22] L. G. Valiant, “Bulk-synchronous parallel computers,” in
+     Parallel Processing and Artiﬁcial Intelligence, M. Reeve, Ed. John
+     Wiley & Sons, 1989, pp. 15–22.
+
+
+
+
+                                                                          1159
+

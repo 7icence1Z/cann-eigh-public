@@ -1,0 +1,43 @@
+1483 // 官方取值：dst[i] = src[(srcBaseAddr + srcOffset[i]) / sizeof(T)]
+1484 // ★ srcOffset 的单位是**字节**（官方示例：half 张量 128 个元素、srcOffset 首元素 254，
+1485 //   输出首元素 127 = 254/2 ⇒ 字节，不是元素）。srcBaseAddr 同为字节。
+1486 template <typename T>
+1487 static inline void Gather(const LocalTensor<T>& dst, const LocalTensor<T>& src,
+1488                           const LocalTensor<uint32_t>& srcOffset, const uint32_t srcBaseAddr,
+1489                           const uint32_t count) { HsAdd(7, 1);
+1490     // 与真机 intf_impl 的 count 版逐行同构：先跑 count/eper 个满 repeat，再跑一次尾部
+1491     // （真机去掉了 dstRepStride=DEFAULT_REPEAT_STRIDE=8 这一段，即 8 个 DataBlock = 1 个 repeat）。
+1492     const int32_t eper = HsElemsPerRepeat<T>();
+1493     if (srcBaseAddr % (uint32_t)sizeof(T) != 0u) {
+1494         std::fprintf(stderr,
+1495                      "\n[HOSTSIM][FATAL] Gather: srcBaseAddr=%u 不是 sizeof(T)=%llu 的整数倍"
+1496                      "（真机 assert：srcBaseAddr must be divisible by sizeof(T)）\n",
+1497                      srcBaseAddr, (unsigned long long)sizeof(T));
+1498         std::fflush(stderr);
+1499         std::abort();
+1500     }
+1501     const int32_t reps = (int32_t)(count / (uint32_t)eper);
+1502     const int32_t tail = (int32_t)(count % (uint32_t)eper);
+1503     if (reps > 0) {
+1504         HsGatherMasked<T>(dst, src, srcOffset, srcBaseAddr, ~0ull, ~0ull, (uint8_t)reps,
+1505                           (uint16_t)(8), "Gather/full");
+1506     }
+1507     if (tail > 0) {
+1508         const uint64_t lo = (tail >= 64) ? ~0ull : ((1ull << tail) - 1ull);
+1509         const uint64_t hi = (tail <= 64) ? 0ull : ((tail >= 128) ? ~0ull : ((1ull << (tail - 64)) - 1ull));
+1510         HsGatherMasked<T>(dst[count - (uint32_t)tail], src, srcOffset[count - (uint32_t)tail],
+1511                           srcBaseAddr, lo, hi, 1, 8, "Gather/tail");
+1512     }
+1513 }
+1514 
+1515 // 高维切分（mask）形态。真机实现体（dav_c220/kernel_operator_vec_gather_impl.h:57-104）
+1516 // 只是把 mask 交给 SetMask 后发 vgather；Level 2 的 count 版在
+1517 // kernel_operator_vec_gather_intf_impl.h:182-245 里就是
+1518 //   「repeatTime = count/eper 的全量循环」 + 「一次 mask=剩余个数的尾部调用」
+1519 // ⇒ 由此反推 Level 0 语义：repeat r 内 lane j 命中 mask 时
+1520 //   dst[r*dstRepStride*epb + j] = src[(srcBaseOffset + srcOffset[r*eper + j]) / sizeof(T)]
+1521 //   （dst 位置 = lane 位置，**不压缩**）。
+1522 // ★ 但「命中的 lane 是否被压缩到 dst 低位」官方没有真值伪代码，所以本仿真器只接受
+1523 //   **前缀掩码**（低位连续 1）：前缀掩码下两种解释完全同构，实现可证明正确；
+1524 //   非前缀掩码一律 abort，不给可能和真机不一致的结果。
+1525 template <typename T>

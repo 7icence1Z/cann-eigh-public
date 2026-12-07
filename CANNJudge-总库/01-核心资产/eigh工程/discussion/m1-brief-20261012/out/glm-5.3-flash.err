@@ -1,0 +1,110 @@
+[finish] length
+
+[reasoning]
+Let me carefully work through this problem. The user is asking for decision consulting on a competitive programming/kernel optimization challenge: implementing symmetric eigendecomposition (eigh) on Ascend 910B with Ascend C. They have 12 test cases, scoring is precision_ratio (pr), currently 0/12 passing, historically max average pr = 58.35%. They've used ~24 submissions, all zero points (pr<1 means 0 points, latest counts on leaderboard).
+
+They give a set of verified experimental facts. Let me digest them:
+
+Fact 1: The official scoring script (from Huawei open-source repo, cheevj family — the complex version of this problem):
+- EIGEN_RTOL = EIGEN_ATOL = 5e-3 (loose tolerance; 1e-4 is error_ratio threshold = allows 0.01% elements mismatched)
+- golden_w = np.linalg.eigh(matrix) — golden eigenvalues = numpy, internal float64
+- That script does NOT compare eigenvectors elementwise; only checks ‖AV−VΛ‖/‖A‖ ≤ 1e-2 and ‖VᵀV−I‖ ≤ 1e-2.
+
+Fact 2: But the platform's pr is sensitive to Q. 5 probe submissions (tc0, n=16, denominator 256):
+- λ=ours, Q=0 → pr 0.621
+- λ=ours, Q=I → 0.582
+- λ=ours, Q=ours → 0.625
+- λ=0, Q=ours → 0.9375 (λ zeroed actually raises pr dramatically!)
+- Also: negating Q entirely (→ −Q) makes pr exactly 1−pr.
+- Platform JSON only returns {time, precision_ratio, status, score}, no mismatch details.
+
+Fact 3: Our Q's difference from golden is concentrated in "whole-column sign":
+- Local simulation (our kernel output vs numpy): λ matches 100% elementwise, |Q| matches 100%, column permutation = identity, but Q elementwise only matches 50% (half the columns sign-flipped, min|dot|=1.0)
+- 52 teams' pr values on platform: tc0's denominator is constant 16 (=n), while scoring denominator D=256=n² ⇒ mismatch always happens as "whole column of 16 elements" together.
+
+Fact 4: float32/float64 sign sensitivity (local tests):
+- float64: numpy.linalg.eigh ≡ scipy.linalg.eigh(A, driver='ev') ≡ driver='evd' → sign diff 0
+- float32: scipy(ev) ≡ scipy(evd) → sign diff 0
+- But float32 vs float64 → sign diff 6~14/16 columns
+
+Fact 5: Our v8 (float32 serial Jacobi + final re-orthogonalization) equivalent Python simulation vs numpy's elementwise mismatch = 0.375/0.438/0.562 (n=16) — where 0.375 exactly matches platform-measured v8's 1−pr = 0.375 (tc0).
+
+Fact 6: Official algorithm source code obtained (cheevj host reference implementation, 1891 lines, float64): structure = Householder tridiagonalization (alpha = -phase*norm, i.e., LAPACK dlarfg convention) → implicit QL iteration (Wilkinson shift, if(|f|>=|g|) branch, right-to-left) → phases sign accumulation chain → Householder backtracking. They replicated it in Python exactly (λ error 1e-7~8e-6, implementation correct), but its Q still differs from numpy by ~50% of columns ⇒ cheevj's custom QL ≠ LAPACK dsteqr.
+
+Fact 7: Three "post-hoc sign normalization" rules (each column: take absolute value / first nonzero element positive / diagonal positive) all measured worse than original (pr 0.499/0.515/0.552 vs original 0.589).
+
+Fact 8: 7 teams on the platform have pr = 1 (12/12 all pass), so it's achievable.
+
+Fact 9: Ascend AI Core has no fp64 hardware support evidence found (only bf16/fp16 headers show fp64 bit-width constants).
+
+The contradiction the user identifies: Fact 5 suggests "golden = numpy (float64 LAPACK)", but Fact 4 says "float32 implementation in principle cannot replicate float64's sign trajectory", and Fact 8 says "someone achieved pr=1". These three can't all hold simultaneously.
+
+Questions:
+1. How did the 7 full-score teams most likely do it? (2-3 candidate mechanisms, ranked by likelihood, with criteria for each)
+2. What scoring formula explains Fact 2's two anomalous readings (λ→0 raises pr; Q negation → exact complement)? Give a concrete formula/mechanism explaining all 5 readings (biggest unsolved mystery; if you think "probes themselves failed" is more likely, explain why)
+3. Next experiment: pick 1 of (A) float32 Householder+implicit QL (copy cheevj algorithm), n≤24分流, see if tc0/tc6 pr → 1; (B) double-float (two float32 concatenated for float64 precision) implementing LAPACK path; (C) calibration experiment: flip only first half of Q's columns (8 columns), use pr change to reverse-engineer "sign column counting rule"; (D) other.
+4. If (A) fails, should they cut losses and switch topics? (Competition deadline 2026-11-06, now 10-12)
+
+Constraint: 900 characters limit (Chinese characters presumably), direct conclusions. Hmm, "限 900 字，直接给结论" — limited to 900 words/characters. That's quite tight for such a complex analysis. I should be concise. Let me aim for ~900 Chinese characters. Chinese characters are dense; 900 characters is maybe 1800 tokens-ish? Actually 900 Chinese chars ≈ maybe 1000-1500 tokens. I need to be very economical.
+
+Wait — let me think about whether the 900字 limit should be strictly followed. The user says "限 900 字，直接给结论". I should honor that. Let me draft a tight answer.
+
+Now the actual analysis. Let me think hard about the puzzle.
+
+Key mystery: the platform's pr behaves weirdly. Probes:
+- p1: λ=ours, Q=0 → 0.621
+- p2: λ=ours, Q=I → 0.582
+- p3: λ=ours, Q=ours → 0.625
+- p4: λ=0, Q=ours → 0.9375
+- p5: λ=ours, Q=ours, negate Q → pr' = 1 − pr (exact complement)
+
+Also v8 actual kernel: 1−pr = 0.375 (tc0) matches local Python simulation mismatch fraction 0.375 exactly.
+
+Hmm wait, p3 (λ=ours, Q=ours) → 0.625, so 1−pr=0.375. And the Python simulation of v8 vs numpy gives elementwise mismatch 0.375. Interesting — the platform pr presumably compares our output against golden elementwise? But fact 1 says the official script doesn't compare Q elementwise. Yet the platform clearly does something different from the official script the user found. So the user found the scoring script of a "同族" problem (same family, cheevj complex version), but the actual platform for eigh may use a different script — perhaps elementwise comparison: mismatch fraction of elements beyond atol/rtol. Denominator D = n² = 256 for a 16×16 matrix. That matches fact 3: denominator D=256=n². And tc0's denominator is constant 16 among teams — meaning that for the 52 teams, mismatch counts are multiples of 16 (whole columns flip together). Wait, "52 支队伍在平台上的 pr 值：tc0 的分母恒为 16（=n），而判分分母 D=256=n²" — hmm, they say the denominator is constant 16 = n, while the scoring denominator D=256=n². I think they mean: pr values have granularity 1/16 (i.e., mismatch/mismatch_total increments in units of 16), consistent with whole columns of 16 elements flipping. So mismatch count = k×16, pr = 1 − 16k/256 = 1 − k/16.
+
+So the platform pr for tc0 = fraction of matching elements in (presumably) W or Q or both concatenated?
+
+Now the anomaly: λ=0,Q=ours → 0.9375 = 15/16. That means 1/16 mismatch — one column of Q differs? Or... wait. If λ=0, then λ mismatch vs golden λ should be huge (unless golden λ are near zero... no). Unless the comparison is on Q only? Hmm.
+
+Hold on. Let me hypothesize the platform compares only... something with a denominator of n² = 256, and λ=0 gives 0.9375 (15/16 of 256 match = 240 match, 16 mismatch). If comparison were only on λ (denominator n=16), λ=0 would give ~0. λ=ours gives... the numbers p1–p3 are all in 0.58–0.63 range with Q varied. If denominator were λ only (16), these values would be multiples of 1/16 — 0.625 = 10/16 exactly! 0.582... hmm 0.582 is not k/16 (k/16: 0.5625, 0.625). 0.621, 0.582 are not multiples of 1/16. But with denominator 256: 0.625×256=160=k×16 ✓. 0.621×256=158.98 ✗ not multiple of 16. 0.582×256=148.99≈149 ✗. 0.9375×256=240 ✓.
+
+Hmm so p1 and p2 are not multiples of 16/256 while p3 and p4 are? Interesting. Unless the compares are on both λ and Q with some weighting. Let's think: maybe pr = 1 − (mismatch(λ) + mismatch(Q))/D where D total = 256 + 16? Let me test.
+
+Hypothesis H1: pr = 1 − (count_bad(Q) + count_bad(λ))/272.
+
+p4: λ=0, Q=ours. If golden λ for tc0 are small (nearly zero?), no — eigenvalues of random symmetric matrix aren't zero. Hmm, but wait — maybe λ=0 → 0.9375 means the comparison with λ=0 has only 16 mismatches... impossible if λ compared elementwise with 5e-3 tolerance unless golden eigenvalues are almost all ≤ ... no.
+
+Alternative: maybe the comparison is ‖λ_out − λ_golden‖ ≤ tol·‖λ‖ style with aggregate norm? Or relative per-matrix: |λ−λ_g| ≤ atol + rtol·|λ_g| per element — λ=0 would fail for all nonzero eigenvalues → 16 mismatches → pr = 1 − 16/272 = 0.941 ≈ 0.9375? 1 − 16/272 = 0.9412. Close to 0.9375 but not exact. Hmm, 0.9375 = 15/16 = 240/256. So exactly 16 elements mismatched out of 256. If λ and Q both compared in one 256-length array? But λ has 16 elements and Q has 256 elements — combined 272.
+
+What if the platform compares only Q (256 elements) and λ=0 means... no wait, λ=0,Q=ours gives 0.9375 = 15/16 of... hmm if only Q compared, λ=0 wouldn't change anything vs p3 (λ=ours, Q=ours → 0.625). But it changed drastically. So λ matters.
+
+What if the comparison is: concatenate [λ (16), Q (256)] = 272 elements, denominator 272? Then p4: λ=0 contributes 16 bad (all eigenvalues nonzero), Q=ours contributes 0.375×256=96 bad → total bad = 112 → pr = 1−112/272 = 0.588. ✗ (observed 0.9375).
+
+What if denominator = 256 but it's normalized/averaged differently... Let me think about the complement property: Q→−Q makes pr → 1−pr exactly. That's bizarre for an elementwise comparison: flipping signs of all columns would change mismatch count from m to 256−m only if EVERY element flips status (matching→non and vice versa). That would happen if... hmm.
+
+Actually wait. What if the comparison is not against golden elements per se, but something like pr = 1 − |sum over elements of sign(...)| / 256? No...
+
+Let me think of pr = (number of matching elements)/256 where "matching" means |ours − golden| ≤ tol. Q→−Q flips each element's sign. For matching→mismatching under global negation, you'd need ‖−q − g‖ > tol whenever ‖q − g‖ ≤ tol. That happens for whole columns when sign differs: if our column = ±golden column. If sign matches (q = g), then −q = −g; is |−g − g| = 2|g| > tol? Yes for nonzero elements! So if our Q is EXACTLY ±golden column-wise, then flipping ALL our column signs makes all previously-matching columns mismatch (|−g−g| = 2|g| > 5e-3) and all previously-mismatching columns (where q=−g) become matching (|−(−g)−g| = 0 ≤ tol). So mismatch count m → 256−m, pr → 1−pr. ✓✓ That's consistent with p5 IF our Q is exactly ±golden columns (which fact 3 says: |Q| matches 100%, columns are ±). 
+
+So the complement observation is fully consistent with: platform pr = elementwise match fraction with tolerance, and our Q differs from golden only by column signs. Good — the platform DOES elementwise-compare Q (contrary to the cheevj script the user found — the actual platform script differs, or compares Q too).
+
+Now p3: λ=ours, Q=ours → 0.625 = 160/256. If only Q compared elementwise, mismatch = 96 = 6 columns × 16. But Python sim says mismatch fraction 0.375 → hmm wait fact 5 says v8 sim mismatch = 0.375 and v8 actual 1−pr=0.375 → pr = 0.625 ✓✓. So p3 matches: pr = Q elementwise match fraction, V8 has 6 of 16 columns sign-flipped for tc0. 
+
+So base mechanism: pr = (#matching elements)/256 over Q (and λ?). But λ=ours vs λ=0 changes pr from 0.625 to 0.9375?? If only Q compared, λ shouldn't matter. So λ must be compared too... but then how does λ=0 give 0.9375?
+
+Hmm wait — maybe the pr is computed over Q only, but the "λ=0" probe submission also changed something else. Probes are submitted as full kernel outputs; maybe when they set λ=0, the kernel actually output something different in Q too? But the user says these are controlled probes: λ=ours,Q=ours → 0.625; λ=0, Q=ours → 0.9375. Assume outputs exactly as described.
+
+Alternative: maybe the comparison includes λ in the array being compared, with λ broadcast? Like they form the full output tensor [λ, Q] and compare elementwise with denominator 256? Or maybe the platform compares a tensor of shape (n, n+1)? Hmm.
+
+Or... maybe pr = match fraction over Q elements where Q is RECONSTRUCTED from λ: i.e., they check A V = V Λ residual? The cheevj script checks ‖AV−VΛ‖/‖A‖ ≤ 1e-2 and ‖VᵀV−I‖ ≤ 1e-2 as pass/fail. But pr is a ratio 0-1 with n² granularity...
+
+Let me reconsider: maybe pr = 1 − (Σ over elements of |ours−golden| beyond tol)/(...)? The complement for Q→−Q: |−q − g| = |q + g|. If columns are ±, |q+g| compared to |q−g|: for matching columns (q=g): |q−g|=0 → matches; flipped: |−g−g|=2|g|. For mismatching columns (q=−g): |q−g| = 2|g| > tol mismatch; after negation q' = g matches. So elementwise absolute error also complements. ✓.
+
+p4: λ=0, Q=ours → 0.9375 = 240/256 = 16 elements mismatched = 1 column. With Q=ours, Python sim says 6 columns mismatched (96 elements). So λ=0 can't change which columns of Q mismatch... unless the golden is computed... OH WAIT. 
+
+Brilliant thought: maybe the platform computes golden via np.linalg.eigh on the input matrix, but the comparison happens against... no. Hmm.
+
+Alternative: maybe the mismatch metric is |λ_out − λ_gold| vs our λ... Let me tabulate what "λ=0 → 0.9375" could mean. If pr were computed over λ only (denominator 16... no, denominator 256). What if the check is |λ_out − λ_g| ≤ 5e-3·something, and with λ=0, 15 of 16 eigenvalues... no, eigenvalues aren't zero.
+
+Hold on — maybe the matrix in tc0 is special! n=16, maybe tc0's matrix has many zero/nearly-zero eigenvalues? E.g.,
+[usage] {'prompt_tokens': 1571, 'completion_tokens': 4000, 'total_tokens': 5571, 'prompt_tokens_details': {'audio_tokens': 0, 'cached_tokens': 0, 'cache_write_tokens': 0}, 'completion_tokens_details': {'accepted_prediction_tokens': 0, 'audio_tokens': 0, 'reasoning_tokens': 4000, 'rejected_prediction_tokens': 0}}

@@ -1,0 +1,1268 @@
+                                            Batch-efficient EigenDecomposition for Small
+                                                        and Medium Matrices
+
+                                                    Yue Song[0000−0003−1573−5643] , Nicu Sebe, and Wei Wang
+
+                                                           DISI, University of Trento, Trento 38123, Italy
+                                                                        yue.song@unitn.it
+                                                           https://github.com/KingJamesSong/BatchED
+arXiv:2207.04228v1 [cs.CV] 9 Jul 2022
+
+
+
+
+                                               Abstract. EigenDecomposition (ED) is at the heart of many computer
+                                               vision algorithms and applications. One crucial bottleneck limiting its
+                                               usage is the expensive computation cost, particularly for a mini-batch
+                                               of matrices in the deep neural networks. In this paper, we propose a
+                                               QR-based ED method dedicated to the application scenarios of com-
+                                               puter vision. Our proposed method performs the ED entirely by batched
+                                               matrix/vector multiplication, which processes all the matrices simultane-
+                                               ously and thus fully utilizes the power of GPUs. Our technique is based
+                                               on the explicit QR iterations by Givens rotation with double Wilkinson
+                                               shifts. With several acceleration techniques, the time complexity of QR
+                                               iterations is reduced from O(n5 ) to O(n3 ). The numerical test shows that
+                                               for small and medium batched matrices (e.g., dim<32) our method can
+                                               be much faster than the Pytorch SVD function. Experimental results on
+                                               visual recognition and image generation demonstrate that our methods
+                                               also achieve competitive performances.
+
+                                               Keywords: Differentiable SVD, Global Covariance Pooling, Universal
+                                               Style Transfer, Vision Transformer
+
+
+                                        1    Introduction
+
+                                        The EigenDecomposition (ED) or the Singular Value Decomposition (SVD) ex-
+                                        plicitly factorize a matrix into the eigenvalue and eigenvector matrix, which
+                                        serves as a fundamental tool in computer vision and deep learning. Recently,
+                                        many algorithms integrated the SVD as a meta-layer into their models to perform
+                                        some desired spectral transformations [34, 33, 31, 5, 23, 9, 45, 24, 8, 13, 47, 46, 38].
+                                        The applications vary in global covariance pooling [31, 44, 38], decorrelated Batch
+                                        Normalization (BN) [23, 45, 24, 39], Perspective-n-Points (PnP) problems [5, 8,
+                                        13], and Whitening and Coloring Transform (WCT) [32, 9, 47].
+                                            The problem setup of the ED in computer vision is quite different from other
+                                        fields. In other communities such as scientific computing, batched matrices rarely
+                                        arise and the ED is usually used to process a single matrix. However, in deep
+                                        learning and computer vision, the model takes a mini-batch of matrices as the
+                                        input, which raises the requirement for an ED solver that works for batched
+                                        matrices efficiently. Moreover, the differentiable ED works as a building block
+2       Y. Song et al.
+
+
+
+
+Fig. 1. The speed comparison of our Batched ED against the torch.svd. (Left) Time
+consumption for a mini-batch of 4×4 matrices with different batch sizes. (Right) Time
+consumption for matrices with batch size 512 but in different matrix dimensions.
+
+
+and needs to process batched matrices millions of times during the training and
+inference. This poses a great challenge to the efficiency of the ED solver and
+could even stop people from adding the ED meta-layer in their models due to
+the huge time consumption (see Fig. 1).
+     In the current deep learning frameworks such as Pytorch [37] or Tensor-
+flow [1], the ED solvers mainly adopt the SVD implementation from the linear
+algebra libraries (e.g., LAPACK [3] and Intel MKL [43]). These solvers can ef-
+ficiently process a single matrix but do not support batched matrices on GPUs
+well. Most of the implementations are based on the Divide-and-Conquer (DC)
+algorithm [11, 21]. This algorithm partitions a matrix into multiple small sub-
+matrices and performs the ED simultaneously for each sub-matrix. Aided by the
+power of parallel and distributed computing, its speed is only mildly influenced
+by the matrix dimension and can be very fast for a single matrix. The core of
+the DC algorithm is the characteristic polynomials det(λI−A)=0, which can
+be solved by various methods, such as secular equations [21] and spectral divi-
+sion [35]. However, solving the polynomial requires simultaneously localizing all
+the eigenvalue intervals for each individual matrix. Despite the high efficiency
+for a single matrix, these DC algorithms do not scale to batched matrices.
+     Except for the DC algorithm, some ED solvers would use the QR iteration.
+The QR iteration has many implementation methods and one particular batch-
+efficient choice is by Givens rotation. The Givens rotation can be implemented
+via matrix-matrix multiplications, which naturally extends to batched matri-
+ces. During the QR iterations, the Givens rotation is applied successively to
+annihilate the off-diagonal entries until the matrix becomes diagonal. The major
+drawback limiting the usage of QR iterations is the O(n5 ) time cost, which makes
+this method only applicable to tiny matrices (e.g., dim<9). To alleviate this is-
+sue, modern QR-based ED implementations apply the technique of deflation [2,
+6, 7], i.e., partition the matrix into many sub-matrices. The deflation technique
+can greatly improve the speed of the QR iterations but only works for an indi-
+vidual matrix. For the QR iteration, the convergence speed is related with the
+adjacent eigenvalue ratio λλi+1i
+                                 . For multiple matrices within a mini-batch, the
+                                        Batch-efficient EigenDecomposition      3
+
+off-diagonal entries of each matrix converge to zero with inconsistent speed and
+where each matrix can be partitioned is different. Consequently, the deflation
+technique does not apply to batched matrices either. To give a concrete exam-
+ple, consider 2 matrices of sizes 8×8 in a mini-batch. Suppose that the deflation
+would split one into two 3×3 and 5×5 matrices, while the other matrix might be
+partitioned into two 4×4 matrices. In this case, the partitioned matrices cannot
+be efficiently processed as a mini-batch due to the inconsistent matrix sizes.
+    To attain a batch-friendly and GPU-efficient ED method dedicated to com-
+puter vision field, we propose a QR-based ED algorithm that performs the ED
+via batched matrix/vector multiplication. Each step of the ED algorithm is care-
+fully motivated for the best batch-efficient and computation-cheap consideration.
+We first perform a series of batched Householder reflectors to tri-diagonalize the
+matrix by the batched matrix-vector multiplication. Afterward, the explicit QR
+iteration by matrix rotation with double Wilkinson shifts [48] is conducted to
+diagonalize the matrix. The proposed shifts make the last two diagonal entries
+of the batched matrices have consistent convergence speed. Thereby the conver-
+gence is accelerated and the matrix dimension can be progressively shrunk dur-
+ing the QR iterations. Besides the dimension reduction, we also propose some
+economic computation methods based on the complexity analysis. The time
+complexity of QR is thus reduced from O(n5 ) to O(n3 ). The numerical tests
+demonstrate that, for matrices whose dimensions are smaller than 24, our Py-
+torch implementation is consistently much faster than the default SVD routine
+for any batch size. For matrices with larger dimensions (e.g., dim=32 or 36),
+our method could also have an advantage when the batch size is accordingly
+large (see also Fig. 1). We validate the effectiveness of our method in several
+applications of differentiable SVD, including decorrelated BN, covariance pool-
+ing for vision transformers, and neural style transfer. Our Batched ED achieves
+competitive performances against the SVD.
+    The contributions of the paper are summarized threefold:
+ – We propose an ED algorithm for a mini-batch of small and medium matrices
+   which is dedicated to many application scenarios of computer vision. Each
+   step of ED is carefully motivated and designed for the best batch efficiency.
+ – We propose dedicated acceleration techniques for our Batched ED algorithm.
+   The progressive dimension shrinkage is proposed to reduce the matrix size
+   during the iterations, while some economic computation methods grounded
+   on the complexity analysis are also developed.
+ – Our batch-efficient ED algorithm is validated in several applications of dif-
+   ferentiable SVD. The experiments on visual recognition and image genera-
+   tion demonstrate that our method achieves very competitive performances
+   against the SVD encapsuled in the current deep learning platforms.
+
+
+2   Related Work
+In this section, we discuss the related work in computing the differentiable ED
+and its applications.
+4       Y. Song et al.
+
+2.1   Computing the Differentiable ED
+
+To perform the ED, modern deep learning frameworks (e.g., Pytorch and Tensor-
+flow) call the LAPACK’s SVD routine by default. The routine uses the Divide-
+and-Conquer algorithm [11, 21] to conduct the ED. Assisted by the power of
+parallel and distributed computing, the divide-and-conquer-based ED can si-
+multaneously process each sub-matrix and achieve high efficiency for a single
+matrix regardless of the matrix size. However, solving the core characteristic
+polynomials requires simultaneously finding all the eigenvalue intervals for each
+individual matrix, which causes this algorithm unable to scale to batched matri-
+ces well. There are also some routines that use QR iterations with deflation for
+performing the ED [6, 7]. Equipped with the deflation technique to partition the
+matrices, the QR iteration can also have a fast calculation speed. When it comes
+to a mini-batch of matrices, the off-diagonal entries of each matrix converge to
+zero with different speeds, and where each matrix can be partitioned is incon-
+sistent. Hence, the deflation technique cannot be applied to batched matrices.
+    For the back-propagation of the ED, it suffers from the numerical instability
+caused by the close and repeated eigenvalues. Recently, several methods have
+been proposed to solve the instability issue [45, 46, 38]. Wei et al. [45] propose
+to use Power Iteration (PI) to approximate the SVD gradients. Song et al. [38]
+propose to use Padé approximants to closely estimate the gradients. Despite the
+applicability of these methods, a more practical approach is to divide the features
+                                    C
+X∈RC×BHW into groups X∈RG× G ×BHW in the channel dimension and attain
+                                                         C  C
+a mini-batch of small covariance matrices XXT ∈RG× G × G [23, 36], which can
+keep more channel statistics and naturally avoid the gradient explosion issue
+caused by the rank-deficiency. This also raises the need of such an ED solver
+that works for batched matrices efficiently.
+    To attain the batch-efficient ED algorithm dedicated to computer vision field,
+we propose our QR-based algorithm for small and medium batched matrices. We
+motivate each step of our ED algorithm for the best batch efficiency. Our ED
+solver integrates double Wilkinson shifts [48] to guarantee that the last two
+diagonal entries have consistent convergence speed within the mini-batch, and
+consequently the matrix dimension can be progressively reduced. With several
+other acceleration technique grounded on the complexity analysis, our solver can
+be much faster than Pytorch SVD for a mini-batch of small matrices.
+
+
+2.2   Applications of the Differentiable ED
+
+The need for differentiable ED arises in numerous applications of computer vi-
+sion. Some methods adopt the end-to-end ED to compute the matrix square root
+of the global covariance feature before the fully-connected layer [34, 31, 30, 44, 38,
+49, 17, 40, 41]. Such approaches are termed as Global Covariance Pooling (GCP)
+methods, and they have achieved state-of-the-art performances on both generic
+and fine-grained visual recognition. Another line of research uses the ED to per-
+form the decorrelated batch normalization (BN) [23, 26, 36, 24, 39, 25, 39]. The
+process resembles the ZCA whitening transform to compute the inverse square
+                                                                                                                     Batch-efficient EigenDecomposition                                            5
+
+
+
+
+Fig. 2. Visual illustration of our batched Householder tri-diagonalization. After (n−2)
+designed reflections, the symmetric matrix A is reduced to a tri-diagonal matrix T.
+
+
+root for eliminating the correlation between features. The differentiable ED can
+be also applied in the area of neural style transfer. As pointed out in [18, 19],
+the feature covariance naturally embeds the style information. Some methods
+use the differentiable ED to perform successive WCT on the feature covariance
+for the universal style transfer [32, 9, 10]. In the geometric vision, the ED is of-
+ten applied to solve the PnP problem and estimate the camera pose [29, 5, 8, 13].
+Besides the main usages above, there are some other minor applications [12, 42].
+
+
+3     Methodology
+
+In this section, we present our method that performs the Batched ED. Our
+algorithm is implemented via the sequential batched Householder reflectors to
+tri-diagonalize the matrix and the batched QR iteration to diagonalize the tri-
+diagonal matrix. Both processes are GPU-friendly and batch-efficient. Now we
+illustrate each process in detail. Notice that every step is applied on batched
+matrices for the best efficiency.
+
+
+3.1   Batched Tri-diagonalization based on Householder Reflection
+
+Given the Hermitian matrix A, the tri-diagonalization process is defined as:
+
+                                                                                        \mathbf {A}=\mathbf {P}\mathbf {T}\mathbf {P}^{T}                                                         (1)
+
+where T is a tri-diagonal matrix, and P is an orthogonal matrix. To perform such
+an orthogonal similarity transform, we can decompose P into n−2 Householder
+reflectors. This leads to the re-formulation:
+
+                   \mathbf {T}=\mathbf {P}^{T}\mathbf {A}\mathbf {P}=(\mathbf {H}_{n}\dots \mathbf {H}_{4}\mathbf {H}_{3})^{T}\mathbf {A}(\mathbf {H}_{n}\dots \mathbf {H}_{4}\mathbf {H}_{3})    (2)
+
+Each reflector is both orthogonal (HHT =I) and unitary (H=HT ). The reflector
+is constructed using an vector:
+
+                                                                             \mathbf {H}=\mathbf {I}-2\frac {\mathbf {u}\mathbf {u}^{T}}{||\mathbf {u}||_{\rm F}^{2}}                             (3)
+6         Y. Song et al.
+
+The matrix H reflects the vector u along the direction that is perpendicular to
+the hyper-plane orthogonal to u. This property can be used to tri-diagonalize a
+symmetric matrix by reflecting each row and column sequentially. A Householder
+reflection is computed by:
+
+                              \begin {aligned} \mathbf {H}\mathbf {A}\mathbf {H}&=(\mathbf {I}-2\frac {\mathbf {u}\mathbf {u}^{T}}{||\mathbf {u}||_{\rm F}^{2}})\mathbf {A}(\mathbf {I}-2\frac {\mathbf {u}\mathbf {u}^{T}}{||\mathbf {u}||_{\rm F}^{2}})\\ &=\mathbf {A}-\mathbf {p}\mathbf {u}^{T}-\mathbf {u}\mathbf {q}^{T} \label {rank_2_update} \end {aligned} 
+                                                                                                                                                                                                                                                                                                                                                                         (4)
+
+
+where the temporary variables q, p, and K are defined as:
+
+                                  \mathbf {q}=\mathbf {p} - K\mathbf {u}, \mathbf {p}=\frac {2\mathbf {A}\mathbf {u}}{||\mathbf {u}||_{\rm F}^{2}}, K=\frac {\mathbf {u}^{T}\mathbf {p}}{||\mathbf {u}||_{\rm F}^{2}} \label {temp_variable}                                                                                                                             (5)
+
+As can be seen, Eq. (4) actually defines a symmetric rank-2 update on A. By
+some deductions on Eq. (4), each Householder reflector can be designed to in-
+troduce zero entries to a row and a column (see Fig. 2). We omit the derivation
+of the vector for conciseness and give the result here:
+                              \begin {gathered} \mathbf {u}_{i}=[0,\dots ,a_{i,i}, a_{i,i+1},\dots ,a_{i,n-1}, \sigma ],\\ \sigma =\pm \sqrt {a_{i,i}^2 + a_{i,i+1}^2 + \dots + a_{i,n-1}^2} \end {gathered} 
+                                                                                                                                                                                                                                                                                                                                                                         (6)
+
+
+where ai,j denotes the entry of A at i-th row and j-th column, and the sign of σ is
+usually chosen as sign(ai,n ) to reduce the round-off error. By such a construction,
+only n−2 reflections are needed to transform the symmetric matrix into the tri-
+diagonal form. Each householder reflection needs 2 matrix-matrix multiplication,
+which takes O(2n3 ) complexity. However, as indicated in Eq. (4) and Eq. (5),
+the calculation can be reduced to one matrix-matrix multiplication and two
+matrix-vector multiplication, which needs the complexity of O(n3 +2n2 ).
+   When the eigenvector is required, we can calculate P by accumulating the
+Householder reflectors:
+                                    \mathbf {P} = \mathbf {H}_{n}\dots \mathbf {H}_{4}\mathbf {H}_{3}  (7)
+The computation needs (n−2) matrix multiplication where the complexity of
+each multiplication is O(n3 ). We note this step can be further accelerated by:
+
+Theorem 1 (WY representation [4]) For any accumulation of m House-
+holder matrices H1 . . .Hm , there exists W,Y∈R(n−2)×m such that we have the
+relation I−2WYT =H1 . . .Hm . Computing W and Y takes O((n−2)m) time and
+(m−1) sequential Householder multiplications.
+
+   Relying on this theorem, we can divide the accumulation Hn . . .H4 H3 into
+(n−2)/m sub-sequences and compute them in parallel. Each sub-sequence takes
+          3                                                              2
+O((m−1)n +(n−2)m) time to compute the WY representation and O((n−2) m)
+time to compute I−2WYT . Combining all the sub-sequence needs extra time
+          3
+of O((n−2) /m). This can further reduce the complexity of computing P from
+                                                     3
+          3
+O((n−3)n ) to O((m−1)n3 +(n−2)m+(n−2)2 m+(n−2) /m). The computation
+saving would be huge when n is large.
+                                                                                                                                                                                Batch-efficient EigenDecomposition                                                                                                                                            7
+
+
+
+
+Fig. 3. Visual illustration of the batched Givens diagonalization. For each QR iteration,
+the Givens rotation is applied from the left top corner to the bottom right corner to
+reduce the magnitude of the off-diagonal elements. The iteration continues till the
+off-diagonal entries become zero or below a certain tolerance.
+
+
+3.2   Batched Diagonalization based on QR Iteration
+After obtaining the tri-diagonal matrix T, we use the Givens rotation to perform
+the QR iterations, which can be implemented efficiently via batched matrix
+multiplication. Based on the ordinary QR iteration, we further apply several
+techniques to speed up the convergence and save the computational budget.
+
+Basic QR Iteration by Givens Rotation. Given the tri-diagonal matrix T,
+the QR iteration takes the following iterative update:
+                                                                                \begin {gathered} \mathbf {T}_{k}=\mathbf {Q}_{k}\mathbf {R}_{k},\ \mathbf {T}_{k+1}=\mathbf {R}_{k}\mathbf {Q}_{k} \end {gathered} \label {qr_2step}                                                                                                                        (8)
+where Qk denotes the orthogonal matrix, and Rk is the upper-triangular matrix.
+Replacing Rk with QTk Tk leads to the re-formulation of Eq. (8) :
+                                                                                                                       \mathbf {T}_{k+1}=\mathbf {Q}_{k}^{T}\mathbf {T}_{k}\mathbf {Q}_{k}                                                                                                                                                                   (9)
+As can be seen, a single QR iteration is equivalent to performing an orthogonal
+similarity transform. By performing the iterations, the sub-diagonal and super-
+diagonal entries are gradually reduced till the matrix becomes diagonal.
+    For each QR iteration, we construct the orthogonal transform using succes-
+sive Givens rotations moving from the left top corner to the right bottom corner.
+The 2×2 Givens Rotation and its n×n extension are defined by:
+
+
+                     \mathbf {R}_{2\times 2}=\begin {bmatrix} \cos {\theta } & -\sin {\theta } \\ \sin {\theta } & \cos {\theta } \\ \end {bmatrix}, \mathbf {R}_{n\times n}=\begin {bmatrix} \mathbf {I} & \mathbf {0} & \mathbf {0} \\ \mathbf {0} & \mathbf {R}_{2\times 2} & \mathbf {0} \\ \mathbf {0} & \mathbf {0} & \mathbf {I}\\ \end {bmatrix}    (10)
+
+
+where θ is the rotation angle, and the rotation matrix is orthogonal but not sym-
+metric (i.e., RT R=I and RT ̸=R). As shown in Fig. 3, by design of the rotation
+angle, the successive Givens Rotation applied on T can keep the tri-diagonal form
+but reduce the magnitude of off-diagonal elements. For the derivation of Givens
+rotation, please refer to the supplementary material for detail. The sequential
+Givens rotations moving along the diagonal form one single QR iteration:
+                                          \mathbf {T}_{k+1} = (\mathbf {R}_{n-2}^{T}\dots \mathbf {R}_{0}^{T})\mathbf {T}_{k}(\mathbf {R}_{0}\dots \mathbf {R}_{n-2})                                                                                                                                                                                       (11)
+8      Y. Song et al.
+
+where Ri denotes the i-th rotation counting from the left top corner. For the
+orthogonal matrix Qi in the i-th QR iteration, we can easily find out
+
+                                                          \mathbf {Q}_{k}=\mathbf {R}_{0}\dots \mathbf {R}_{n-2}                                                    (12)
+
+Taking the Householder tri-diagonalization and Givens diagonalization together,
+our batch-efficient ED algorithm can be formally defined by:
+
+                          \mathbf {A}=(\mathbf {P}\mathbf {Q}_{0}\dots \mathbf {Q}_{k}) \mathbf {\Lambda } (\mathbf {P}\mathbf {Q}_{0}\dots \mathbf {Q}_{k})^{T}    (13)
+
+where k is the iteration times of the QR iteration, Λ is the eigenvalue matrix,
+and PQ0 . . .Qk is the eigenvector matrix. For the convergence, we have:
+
+Theorem 2 (Convergence of QR iteration) Let T be the positive definite
+tri-diagonal matrix with the eigendecomposition QΛQT and assume QT can be
+LU decomposed. Then the QR iteration of T will converge to Λ.
+
+    We defer the proof to the Supplementary Material. The key results of this
+theorem is that the convergence speed depends on the adjacent eigenvalue ratio
+λi
+λj for i>j. The QR iterations usually take 2n iterations to make the resultant
+matrix diagonal [16]. Consider the fact that each iteration takes (n−1) Givens
+rotation. The computation overhead would be huge. For deriving the eigenvalues,
+we need 4n(n−1)n3 time, while it takes the complexity of 2n(n−2)n3 +(2n−1)n3
+to compute the eigenvector. The time complexity of the QR iteration is quin-
+tic to the matrix dimension n, which would make this method only applicable
+to the tiny matrices (<9). Existing deflation techniques [6, 7] to accelerate the
+computation cannot be applied to our batched matrices. To resolve this issue,
+we propose the following techniques:
+
+
+Double Wilkinson Shift. As indicated in Theorem 2, the convergence speed
+of QR iteration depends on the ratio λλji , where i>j. A natural approach to accel-
+erate the convergence is to shift the matrix by T − µI such that the convergence
+speed becomes λλji −µ
+                   −µ . A preferable shift coefficient should be u=λj , as this can
+help the matrices to converge quickly: λλji −µ
+                                            −µ =∞. This is particularly useful for
+matrices in a mini-batch as the speed can be made consistent by shifting.
+    Since each Givens rotation will affect the area rotated by the previous one,
+only the last 2×2 Givens rotation will not be influenced, i.e., the two eigenvalues
+of the last block can be locally estimated. Thus, we propose to extract the shift
+coefficients from the 2×2 block on the right bottom corner:
+
+                      \mu _{n-2}, \mu _{n-1}=Wilkinson(\mathbf {T}_{k}[n-2:n])                                                                                      (14)
+
+where Tk [n−2:n] denotes the last 2×2 block of Tk , and µn−2 and µn−1 are the
+two eigenvalues computed from this block. These shifting coefficients are referred
+to as the Wilkinson shift [48], and we give the derivation in the supplementary
+                                                                                                                                                                                                                                         Batch-efficient EigenDecomposition                                                     9
+
+material. After attaining the shifts, we can reformulate the QR iterations with
+double shifts:
+                       \begin {gathered} \mathbf {T}_{k+\nicefrac {1}{2}}=\mathbf {Q}_{k}^{T}(\mathbf {T}_{k}-\mu _{n-1}\mathbf {I})\mathbf {Q}_{k}+\mu _{n-1}\mathbf {I}\\ \mathbf {T}_{k+1}= \mathbf {Q}_{k}^{T}(\mathbf {T}_{k+\nicefrac {1}{2}}-\mu _{n-2}\mathbf {I})\mathbf {Q}_{k}+\mu _{n-2}\mathbf {I} \end {gathered} 
+                                                                                                                                                                                                                                                                                                                                 (15)
+
+With the shifts, the integrated iteration consists of two sequential QR iterations
+shifted by the eigenvalues µn−2 and µn−1 , respectively.
+
+Progressive Dimension Shrinkage. One
+direct benefit brought by the Wilkinson shift
+is that, for all the matrices in a mini-batch, the
+last two diagonal entries can quickly converge
+to the corresponding eigenvalues and the off-
+diagonal elements can converge to zero:
+    \begin {gathered} \!\! t_{n{-}2,n{-}2}{\rightarrow }\lambda _{n-2},\ t_{n{-}2,n{-}3}{=}t_{n{-}3,n{-}2}{\rightarrow }0\\ \!\! t_{n{-}1,n{-}1}{\rightarrow }\lambda _{n-1},\ t_{n{-}2,n{-}1}{=}t_{n{-}1,n{-}2}{\rightarrow }0 \end {gathered} 
+                                                                                                                                                                                                                                                   (16)
+                                                                                                                                                                                                                                                          Fig. 4. Illustration of the progres-
+We can use this property to speed up the sive dimension reduction in the QR
+computation by gradually reducing the ma- iterations. After one iteration, if
+trix dimension, i.e., shrinking the matrix by the last sub-diagonal entry is be-
+                                               low a small threshold ϵ, we can re-
+T∈Rn×n →T∈R(n−1)×(n−1) after one itera-
+                                               move the last row and column.
+tion. As shown in Fig. 4, when the last sub-
+diagonal entry is below a given small thresh-
+old (e.g., 1e−5), we could shrink the matrix
+by removing the last row and column. In doing so, the matrix size is progres-
+sively reduced during the QR iterations. With the dimension reduction, one QR
+iteration would take (n−1−r) Givens rotations, where r is the reduction times.
+
+Economic Eigenvalue Calculation. For a Givens rotation, it only affects the
+adjacent 4×4 block. We can save the computation budget by applying the ma-
+trix multiplication on the 4×4 rotation region in the neighborhood. This reduces
+the time of a rotation from O(2n3 ) to O(2×43 )=O(128), which makes each ro-
+tation consume a constant time cost. Taking the above dimension reduction into
+account, the QR iterations need O(256n(n−1−r)) time to derive the eigenvalues.
+
+Economic Eigenvector Calculation. Equipped with the progressive dimen-
+sion reduction, the orthogonal transform Qk in a QR iteration is defined by:
+                                                                                                                                                                         \mathbf {Q}_{k}=\mathbf {R}_{0} \mathbf {R}_{1} \dots \mathbf {R}_{n-2-r} \label {q_eigenvector}                                           (17)
+where we need (n−2−r) rotations for each iteration. The computation can be
+potentially simplified by the theorem:
+Theorem 3 (Implicit Q Theorem [20]) Let B be an upper Hessenberg and
+only have positive elements on its first sub-diagonal. Assume there exists a uni-
+tary transform QH AQ=B. Then Q and B are uniquely determined by A and
+the first column of Q.
+10       Y. Song et al.
+
+    We give the proof and some discussion in the supplementary document. This
+theorem implies that, without the need of explicit QR iteration, the orthogonal
+transform Q and the transformed matrix B can be both implicit calculated.
+However, it assumes that the sub-diagonal elements of B are positive. In our
+case, the Givens rotation can easily zero out the last two sub-diagonal entries.
+Consequently, directly using the theorem would cause large round-off errors and
+data overflow.
+    Although the theorem cannot be directly applied, it allows us to simplify the
+eigenvector calculation. As indicated by the theorem, the i-th rotation would
+only affect the orthogonal matrix Q on the area after the i-th row and column.
+We can reduce the computation by involving only part of the matrix and simplify
+the calculation in Eq. (17) as:
+                            \mathbf {Q}_{k}=\mathbf {R}_{0}{[}1{:}{]} \mathbf {R}_{1}{[}2{:}{]} \dots \mathbf {R}_{n-2-r}[n{-}2{-}r{:}]                                                                                   (18)
+where [i:] denotes part of the matrix that excludes the first i rows and columns.
+By doing so, the time complexity of calculating Qk can be reduced to:
+                                 \begin {gathered} (n{-}2{-}r)^2 n {+} (n{-}3{-}r)^2 n {+} \dots {+} 1^2 n\\ {=}{\sum _{i=1}^{n{-}2{-}r}}{i^2 n}{=}\frac {(n{-}2{-}r)(n{-}1{-}r)(2n{-}3{-}2r)}{6}n \end {gathered} 
+                                                                                                                                                                                                                          (19)
+
+
+Compared with the original time cost O((n−2−r)n3 ), the saving would be con-
+siderable for large n and r.
+
+3.3    Computation Complexity Summary
+
+
+Table 1. Comparison of time complexity of the basic QR-based ED solver and our ED
+solver dedicated for batched matrices. Here n denotes the matrix size and r represents
+the average reduction times during the QR iterations.
+
+                                                                            Basic QR-based ED Solver
+         Time
+                    Eigenvalue                                                               Eigenvector
+      Tri-diag.         2n3                                                                   (n−3)n3
+           QR       4n(n−1)n3                                                           2n(n−2)n3 +(2n−1)n3
+          Sum     (4n2 −4n+2)n3                                                             (2n2 −n−4)n3
+                                                                                  Our Batched ED Solver
+         Time
+                    Eigenvalue                                                                   Eigenvector
+                                                                                                                                                                                                                      3
+      Tri-diag.       n3 +2n2             (m−1)n3 +(n−2)m+(n−2)2 m+ (n−2)   m
+                                         (n−2−r)(n−1−r)(2n−3−2r)
+           QR      256(n−1−r)n                        6
+                                                                 2n2 +(2n−1)n3
+                                            2 5
+                                              n −(2r+1)n4 +(2r2 +6r+ 73 +m)n3
+          Sum n3 +258n2 −256n(1+r)          3
+                                   −( 32 r3 +3r2 + 13
+                                                   3
+                                                      r+2−m)n2 −(3m− m  3        6
+                                                                          )n+2m− m
+
+
+
+   Table 1 summarizes the time complexity of the basic QR-based ED solver and
+our proposed ED solver dedicated for batched matrices. Taking the highest-order
+                                                                                           Batch-efficient EigenDecomposition                                                11
+
+term for simpler analysis, our ED solver reduces the time from O(4n5 ) to O(n3 )
+for computing the eigenvalues, and saves the time from O(2n5 ) to O( 23 n5 ) for
+eigenvectors. Moreover, depending on the reduction times r, the complexity can
+be further reduced with the term −256(1+r)n for eigenvalues and −(2r+1)n4
+for eigenvectors.
+
+
+3.4   Convergence and Error Bounds
+
+For the tri-diagonalization process, the convergence is guaranteed with n−2
+Householder reflectors. The error is only related to the machine precision and
+data precision, which can be sufficiently neglected. For the QR iterations, the
+convergence mainly depends on the adjacent eigenvalue ratio λλi+1
+                                                               i
+                                                                  and the shift
+µ. In certain cases when the two eigenvalue are close ( λλi+1
+                                                           i
+                                                              ≈1), the convergence
+                                            −µ 2n
+speed is slow and the residual term ( λλi+1
+                                         i −µ
+                                              ) becomes the error. Another error
+source comes from the tolerance ϵ for the dimension reduction. Let Λ̄ represent
+the exact eigenvalues and Λ denote the eigenvalues calculated by our ED solver.
+Then the error is bounded by:
+
+                     ||\Bar {\mathbf {\Lambda }}-\mathbf {\Lambda }||_{\rm F}\leq \max _{i}((\frac {\lambda _{i+1}-\mu }{\lambda _{i}-\mu })^{2n} |l_{i+1,i}| )+\epsilon    (20)
+
+where li+1,i is the entry of L computed by QT =LU, and the shift µ changes every
+QR iteration. Since Q is orthogonal, the magnitude of li+1,i is often quite small.
+Considering the small magnitude of li+1,i and the additional shifting technique,
+the accuracy of our method will not get affected.
+
+
+4     Experiments
+
+In this section, we first perform a numerical test to compare our method with
+SVD for matrices in different dimensions and batch sizes. Subsequently, we eval-
+uate the effectiveness of the proposed methods in three computer vision ap-
+plications: decorrelated BN, second-order vision transformer, and neural style
+transfer. The implementations details are referred to supplementary material.
+
+
+4.1   Numerical Test
+
+Fig. 5 depicts the computational time of our Batched ED against the SVD for
+different matrix dimensions and batch sizes. The time cost of the SVD grows
+almost linearly with the batch size, while the time consumption of our Batched
+ED only has slight or mild changes against varying batch sizes. For matrices
+whose dimensions are smaller than 24, our Batched ED is consistently faster
+than the SVD for any batch size. When the matrix dimension is 32, our method
+is faster than the SVD from batch size 256 on. The speed of our Batched ED is
+more advantageous for smaller matrix dimensions and larger batch sizes.
+12      Y. Song et al.
+
+
+
+
+Fig. 5. The speed comparison of our Batched ED against torch.svd for different
+batch sizes and matrix dimensions. Our implementation is more batch-friendly and the
+time cost does not vary much against different batch sizes. For matrices in small and
+moderate sizes, our method can be significantly faster than the Pytorch SVD.
+
+Table 2. Validation error of decorrelated BN on ResNet-18 [22]. The results are re-
+ported based on 5 runs, and we measure the time of the forward ED in a single step.
+
+                                               CIFAR10         CIFAR100
+              Solver Group      Size   Time (s)
+                                            mean±std min mean±std min
+               SVD                    0.172 4.52±0.09 4.33 21.24±0.17 20.99
+                         16    16×4×4
+         Batched ED                   0.006 4.37±0.11 4.29 21.25±0.20 20.90
+               SVD                    0.170 4.55±0.13 4.34 21.32±0.31 20.88
+                         8      8×8×8
+         Batched ED                   0.016 4.36±0.11 4.25 20.97±0.27 20.62
+               SVD                    0.165 4.52±0.14 4.33 21.30±0.33 20.86
+                         4    4×16×16
+         Batched ED                   0.075 4.45±0.11 4.32 21.19±0.21 20.98
+
+
+
+4.2   Decorrelated BN
+Following [39], we first conduct an experiment on the task of ZCA whitening. In
+the whitening process, the inverse square root of the covaraince is multiplied with
+                         1
+the feature as (XXT )− 2 X to eliminate the correlation between each dimension.
+We insert the ZCA whitening meta-layer into the ResNet-18 [22] architecture and
+evaluate the validation error on CIFAR10 and CIFAR100 [28]. Table 2 compares
+the performance of our Batched ED against the SVD. Depending on the number
+of groups, our method can be 2X faster, 10X faster, and even 28X faster than
+the SVD. Furthermore, our method outperforms the SVD across all the metrics
+on CIFAR10. With CIFAR100, the performance is also on par.
+
+4.3   Second-order Vision Transformer
+We turn to the experiment on the task of global covariance pooling for the
+Second-order Vision Transformer (So-ViT) [49]. To leverage the rich semantics
+embedded in the visual tokens, the covariance square root of the visual tokens
+        1
+(XXT ) 2 are used to assist the classification task. Since the global covariance
+matrices are typically very ill-conditioned [38], this task poses a huge challenge
+to the stability of the ED algorithm. We choose the So-ViT architecture with
+different depths and validate the performance on ImageNet [14]. As observed
+from Table 3, our Batched ED has the competitive performance against the
+standard SVD. Moreover, our method is about 44% and 27% faster than the
+SVD for covariance in different sizes.
+                                         Batch-efficient EigenDecomposition       13
+
+Table 3. Validation accuracy on ImageNet [14] for the second-order vision transformer
+with different depths. Here 32 and 36 denote the spatial dimension of visual tokens.
+We report the time consumption of the forward ED in a single step.
+
+                                                Architecture
+                   Solver   Size    Time (s)
+                                          So-ViT-7       So-ViT-10
+                   SVD            0.767 76.01 / 93.10 77.97 / 94.10
+                        768×32×32
+             Batched ED           0.431 76.04 / 93.05 77.91 / 94.08
+                   SVD            0.835 76.10 / 93.14 78.09 / 94.13
+                        768×36×36
+             Batched ED           0.612 76.07 / 93.10 78.11 / 94.19
+
+
+
+
+Fig. 6. Exemplary visual comparison. The red circle/rectangular indicates the region
+with subtle details. In this example, our method generates sharper images with more
+coherent style information and less artifacts. Zoom in for a better view.
+
+
+
+4.4   Universal Style Transfer
+
+Now we apply our Batched ED in the WCT for neural style transfer. Given
+the content feature Xc and the style feature Xs , the WCT performs succes-
+                            1                            1
+sive whitening ((Xc Xc )− 2 Xc ) and coloring ((Xs Xs ) 2 Xc ) to transfer the target
+style. We follow [32, 47] to use the LPIPS distance and the user preference as the
+evaluation metrics. Table 4 presents the quantitative comparison with different
+groups. Our Batched ED achieves very competitive performance and predomi-
+nates the speed. To give a concrete example, when the group number is 64, our
+method is about 35X faster than the default SVD. Fig. 6 displays the exemplary
+visual comparison. In this specific example, our Batched ED generates images
+with better visual appeal.
+    Similar to the finding in [9], we also observe that the number of groups has an
+impact on the extent of transferred style. As shown in Fig. 7, when more groups
+are used, the style in the transferred image becomes more distinguishable and the
+details are better preserved. Since the number of groups determines the number
+of divided channels and the covariance size, more groups correspond to smaller
+covariance and this might help to better capture the local structure. Despite
+14      Y. Song et al.
+
+Table 4. The LPIPS distance between the transferred image and the content image and
+the user preference (%) on the Artworks [27] dataset. We report the time consumption
+of the forward ED that is conducted 10 times to exchange the style and content feature
+at different network depths. The batch size is set to 4.
+
+                Solver Group   Size  Time (s) LPIPS [50] (↑) Preference (↑)
+                 SVD                  3.146      0.5776          48.25
+                        64   256×4×4
+           Batched ED                 0.089      0.5798          47.75
+                 SVD                  2.306      0.5722          47.75
+                        32   128×8×8
+           Batched ED                 0.257      0.5700          48.75
+                 SVD                  1.973      0.5614          46.25
+                        16 64×16×16
+           Batched ED                 0.876      0.5694          47.75
+
+
+
+
+Fig. 7. Visual illustration of the impact of groups. When more groups are used, the
+strength of the target style is increased and the details are better preserved.
+
+
+this superficial conjecture, giving a more comprehensive and rigorous analysis is
+worth further research.
+    To sum up, our ED solver has demonstrated the superior batch efficiency
+for small matrices in various real-world experiments and numerical tests. The
+limitation on large matrices indicates the key difference: our method is more
+batch-efficient, while torch.eig/svd is more dimension-efficient.
+
+
+5    Conclusion
+In this paper, we propose a batch-efficient QR-based ED algorithm dedicated for
+batched matrices which are common in the context of computer vision and deep
+learning. Aided by the proposed acceleration techniques, our solver is much faster
+than Pytorch SVD function for a mini-batch of small and medium matrices. Our
+method can directly benefit a wide range of computer vision applications and
+we showcase this merit in several applications of differentiable ED. Extensive
+experiments on visual recognition and image generation demonstrate that our
+method can also achieve very competitive performances.
+                                            Batch-efficient EigenDecomposition         15
+
+References
+ 1. Abadi, M., Barham, P., Chen, J., Chen, Z., Davis, A., Dean, J., Devin, M., Ghe-
+    mawat, S., Irving, G., Isard, M., et al.: {TensorFlow}: A system for {Large-Scale}
+    machine learning. In: 12th USENIX symposium on operating systems design and
+    implementation (OSDI 16). pp. 265–283 (2016)
+ 2. Ahues, M., Tisseur, F.: A new deflation criterion for the qr algorithm. LAPACK
+    Working Note 122 (1997)
+ 3. Anderson, E., Bai, Z., Bischof, C., Blackford, L.S., Demmel, J., Dongarra, J.,
+    Du Croz, J., Greenbaum, A., Hammarling, S., McKenney, A., et al.: LAPACK
+    Users’ guide. SIAM (1999)
+ 4. Bischof, C., Van Loan, C.: The wy representation for products of householder
+    matrices. SIAM Journal on Scientific and Statistical Computing 8(1), s2–s13 (1987)
+ 5. Brachmann, E., Krull, A., Nowozin, S., Shotton, J., Michel, F., Gumhold, S.,
+    Rother, C.: Dsac-differentiable ransac for camera localization. In: CVPR (2017)
+ 6. Braman, K., Byers, R., Mathias, R.: The multishift qr algorithm. part i: Maintain-
+    ing well-focused shifts and level 3 performance. SIAM Journal on Matrix Analysis
+    and Applications 23(4), 929–947 (2002)
+ 7. Braman, K., Byers, R., Mathias, R.: The multishift qr algorithm. part ii: Aggressive
+    early deflation. SIAM Journal on Matrix Analysis and Applications 23(4), 948–973
+    (2002)
+ 8. Campbell, D., Liu, L., Gould, S.: Solving the blind perspective-n-point problem
+    end-to-end with robust differentiable geometric optimization. In: ECCV (2020)
+ 9. Cho, W., Choi, S., Park, D.K., Shin, I., Choo, J.: Image-to-image translation via
+    group-wise deep whitening-and-coloring transformation. In: CVPR (2019)
+10. Choi, S., Jung, S., Yun, H., Kim, J.T., Kim, S., Choo, J.: Robustnet: Improving do-
+    main generalization in urban-scene segmentation via instance selective whitening.
+    In: CVPR (2021)
+11. Cuppen, J.J.: A divide and conquer method for the symmetric tridiagonal eigen-
+    problem. Numerische Mathematik 36(2), 177–195 (1980)
+12. Dai, T., Cai, J., Zhang, Y., Xia, S.T., Zhang, L.: Second-order attention network
+    for single image super-resolution. In: CVPR (2019)
+13. Dang, Z., Yi, K.M., Hu, Y., Wang, F., Fua, P., Salzmann, M.: Eigendecomposition-
+    free training of deep networks for linear least-square problems. TPAMI (2020)
+14. Deng, J., Dong, W., Socher, R., Li, L.J., Li, K., Fei-Fei, L.: Imagenet: A large-scale
+    hierarchical image database. In: CVPR (2009)
+15. Dosovitskiy, A., Beyer, L., Kolesnikov, A., Weissenborn, D., Zhai, X., Unterthiner,
+    T., Dehghani, M., Minderer, M., Heigold, G., Gelly, S., et al.: An image is worth
+    16x16 words: Transformers for image recognition at scale. In: ICLR (2020)
+16. Francis, J.G.: The qr transformation—part 2. The Computer Journal 4(4), 332–345
+    (1962)
+17. Gao, Z., Wang, Q., Zhang, B., Hu, Q., Li, P.: Temporal-attentive covariance pooling
+    networks for video recognition. In: NeurIPS (2021)
+18. Gatys, L., Ecker, A.S., Bethge, M.: Texture synthesis using convolutional neural
+    networks. NeurIPS (2015)
+19. Gatys, L.A., Ecker, A.S., Bethge, M.: Image style transfer using convolutional
+    neural networks. In: CVPR (2016)
+20. Golub, G.H., Van Loan, C.F.: Matrix computations. edition (1996)
+21. Gu, M., Eisenstat, S.C.: A divide-and-conquer algorithm for the symmetric tridi-
+    agonal eigenproblem. SIAM Journal on Matrix Analysis and Applications 16(1),
+    172–191 (1995)
+16      Y. Song et al.
+
+22. He, K., Zhang, X., Ren, S., Sun, J.: Deep residual learning for image recognition.
+    In: CVPR (2016)
+23. Huang, L., Yang, D., Lang, B., Deng, J.: Decorrelated batch normalization. In:
+    CVPR (2018)
+24. Huang, L., Zhao, L., Zhou, Y., Zhu, F., Liu, L., Shao, L.: An investigation into the
+    stochasticity of batch whitening. In: CVPR (2020)
+25. Huang, L., Zhou, Y., Liu, L., Zhu, F., Shao, L.: Group whitening: Balancing learn-
+    ing efficiency and representational capacity. In: CVPR (2021)
+26. Huang, L., Zhou, Y., Zhu, F., Liu, L., Shao, L.: Iterative normalization: Beyond
+    standardization towards efficient whitening. In: CVPR (2019)
+27. Isola, P., Zhu, J.Y., Zhou, T., Efros, A.A.: Image-to-image translation with condi-
+    tional adversarial networks. In: CVPR (2017)
+28. Krizhevsky, A.: Learning multiple layers of features from tiny images. Master’s
+    thesis, University of Tront (2009)
+29. Lepetit, V., Moreno-Noguer, F., Fua, P.: Epnp: An accurate o (n) solution to the
+    pnp problem. IJCV (2009)
+30. Li, P., Xie, J., Wang, Q., Gao, Z.: Towards faster training of global covariance
+    pooling networks by iterative matrix square root normalization. In: CVPR (2018)
+31. Li, P., Xie, J., Wang, Q., Zuo, W.: Is second-order information helpful for large-
+    scale visual recognition? In: ICCV (2017)
+32. Li, Y., Fang, C., Yang, J., Wang, Z., Lu, X., Yang, M.H.: Universal style transfer
+    via feature transforms. In: NeurIPS (2017)
+33. Lin, T.Y., Maji, S.: Improved bilinear pooling with cnns. arXiv preprint
+    arXiv:1707.06772 (2017)
+34. Lin, T.Y., RoyChowdhury, A., Maji, S.: Bilinear cnn models for fine-grained visual
+    recognition. In: ICCV (2015)
+35. Nakatsukasa, Y., Higham, N.J.: Stable and efficient spectral divide and conquer
+    algorithms for the symmetric eigenvalue decomposition and the svd. SIAM Journal
+    on Scientific Computing 35(3), A1325–A1349 (2013)
+36. Pan, X., Zhan, X., Shi, J., Tang, X., Luo, P.: Switchable whitening for deep rep-
+    resentation learning. In: ICCV (2019)
+37. Paszke, A., Gross, S., Massa, F., Lerer, A., Bradbury, J., Chanan, G., Killeen,
+    T., Lin, Z., Gimelshein, N., Antiga, L., et al.: Pytorch: An imperative style, high-
+    performance deep learning library. NeurIPS (2019)
+38. Song, Y., Sebe, N., Wang, W.: Why approximate matrix square root outperforms
+    accurate svd in global covariance pooling? In: ICCV (2021)
+39. Song, Y., Sebe, N., Wang, W.: Fast differentiable matrix square root. In: ICLR
+    (2022)
+40. Song, Y., Sebe, N., Wang, W.: Fast differentiable matrix square root and inverse
+    square root. arXiv preprint arXiv:2201.12543 (2022)
+41. Song, Y., Sebe, N., Wang, W.: On the eigenvalues of global covariance pooling for
+    fine-grained visual recognition. IEEE TPAMI (2022)
+42. Sun, Q., Zhang, Z., Li, P.: Second-order encoding networks for semantic segmen-
+    tation. Neurocomputing (2021)
+43. Wang, E., Zhang, Q., Shen, B., Zhang, G., Lu, X., Wu, Q., Wang, Y.: Intel math
+    kernel library. In: High-Performance Computing on the Intel® Xeon Phi™, pp.
+    167–188. Springer (2014)
+44. Wang, Q., Xie, J., Zuo, W., Zhang, L., Li, P.: Deep cnns meet global covariance
+    pooling: Better representation and generalization. TPAMI (2020)
+45. Wang, W., Dang, Z., Hu, Y., Fua, P., Salzmann, M.: Backpropagation-friendly
+    eigendecomposition. In: NeurIPS (2019)
+                                                                                                                                                                                                                                                                                                                              Batch-efficient EigenDecomposition                                                                                                                                                                                                                                                                                          17
+
+46. Wang, W., Dang, Z., Hu, Y., Fua, P., Salzmann, M.: Robust differentiable svd.
+    TPAMI (2021)
+47. Wang, Z., Zhao, L., Chen, H., Qiu, L., Mo, Q., Lin, S., Xing, W., Lu, D.: Diversified
+    arbitrary style transfer via deep feature perturbation. In: CVPR (2020)
+48. Wilkinson, J.: The algebraic eigenvalue problem. In: Handbook for Automatic
+    Computation, Volume II, Linear Algebra. Springer-Verlag New York (1971)
+49. Xie, J., Zeng, R., Wang, Q., Zhou, Z., Li, P.: So-vit: Mind visual tokens for vision
+    transformer. arXiv preprint arXiv:2104.10935 (2021)
+50. Zhang, R., Isola, P., Efros, A.A., Shechtman, E., Wang, O.: The unreasonable
+    effectiveness of deep features as a perceptual metric. In: CVPR (2018)
+
+    This document presents the detailed illustration of some used techniques
+(Sec. A), the introduction of our experimental settings and implementation de-
+tails (Sec. B), and the detailed analysis and discussion of our method (Sec. C).
+
+
+A          Theoretical Deviation
+
+A.1          2×2 Givens Rotation
+
+Our goal is to eliminate the sub-diagonal/super-diagonal entry of a 2×2 matrix.
+Consider a given vector xT =[x1 ,x2 ]. We can set the entries of Givens rotation
+as:
+                       \cos {\theta }=\frac {x_{1}}{\sqrt {x_{1}^2+x_{2}^2}}, \sin {\theta }=-\frac {x_{2}}{\sqrt {x_{1}^2+x_{2}^2}} \label {givens_vector_def}  (21)
+
+Then the rotation can eliminate the entry by:
+
+                                                                                                        \mathbf {R}^{T}\mathbf {x}=\begin {bmatrix} \cos {\theta } & -\sin {\theta } \\ \sin {\theta } & \cos {\theta } \\ \end {bmatrix}\begin {bmatrix} x_{1} \\ x_{2} \\ \end {bmatrix}=\begin {bmatrix} \sqrt {x_{1}^2+x_{2}^2} \\ 0 \\ \end {bmatrix} \label {givens_vector}                                                                                                                                                                                                                                                                        (22)
+
+For the simplicity concern, we use c and s to represent cos θ and sin θ, respec-
+tively. Let us extend the vector x to a symmetric matrix X. The Givens rotation
+is applied by an orthogonal similarity transform:
+
+                        \begin {aligned} \mathbf {R}^{T}\mathbf {X}\mathbf {R} &= \begin {bmatrix} c & -s \\ s & c \\ \end {bmatrix}\begin {bmatrix} x_{1} & x_{2}\\ x_{2} & x_{3}\\ \end {bmatrix}\begin {bmatrix} c& s \\ -s & c \\ \end {bmatrix}\\ &=\begin {bmatrix} x_{1}c-x_{2}s & x_{2}c-x_{3}s \\ x_{1}s+x_{2}c & x_{2}s+x_{3}c \\ \end {bmatrix}\begin {bmatrix} c& s \\ -s & c \\ \end {bmatrix}\\ &=\begin {bmatrix} x_{1}c^2{-}2x_{2}cs{+}x_{3}s^2 & x_{2}(c^2{-}s^2){+}{(}x_{1}{-}x_{3}{)}cs \\ x_{2}{(}c^2{-}s^2{)}{+}{(}x_{1}{-}x_{3}{)}cs & x_{1}s^2{+}2x_{2}cs{+}x_{3}c^2 \\ \end {bmatrix}\\ \end {aligned} \label {givens_matrix} 
+
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         (23)
+
+
+
+
+As can be seen, the symmetric and orthogonal form still manifests after rota-
+tion. From Eq. (21) and Eq. (22), we have cx2 +sx1 =0. Injecting this relation
+into Eq. (23) leads to the re-formulation:
+                       \begin {bmatrix} x_{1}c^2{-}2x_{2}cs{+}x_{3}s^2 & -x_{2}s^2-x_{3}cs\\ -x_{2}s^2-x_{3}cs & x_{1}s^2{+}2x_{2}cs{+}x_{3}c^2\\ \end {bmatrix} 
+                                                                                                                                                                  (24)
+18        Y. Song et al.
+
+The magnitude of sub-diagonal entries gets smaller. A series of such Givens
+rotations moving along the diagonal form the orthogonal matrix Qk for a QR
+iteration:
+                           \mathbf {Q}_{k}=\mathbf {R}_{0:2}\mathbf {R}_{1:3}\dots \mathbf {R}_{N-2:N}  (25)
+
+where the sub-script of R denotes the region where the the rotation is applied.
+Notice that the successive Givens rotations still keep the tri-diagonal form of
+the matrix but gradually reduce the strength of super-diagonal entries. This
+accounts for why the QR iterations can transform a tri-diagonal matrix into a
+diagonal one.
+
+
+A.2      Convergence of QR iteration
+
+We give the proof for the theorem about convergence speed of QR iterations.
+
+Theorem 2 (Convergence of QR iteration) Let T be the positive definite
+tri-diagonal matrix with the eigendecomposition QΛQT and assume QT can be
+LU decomposed. Then the QR iteration of T will converge to Λ.
+
+Proof. Since we have T=QΛQT , then:
+
+                            \mathbf {T}^{k}=\mathbf {Q}\mathbf {\Lambda }^{k}\mathbf {Q}^{T}=(\mathbf {Q}_{0}\dots \mathbf {Q}_{k})(\mathbf {R}_{k}\dots \mathbf {R}_{0})                                                                                                                                                                                                                                     (26)
+
+By assuming QT =LU, this equation can be written as:
+
+                                        \begin {gathered} \mathbf {Q}\mathbf {\Lambda }^{k}\mathbf {L}\mathbf {U}= (\mathbf {Q}_{0}\dots \mathbf {Q}_{k})(\mathbf {R}_{k}\dots \mathbf {R}_{0}) \\ \mathbf {Q}\mathbf {\Lambda }^{k}\mathbf {L}\mathbf {\Lambda }^{-k}=(\mathbf {Q}_{0}\dots \mathbf {Q}_{k})(\mathbf {R}_{k}\dots \mathbf {R}_{0})\mathbf {U}^{-1}\mathbf {\Lambda }^{-k} \end {gathered} 
+                                                                                                                                                                                                                                                                                                                                                                                                              (27)
+
+
+For Λk LΛ−k , its entry is defined by:
+
+
+                              (\mathbf {\Lambda }^{k}\mathbf {L}\mathbf {\Lambda }^{-k})_{i,j}=\begin {cases} l_{i,j}(\frac {\lambda _{i}}{\lambda _{j}})^{k} & i>j \\ 1 & i=j\\ 0 & otherwise \end {cases}                                                                                                                                                                                                   (28)
+
+
+
+When k→∞, we have ( λλji )k →0 and Λk LΛ−k →I. Due to the uniqueness of the
+QR factorization, we also have Q0 . . .Qk →Q and Rk . . .R0 U−1 Λ−k →I. Then
+the QR iterations can be formulated as:
+
+                             (\mathbf {Q}_{k}^{T}\dots \mathbf {Q}_{0}^{T})\mathbf {T}(\mathbf {Q}_{0}\dots \mathbf {Q}_{k}){\rightarrow }\mathbf {Q}^{T}\mathbf {T}\mathbf {Q}=\mathbf {\Lambda }                                                                                                                                                                                                            (29)
+
+As seen above, the QR iteration converges to the eigenvalue.
+
+   This theorem implies that the convergence speed of QR iterations is actually
+dependent on the adjacent eigenvalue ratio λi/λj for i>j.
+                                                                               Batch-efficient EigenDecomposition                                      19
+
+A.3          Wilkinson Shift
+The Wilkinson shift denotes extracting the two eigenvalues from the right bottom
+2×2 block of a matrix and uses them as the shift coefficients. This can be also
+accomplished by Givens rotation. Consider the general form of the orthogonal
+transform by Givens rotation in Eq. (23). Setting the off-diagonal entries to zero
+leads to the linear equations:
+                         \begin {cases} (x_{1}-x_{3})cs+x_{2}(c^2-s^2) = 0 \\ c^2 + s^2 = 1\\ \end {cases} \label {givens_equ} 
+                                                                                                                                                    (30)
+
+Let we define two variables by:
+
+                                                   m=\frac {x_{1}-x_{3}}{2x_{2}},\ n=\frac {s}{c}=\tan {\theta }                                    (31)
+
+Then Eq. (30) is equivalent to:
+
+                                                               n^2 - 2mn - 1=0                                                                      (32)
+
+The above equation has two roots that are defined by
+
+                                                              n= m \pm \sqrt {1+m^2}                                                                (33)
+
+We select the smaller one to ensure that the rotation angle θ is within 45 degrees.
+Then the entries of the rotation are given by:
+
+                                                          c=\frac {1}{\sqrt {1+m^2}},\ s=cn                                                         (34)
+
+The two eigenvalues are derived and used as the shifts.
+
+A.4          Implicit Q Theorem
+In the paper, we present the following implicit Q theorem without proof.
+Theorem 3 (Implicit Q Theorem) Let B be an upper Hessenberg and only
+have positive elements on its first sub-diagonal. Assume there exists a unitary
+transform QH AQ=B. Then Q and B are uniquely determined by A and the
+first column of Q.
+   Now we give a short proof and illustrate why the theorem cannot be directly
+applied in our case.
+Proof. Since the QR iteration is a unitary transform, we can write QH AQ=B
+as:
+                                    \mathbf {A}\mathbf {Q}=\mathbf {Q}\mathbf {B} \label {implicit_q_aq_qb}  (35)
+If we represent Q by a vector of columns Q=[q0 ,. . .,qn−1 ], Eq. (35) can be
+re-written as:
+                       \mathbf {A}{[}\mathbf {q}_{0}{,}{\dots }{,}\mathbf {q}_{n-1}{]}={[}\mathbf {q}_{0}{,}{\dots }{,}\mathbf {q}_{n-1}{]}\mathbf {B}  (36)
+20     Y. Song et al.
+
+Recall that B is a tri-diagonal matrix and only has non-zero entries at bi−1,i ,
+bi,i , and bi+1,i . Relying on this property, we have:
+
+                      \begin {gathered} \mathbf {A}\mathbf {q}_{i+1} = b_{i-1,i}\mathbf {q}_{i-1} + b_{i,i}\mathbf {q}_{i}+ b_{i+1,i}\mathbf {q}_{i+1} \\ \mathbf {q}_{i+1} = \frac {\mathbf {A}\mathbf {q}_{i+1} - b_{i-1,i}\mathbf {q}_{i-1} - b_{i,i}\mathbf {q}_{i}}{b_{i+1,i}} \label {implicit_q_b} \end {gathered} 
+                                                                                                                                                                                                                                                                                                                                                                                  (37)
+
+
+Since q is orthogonal, i.e., qT q=I, we have:
+                           \begin {gathered} b_{i+1,i}=||\mathbf {A}\mathbf {q}_{i+1} - b_{i-1,i}\mathbf {q}_{i-1} - b_{i,i}\mathbf {q}_{i}||_{2}\\ \mathbf {q}_{i+1} = \frac {\mathbf {A}\mathbf {q}_{i+1} - b_{i-1,i}\mathbf {q}_{i-1} - b_{i,i}\mathbf {q}_{i}}{||\mathbf {A}\mathbf {q}_{i+1} - b_{i-1,i}\mathbf {q}_{i-1} - b_{i,i}\mathbf {q}_{i}||_{2}} \end {gathered} 
+                                                                                                                                                                                                                                                                                                                                                                                  (38)
+
+
+As indicated above, each column of Q and the sub-diagonal entries of B can be
+uniquely computed by the previous columns.
+    This theorem presents an algorithm that could greatly simplify the QR iter-
+ations without explicit Givens rotations. However, as can be seen from Eq. (37),
+the theorem relies on the assumption that the sub-diagonal entry bi+1,i is non-
+zero. In our case, any Givens rotation aims at zeroing out the sub-diagonal entry
+bi+1,i . As a consequence, bi+1,i are very small and even can be zero after rota-
+tion, which violates the assumption. This is more serious for batched matrices,
+as more matrices could amplify the probability. Directly applying the theorem
+could introduce large round-off errors and may cause data overflow.
+    Nonetheless, this theorem implies that the i-th column of Q only depends on
+the previous two columns of Q and B, but not on the columns after i-th column.
+This shows that the i-th Givens rotation will only affect part of Q. Therefore,
+we propose our economic eigenvector calculation to involve part of the matrix
+for each rotation.
+
+
+B     Experimental Settings
+B.1   Implementation Details
+All the source codes are implemented in Pytorch 1.7.0 with the self-contained
+CUDA wrapper. Older versions till 1.0.0 should be also compatible. We com-
+pare our method with the function torch.svd, which calls the LAPACK’s SVD
+gesdd routine that uses the divide-and-conquer strategy to solve the eigenvalue
+problem. Some other functions, such as torch.symeig and torch.eig, can be
+also adopted to perform the ED. However, we empirically found that they are
+not as numerically stable as torch.svd and often cause the network to fail in
+converging. We thus only compare our method with the function torch.svd.
+All the numerical tests are conducted on a workstation equipped with a GeForce
+GTX 1080Ti GPU and a 6-core Intel(R) Xeon(R) GPU @ 2.20GHz. The com-
+putational time is measured based on 10, 000 randomly generated matrices. We
+note that if a low-level programming language (e.g., CUDA C++) is used to
+implement our algorithm, the speed might get further improved.
+                                                                                     Batch-efficient EigenDecomposition                             21
+
+    For our method, the threshold for the dimension reduction is set as 1e−5.
+Our process of batched Givens diagonalization lasts n iterations, where each
+iteration consists of two sequential QR iterations with Wilkinson shifts. We use
+the techniques implemented in [38] for the backward gradient computation.
+
+B.2   Decorrelated BN
+To perform the ZCA whitening, given the reshaped feature map X∈RC×BHW ,
+the covaraince of the feature is first computed as:
+
+                                      \mathbf {A}=(\mathbf {X}-\mu )(\mathbf {X}-\mu )^{T}+\epsilon \mathbf {I}                                    (39)
+
+where A∈RC×C , µ is the mean of X, and ϵ is a small positive constant to
+ensure the positive-definitiveness of A. Afterwards, the inverse square root of
+the covaraince is applied to whiten the feature:
+
+                                                    \mathbf {X}_{whitened}=\mathbf {A}^{-\frac {1}{2}}\mathbf {X}                                  (40)
+
+Compared with the BN, the whitened feature map Xwhitened further eliminates
+                                                                    1
+the data correlation between the features. The statistics µ and A− 2 during the
+training phase are stored and used in the inference stage.
+    In the practical implementation, one often split the feature X into multiple
+groups in the channel dimension and attain a mini-batch of matrices. This di-
+vision allows each group to have own training statistics, which could improve
+the stability and generalization performance. This is particularly helpful in the
+regime of small batch sizes [23]. Let G denote the group numbers. Then the split
+can be formally defined by:
+
+                        \mathbf {X}\in \mathrm {R}^{C\times BHW} \rightarrow \mathbf {X}\in \mathrm {R}^{\frac {C}{G}\times G\times BHW}           (41)
+
+The covariance is changed accordingly as:
+
+                                   \mathbf {A}\in \mathrm {R}^{C\times C} \rightarrow \mathbf {A}\in \mathrm {R}^{\frac {C}{G}\times G\times G}    (42)
+
+As indicated above, the covariance becomes a mini-batch of matrices. The cal-
+culation raises the need of our batch-friendly ED algorithm.
+   As depicted in Fig. 8, we insert the decorrelated BN layer after the first
+convolution layer of the ResNet-18 architecture. For the calculation of backward
+gradients, we use the Taylor polynomial for gradient approximation [38, 46]. The
+degree of the Taylor polynomial is set to 9. For the other settings, we follow the
+experiments in [46].
+
+B.3   Second-order Vision Transformer
+Fig. 9 depicts the architectural overview of the second-order vision transformer.
+In the ordinary vision transformer [15], only the class token is used to output the
+class predictions, which results in the need of pre-training on ultra-large-scale
+22        Y. Song et al.
+
+
+
+
+Fig. 8. The detailed architecture changes of ResNet-18 after replacing the BN layer
+with the ZCA whitening meta-layer. Following [46], we reduce both the kernel size and
+the strides of the first convolution layer. The rest blocks of the model are not modified.
+
+
+datasets. In the second-order vision transformer, the covariance square root of
+the visual tokens are utilized to assist the classification task. The process can be
+formulated as:
+                              y={\rm FC}(c) + {\rm FC} ((\mathbf {X}\mathbf {X}^{T})^{\frac {1}{2}})  (43)
+where c is the class token, X denotes the visual token, and y is the final class
+predictions. Equipped with the covariance pooling layer, the So-ViT model is
+free of pre-training and can achieve comparable performances with CNNs even
+if trained from scratch.
+
+
+
+
+Fig. 9. Scheme of the second-order vision transformer [49]. The covariance square root
+of the visual token is utilized to assist the classification task, which removes the need
+of pre-training on ultra-large-scale datasets.
+
+
+
+    For training transformer architectures, people often use some advanced mixed-
+precision training techniques such as NVIDIA Apex. Due to the use of low-
+precision weights and data, these techniques can not only accelerate the training
+process, but also can reduce the risk of gradient explosion. However, as pointed
+out in [38], the low precision often poses a challenge to the SVD. As the SVD
+often needs double precision to attain the effective numerical representation of
+the eigenvalues, using a low precision (i.e., float or half) can cause the network
+                                                                                                                                                                                                                    Batch-efficient EigenDecomposition                                                                                                                                                    23
+
+to fail in converging. To avoid this issue, we first train the model using Newton-
+Schulz iteration that computes the approximate matrix square root for the first
+50 epochs. Then we switch to the SVD or our Batched ED and continue the
+training. This hybrid approach can avoid the non-convergence at the beginning
+of training.
+    We set the spatial dimension of the visual tokens to 32×32 and 36×36 in
+our paper. The batch size is set as 768. For the other experimental settings, we
+follow [49].
+
+B.4    Universal Style Transfer
+
+
+Table 5. The LPIPS distance and the user preference (%) on each sub-set of the
+Artworks [27] dataset. We report the time consumption of the forward ED process that
+is conducted 10 times to exchange the style and content feature at different network
+depths.
+
+                                               LPIPS [50] (↑)               Preference (↑)
+      Solver Group              Size                             Time (s)
+                                       Vangogh Monet Cezanne Ukiyoe Vangogh Monet Cezanne Ukiyoe
+       SVD                       3.146 0.5448 0.5317 0.6035 0.6306    44      47      49   53
+              64         256×4×4
+ Batched ED                      0.089 0.5346 0.5027 0.6229 0.6589    52     49       45    45
+       SVD                       2.306 0.5298 0.5127 0.5751 0.6713    44     47       50   50
+              32         128×8×8
+ Batched ED                      0.257 0.5096 0.5258 0.6208 0.6239    55      45      48    47
+       SVD                       1.973  0.4987 0.5257 0.5882 0.6630   41     48       45   51
+              16        64×16×16
+ Batched ED                      0.876 0.5085 0.5151 0.6041 0.6498    57      43      49    42
+
+
+
+
+   Following [46], we adopt the WCT process in the network architecture pro-
+posed in [9] for the universal style transfer. Fig. 10 displays the overview of the
+model. The WCT performs successive whitening and coloring transform on the
+content and style feature. Consider the content feature Xc ∈RB×C×H×W and
+the style feature Xs ∈RB×C×H×W . We first divide the features into groups and
+reshape them as:
+                                                \begin {gathered} \mathbf {X}_{c}{\in }\mathrm {R}^{B{\times }C{\times }H{\times }W}{\rightarrow } \mathbf {X}_{c}{\in }\mathrm {R}^{\frac {BC}{G}{\times }G{\times }HW} \\ \mathbf {X}_{s}{\in }\mathrm {R}^{B{\times }C{\times }H{\times }W}{\rightarrow } \mathbf {X}_{s}{\in }\mathrm {R}^{\frac {BC}{G}{\times }G{\times }HW} \\ \end {gathered} 
+                                                                                                                                                                                                                                                                                                                                                                                                         (44)
+
+where G denotes the group number. Subsequently, we remove the style informa-
+tion from the content feature as:
+
+                       \begin {gathered} \mathbf {X}_{c}^{whitened} = \Big ((\mathbf {X}_{c}-\mu (\mathbf {X}_{c}))(\mathbf {X}_{c}-\mu (\mathbf {X}_{c}))^{T}\Big )^{-\frac {1}{2}}\mathbf {X}_{c} \end {gathered}                                                                                                                                                                                      (45)
+
+Then we extract the desired style information from the style feature Xs and
+transfer it to the whitened content feature:
+
+                 \mathbf {X}_{c}^{colored} = \Big ((\mathbf {X}_{s}-\mu (\mathbf {X}_{s}))(\mathbf {X}_{s}-\mu (\mathbf {X}_{s}))^{T}\Big )^{\frac {1}{2}}\mathbf {X}_{c}^{whitened}                                                                                                                                                                                                                     (46)
+
+The resultant feature Xcolored
+                       c       is compensated with the mean of style feature
+and combined with the original content feature:
+                                             \mathbf {X} = \alpha (\mathbf {X}_{c}^{colored}+\mu (\mathbf {X}_{s})) + (1-\alpha )\mathbf {X}_{c}                                                                                                                                                                                                                                                         (47)
+24      Y. Song et al.
+
+
+
+
+Fig. 10. The architecture overview of our model for neural style transfer. Two encoders
+take input of the style and content image respectively, and generate the multi-scale
+content/style features. A decoder is applied to absorb the feature and perform the
+WCT process at 5 different scales, which outputs a pair of images that exchange the
+styles. Finally, a discriminator is further adopted to tell apart the authenticity of the
+images.
+
+
+where α is a weight bounded in [0, 1] to control the strength of style transfer.
+Finally, we feed the resultant feature X into the decoder to generate the realistic
+image where the style is transferred.
+    For the loss functions, we follow [9] and use the cycle-consistent reconstruc-
+tion loss in both the latent and the pixel space. The image is resized to the
+resolution of 216×216 before passing to the network, and the model is trained
+for 100, 000 iterations. The batch size is set to 4.
+    Table 5 displays the detailed quantitative evaluation. As suggested in [32,
+47], we use the metrics LPIPS score between each pair of transferred image
+and the content image as well as the user preference. For the user study, we
+randomly select 100 images from each dataset and ask 20 volunteers to vote for
+the image that characterizes more the style information. In certain cases where
+the volunteer thinks neither of the two generated images correctly carries the
+style, he/she can abstain and does not vote for any one.
+
+
+C     Detailed Analysis and Comparison
+C.1    Speed Comparison against EIG
+Though torch.eig is not numerically stable, its speed is usually faster than
+torch.svd. To ensure a fair comparison, we also compare our ED solver against
+torch.eig in Table 6. Our method is more efficient in the regime of large batch
+sizes. When the batch size is small, our method also has comparable speed. The
+                                         Batch-efficient EigenDecomposition      25
+
+Table 6. Speed comparison against torch.eig. The results (ms) are reported in the
+format of our BatchedED / torch.eig.
+
+                       Matrix Dim
+                                        4       8        16        24
+         Batch Size
+                       1              4/5   8/8    53/25 98/59
+                       4              6/7 13/9 75/44 113/68
+                      16             7/10 18/10 88/69 146/92
+                      64             8/40 24/49 90/130 170/210
+                     256             9/160 26/163 98/219 191/343
+                    1024             9/610 28/625 117/749 270/890
+
+
+time cost of our BatchedED grows cubically versus matrix dimensions, whereas
+the cost of torch.eig drastically increases when the batch size increases. This
+demonstrates that our method is more batch-efficient, while torch.eig/svd is
+more dimension-efficient.
+
+
+C.2   Error Evaluation
+
+
+
+
+Fig. 11. The error of eigenvalue estimation ||Λ − Λ̂||F for a mini-batch of matrices
+where Λ̂ denotes the ground truth eigenvalue computed by SVD, and Λ represents the
+eigenvalue of our Batched ED.
+
+
+
+    Fig. 11 displays the computation error of the eigenvalue for a mini-batch
+of matrices in different dimensions. When the batch size or matrix dimension
+increases, the error increases accordingly. However, the overall error is at an
+26       Y. Song et al.
+
+acceptance level for (<2e−4). The computer vision experiments in the paper
+also demonstrate that such a small error will not affect the performance.
+
+
+C.3     Memory Usage Comparison
+
+
+
+
+     Fig. 12. The comparison of GPU memory for a mini-batch of 32×32 matrices.
+
+
+   Fig. 12 displays the GPU memory usage (MB) of performing the ED for a
+mini-batch of 32×32 matrices. For a single matrix, both methods consume almost
+the same memory. When the input scales to batched matrices, our Batched ED
+uses slightly less memory than the default LAPACK’s SVD routine.
+
+
+C.4     Average Reduction Times
+
+As discussed in the paper, the speed of our Batched ED is greatly improved by
+the reduction times r for the matrix shrinkage. More specifically, the time com-
+plexity is reduced by O(−256n(1+r)) for deriving eigenvalues and by O(−(2r+1)n4 )
+for eigenvectors. Since our double Wilkinson shifts guarantee that the last two
+diagonal entries converge to zero quickly, i.e., λλji −µ
+                                                      −µ =∞, the matrix dimension
+is very likely to shrink by one every QR iteration or every other QR iteration.
+According to our observations, the average reduction times r is mainly in the
+range [ n3 , 3n
+              4 ].
+
+
+C.5     Why Batched ED Outperforms SVD
+
+In some experiments of the paper, our Batched ED can even achieve slightly
+better performances than the SVD. We think it is related to the implementation
+                                        Batch-efficient EigenDecomposition     27
+
+technique and the data precision. Due to the computation of secular equations,
+the divide-and-conquer strategy used in the torch.svd naturally requires a
+higher precision than the QR iterations of our method. Solving secular equations
+needs to perform the rational osculatory interpolation and it is more likely to
+trigger round-off errors when using a low data precision. In the regime of single-
+precision or half-precision, our QR-based Batched ED algorithm might have a
+slight advantage.
+
+C.6   Limitation of Our Method
+
+
+
+
+          Fig. 13. Time consumption for a mini-batch of 40×40 matrices.
+
+
+
+    As discussed in the paper, our Batched ED fully utilizes the power of GPUs
+and can be very fast against varying batch sizes for small and medium matrices.
+However, one accompanying limitation is the cubic time cost O(n3 ) to the matrix
+dimension, which constrains our method to be applicable only to small-sized
+and moderate-sized matrices. A interesting question is to investigate where the
+critical point of our method against SVD lies, i.e., from what matrix dimension
+on, our method is no longer competitive against the SVD. Fig. 13 presents the
+time comparison for a mini-batch of matrices in the size 40×40. Our method
+only has the marginal advantage over the SVD when the batch size is larger
+than 1024. This concludes that when the matrix dimension is larger than 40 and
+the batch size is small, torch.svd can be a drop-in replacement for our method.
+    A similar question is when the batch size is fixed, in what range of matrix
+dimensions, our method holds a speed advantage over SVD. From the numerical
+test in the paper, we already know that when the matrix dimension is smaller
+than 24, our Batched ED is consistently faster than the SVD. So the critical
+point should be larger than matrix dimension 24. Fig. 14 compares the time
+28      Y. Song et al.
+
+
+
+
+Fig. 14. Time consumption of our Batched ED against SVD for a mini-batch of ma-
+trices in different batch sizes and matrix dimensions. Lines with the same batch sizes
+are in the same color.
+
+
+consumption for batched matrices in batch sizes 512, 256, 128, and 64. The
+intersections of each pair of lines locate the critical points. For batch sizes 64
+and 128, the intersection points are at matrix dimensions 26 and 28, respectively.
+When the batch size is 256, our method has a faster speed for matrix dimensions
+less than 33. As for matrices in batch size 512, the intersection might be around
+40. Larger batch sizes would make our Batched ED more advantageous.
+

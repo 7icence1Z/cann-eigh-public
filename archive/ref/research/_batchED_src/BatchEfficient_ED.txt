@@ -1,0 +1,372 @@
+A SHORT NOTE ON BATCH-EFFICIENT DIVIDE-AND-CONQUER
+        ALGORITHM FOR EIGENDECOMPOSITION
+                                            YUE SONG∗
+
+    Abstract. EigenDecomposition (ED) is at the heart of many computer vision algorithms and
+applications. One crucial bottleneck limiting its usage is the expensive computation cost, particularly
+for a mini-batch of matrices in deep neural networks. Our previous work proposed a dedicated QR-
+based ED algorithm for batched small matrices (dim<32). This short paper targets the limitation
+and proposes a batch-efficient Divide-and-Conquer based ED algorithm for larger matrices. The
+numerical test shows that for a mini-batch of matrices whose dimensions are smaller than 64, our
+method can be much faster than the Pytorch SVD function. The Pytorch implementation is available
+at: https://github.com/KingJamesSong/BatchED.
+
+
+     1. Introduction. The EigenDecomposition (ED) explicitly factorizes a matrix
+into the eigenvalue and eigenvector matrix, which serves as a fundamental tool in
+computer vision and deep learning. Recently, many algorithms integrated the SVD as
+a meta-layer into their models to perform some desired spectral transformations [3].
+The problem setup of the ED in computer vision is quite different from other fields.
+In other communities such as scientific computing, batched matrices rarely arise and
+the ED is usually used to process a single matrix. However, in deep learning and
+computer vision, the model takes a mini-batch of matrices as the input, which raises
+the requirement for an ED solver that works for batched matrices efficiently. Moreover,
+the differentiable ED works as a building block and needs to process batched matrices
+millions of times during the training and inference. This poses a great challenge to the
+efficiency of the ED solver and could even stop people from adding the ED meta-layer
+in their models due to the huge time consumption (see Fig. 1).
+
+
+
+
+     Fig. 1. The speed comparison of our BatchedED and BatchedED+ against the torch.svd.
+( Left) Time consumption for a mini-batch of 4×4 matrices with different batch sizes. ( Right) Time
+consumption for matrices with batch size 512 but in different matrix dimensions. Our proposed
+BatchedED+ is more efficient for larger matrices.
+
+     Our previous work [2] proposed a QR-based batch-efficient algorithm dedicated to
+small matrices (dim<32). However, the quadratic time complexity O(n3 ) of QR iter-
+ations would limit the application on large matrices. To alleviate this issue, this short
+paper extends the algorithm and propose a Divide-and-Conquer (DC) based batch-
+efficient ED method for larger matrices (dim<64). Our method casts the classical
+DC algorithm into a constrained optimization problem, i.e., solving secular equations
+
+   ∗ University of Trento, 38123 Trento, Italy (yue.song@unitn.it, https://kingjamessong.github.io/).
+
+                                                  1
+2                                       Y. SONG
+
+
+with interleaved eigenvalue constraint. The joint use of hybrid-section and Halley’s
+method are adopted to efficiently localize the eigenvalues. Moreover, the progressive
+batch removal is proposed to gradually reduce the computational burden. The nu-
+merical tests demonstrate that, for batched matrices, our Pytorch implementation is
+consistently much faster than the default SVD routine (see also Fig. 1).
+    2. Algorithm. This section presents our batch-efficient DC algorithm. For the
+batched Householder reflection, please refer to our previous work [2] for detail.
+     2.1. Batch-efficient Divide Step. The divide step aims at dividing the matrix
+recursively until the matrix size is small enough and the processing time sufficiently
+is cheap. Consider a tri-diagonal matrix T:
+                                                         
+                              a b 0 0                   0 0
+                              b c β 0   1 β 0T
+(2.1)                   T=  0 β e f  = 0 β
+                                                          
+                                                        T
+                                                            
+                               0 0 f g           0 0      2
+
+The matrix can be partitioned as:
+                                                       
+                                    0  0     0     0  0 0
+                          T̂1      0  0   0    |β| β 0
+                      T=               +               
+                         0 0            0       β |β| 0
+(2.2)                      0 0
+                                    T̂2      0     0  0 0
+                                   
+                          T̂1
+                       =              + |β|vvT
+                                  T̂2
+
+where v is a vector defined by v=[0, ±1, 1, 0], and T̂1 and T̂2 are two smaller tri-
+diagonal matrices defined by:
+                                                          
+                              a     b              e − |β| f
+(2.3)                  T̂1 =              , T̂2 =
+                               b c − |β|              f    g
+Now the problem becomes solving two smaller eigenvalue problem plus a rank-one
+modification. This kind of partition continues until the matrix is irreducible, i.e.,
+the matrix is of size 2×2. Alternatively, we can first perform the divide step a few
+times and switch to our batch-efficient QR iterations or the off-the-shelf function
+torch.svd. For the detailed combination, we will discuss it in Sec. 2.2.
+     Notice that the divide step naturally raises the need for the batch-efficient al-
+gorithm. Consider the original tri-diagonal matrix T of size C×C. The recursive
+partition generates a mini-batch of matrices R× C        C
+                                                    R × R , where R denotes the parti-
+tion times. For batched matrices of size B×C×C, the partitioned matrices will be of
+size BR× C    C
+          R × R . Therefore, the batch-efficient algorithm can be very advantageous in
+processing batched matrices.
+    2.2. Combination with Other Eigensolvers. After partitioning the original
+matrices into many smaller matrices, there are multiple options to process these small
+matrices. Now we introduce each of them in detail.
+Off-the-shelf torch.svd (LAPACK’s SVD routine). One method to process
+batched matrices is via Pytorch self-contained LAPACK’s SVD routine. The SVD
+routine can be directly called to process the partitioned matrices.
+Batch-efficient QR iteration. We can also switch to our batched QR [2].
+Givens Rotation for 2×2 Block. The most convenient step is to partition the
+matrix until it is not reducible anymore, i.e., matrices of size 2×2.
+                     BATCH-EFFICIENT DIVIDE-AND-CONQUER                            3
+
+
+
+
+                Fig. 2. Exemplary secular equations with roots highlighted.
+
+
+
+     2.3. Batch-efficient Conquer Step. The process of emerging the small ma-
+trices into the matrix of original size is called conquer step. Now we illustrate the
+detailed process and our modification to make the algorithm batch-efficient.
+     2.3.1. Secular Equations. Suppose we have the spectral decomposition of
+T̂1 =Q1 D1 QT1 and T̂2 =Q2 D2 QT2 . The problem in (2.2) can be reformulated as:
+
+                           Q1 D1 QT1
+                                                
+                     T=                            + |β|vvT
+                                       Q2 D2 QT2
+(2.4)                                            QT       
+                           Q1
+                        =              D + |β|zzT      1
+                                 Q2                        QT2
+
+where D is the diagonal matrix comprising the eigenvalues of T1 and T2 , and z is
+computed as:
+                                                         
+                        Q1             ±the last row of Q1
+(2.5)              z=             v=
+                             Q2        the f irst row of Q2
+
+Finding the eigenvalues of D + |β|zzT is equivalent to finding the roots of the char-
+acteristic polynomial:
+
+(2.6)         det (D+|β|zzT −λI)= det ((D−λI)(I+|β|(D−λ)−1 zzT ))
+
+Since (D − λI) is non-singular, we have:
+
+(2.7)                       det (I + |β|(D − λ)−1 zzT ) = 0
+
+This relation holds for any eigenvalue. Then deriving the eigenvalue requires solving
+the following secular equations:
+                                               n
+                                               X     zi2
+(2.8)                        f (λ) = 1 + |β|             =0
+                                                  d −λ
+                                               i=1 i
+4                                      Y. SONG
+
+
+Fig. depicts the distributions of poles and zeros when β>0. As can be seen, the
+distribution of the poles (di ) and the zeros (λi ) satisfies the interlacing property:
+
+(2.9)                  dn < λn < dn−1 < λn−1 < · · · < d1 < λ1
+
+Notice that the largest eigenvalue λ1 when β > 0 does not have an upper bound, and
+the smallest eigenvalue λn does not have a lower bound. Since the matrix is positive
+semi-definite, we have λn >0 and the lower bound of λn can be defined. For the upper
+bound of λ1 , we have:
+                                              v
+                                   qX         u n
+                                              uX
+(2.10)                    ||T||F =       2
+                                        Tij = t     λ2i ≥ λ1
+                                                   i=1
+
+
+where the equality only holds when T is a rank-one matrix (i.e., λ2 =. . .=λn =0).
+Then we can add the bound to (2.9) as:
+
+(2.11)            dn < λn < dn−1 < λn−1 < · · · < d1 < λ1 ≤ ||T||F
+
+     Traditional Divide-and-Conquer algorithms use different solutions to obtain the
+desired eigenvalues. However, these techniques are not efficient in processing batched
+matrices.
+     To attain a batch-efficient conquer step, we need to cast the problem into a batch-
+efficient constrained optimization problem. Let ⃗λ∈RB×C denotes the eigenvalues of
+the batched matrices. Then each eigenvalue in ⃗λ should satisfy:
+                                          n
+                                          X     zi2
+(2.12)              Solve f (λ) = 1 + β             = 0 s.t. (2.11)
+                                             d −λ
+                                          i=1 i
+
+The problem can be solved using any zero-order or first-order optimization method
+(e.g., Bisection method or Newton’s method). However, as can be observed from Fig.
+, the secular equation has flat curve in the middle region but has sharp line near the
+bounds. Solely using one optimization method could cause the slow convergence and
+expensive computation. Therefore, it is appropriate to first narrow the eigenvalue
+range and then switch to the gradient-based optimization method. We propose to
+use the Hybrid-section method to narrow the eigenvalue range and then switch to
+second-order optimization method to accurate localize the eigenvalue.
+    2.3.2. Hybrid-section Method to Narrow the Range. Our hybrid-section
+method consists of joint usage of bi-section method and multi-section method. Such
+a usage can fast define the narrow eigenvalue range.
+    We first obtain an initial estimate of the eigenvalue by:
+                                           di + di+1
+(2.13)                              hi =
+                                               2
+where hi is the estimate of the corresponding eigenvalue λi . Let Ui and Li denotes
+the upper and lower bound of hi , respectively. The bisection method updates the
+upper and lower bounds as:
+                         (                       (
+                           Ui f (hi ) < 0         Li f (hi ) > 0
+(2.14)              Ui =                  ; Li =
+                           hi f (hi ) > 0         hi f (hi ) < 0
+                      BATCH-EFFICIENT DIVIDE-AND-CONQUER                              5
+
+There follows the update on the estimate as:
+                                              Ui + Li
+(2.15)                                 hi =
+                                                 2
+The bi-section method can estimate the eigenvalue range but might not exploit the
+property of secular equations. Since βzzT is a rank-one update on the diagonal matrix
+D, the eigenvalues of D should be minor updated. Thus, in most cases, the eigenvalues
+D+βzzT should be closer to the lower bound, i.e.,the eigenvalues of D, instead of the
+upper bound. Intuitively, the multi-section method should be more efficient than the
+bisection method. Let k denotes the number of divided sections. After one iteration
+of bi-section method, we switch to the multi-section method (2.15) as:
+                                                 Ui − Li
+(2.16)                               hi = Li +
+                                                    k
+The updating process follows as done in (2.14). The hybrid-section method is per-
+formed several times until the estimation range is sufficiently small. The termination
+criterion is defined as:
+
+(2.17)                                  Ui − Li < ϵ
+
+where ϵ is a small value such that the following optimization method can quickly
+converge to the eigenvalue.
+    2.3.3. Halley’s Method to Accurately Localize Eigenvalues. Now we
+switch to the higher-order optimization method to locate the eigenvalues. The opti-
+mization method involves the gradient of the secular equations in (2.8). The first-order
+gradient is computed as:
+                                              n
+                                              X       zi2
+(2.18)                          f ′ (h) = β
+                                              i=1
+                                                  (di − h)2
+
+After having a reasonable estimate of hi , Newton’s method gives the iterative update
+by:
+                                                    f (hprev  )
+(2.19)                        hnext = hprev −             i
+                               i       i
+                                                    f ′ (hprev
+                                                          i    )
+The Newton’s method continues until the relative change ||hnexti   −hprev
+                                                                      i   ||F is below a
+certain tolerance. However, the first-order Newton’s method not scale well to large
+matrices. Since the closed intervals of large matrices are typically very large, the
+intervals after section method are not in the tangent neighborhood of eigenvalues.
+The Newton’s method, which is locally convergent, thus have poor performances.
+    To address this issue, we propose to use the Halley’ method, which has cubic con-
+vergence speed, to compute the zeros of the secular equations. The Halley’s method
+integrates the second-order derivative into the iterative root-finding update as:
+                                               2f (hprev )f ′ (hprev )
+(2.20)            hnext = hprev −                    i          i
+                   i       i
+                                     2(f ′ (hprev
+                                             i    ))2 − f (hprev )f ′′ (hprev )
+                                                              i          i
+
+The second-order derivative of the secular equations can be easily computed by:
+                                              n
+                                ′′
+                                              X        zi2
+(2.21)                         f (h) = 2β
+                                               i=1
+                                                   (di − h)3
+6                                          Y. SONG
+
+
+
+
+      Fig. 3. The speed comparison of our BatchedED+ against torch.svd and BatchedED [2] for
+different batch sizes and matrix dimensions. Compared with BatchedED [2], our BatchedED+ is
+more efficient for larger dimensions.
+
+
+    2.3.4. Progressive Batch Dimension Shrinkage. During the iterations of
+the Halley’s method, we can progressively reduce the batch dimension by checking
+the convergence of each matrix. That is, when the secular equation of a certain
+matrix is close to zero, i.e., |f (⃗λ[i])| ≤ ϵ where i is the matrix index and ϵ is the error
+tolerance, we can perform the shrinkage as:
+
+(2.22)                         ⃗λ ∈ RB×C → ⃗λ ∈ R(B−1)×C
+
+In this way, the dimension of the eigenvalue vector is gradually reduced during the
+optimization process.
+    2.3.5. Stable Eigenvector Calculation. When the eigenvector is required, we
+have:
+                                                   z1           zn
+(2.23)               qi = (λi I − D)−1 z = (            ,...,         )T
+                                                d1 − λi       dn − λi
+However, this method cannot cannot keep the compact orthogonal form of the eigen-
+vector
+                             (λi I − D)−1 z
+                    qi =
+                           ||(λi I − D)−1 z||
+(2.24)
+                                                       v
+                                                         n
+                               z1           zn        .u
+                                                       uX         zj2
+                       =(           ,...,           )T t
+                            d1 − λi       dn − λi         j=1
+                                                              (dj − λi )2
+
+This approach might be still sensitive to errors. Gu et al. [1] propose a backward-
+stable method to compute the eigenvector. After obtaining the eigenvalues, they first
+re-compute the entry of z as:
+                                    s Q
+                                           (λj − di )
+(2.25)                        ẑi =     Qj
+                                     |β| j̸=i (dj − di )
+
+The result has been shown to correspond to the prescribed eigenvalue. Then the
+eigenvector is computed according to (2.23).
+    3. Experimental Results. This section presents the result of numerical test
+on speed and error for our proposed BatchedED+ solver.
+     3.1. Speed Comparison. Fig. 3 compares our BatchedED+ against torch.svd
+and BatchedED [2] in terms of computational speed for different batch sizes and ma-
+trix dimensions. When the matrix dimension is small, the speed of our BatchedED+
+                        BATCH-EFFICIENT DIVIDE-AND-CONQUER                                    7
+
+
+
+
+    Fig. 4. The speed comparison of larger matrices. Our BatchedED+ is more advantagerous
+when the batch size is also large.
+
+
+
+
+        Fig. 5. The error of a mini-batch of matrices versus different matrix dimensions.
+
+
+
+is slightly inferior than BatchedED [2]. However, when it comes to larger matrices,
+our BatchedED+ becomes more efficient. This point is further verified in Fig. 4: our
+BatchedED+ is consistently much more efficient for larger matrices. The underlying
+reason is due to the fundamental difference between QR and DC algorithms.
+     Fig. 5 presents the computational error for matrices in different sizes.
+    4. Conclusions. This short note targets the limitation of our previous work [2]
+and extends the idea of batch-efficient ED algorithm to application scenarios of larger
+matrices. We propose a DC-based ED solver for matrices in larger dimensions. Ex-
+tensive numerical tests demonstrate that our proposed BatchedED+ is more efficient
+than BatchedED [2] and torch.svd for a mini-batch of large matrices.
+
+                                        REFERENCES
+
+[1] M. Gu and S. C. Eisenstat, A stable and efficient algorithm for the rank-one modification of
+        the symmetric eigenproblem, SIAM journal on Matrix Analysis and Applications, 15 (1994),
+        pp. 1266–1276.
+[2] Y. Song, N. Sebe, and W. Wang, Batch-efficient eigendecomposition for small and medium
+        matrices, in ECCV, 2022.
+8                                        Y. SONG
+
+
+[3] Y. Song, N. Sebe, and W. Wang, Fast differentiable matrix square root and inverse square
+        root, IEEE TPAMI, (2022).
+

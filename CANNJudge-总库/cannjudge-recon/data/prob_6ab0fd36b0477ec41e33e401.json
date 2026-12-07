@@ -1,0 +1,134 @@
+{
+ "_id": "6ab0fd36b0477ec41e33e401",
+ "ID": 2135,
+ "contest_id": "6aa3bb4f2d3dd2c5aeab7eef",
+ "user_id": "6a915aaf98561350244a424d",
+ "name": "safetybeltviolationgeometry",
+ "canonical_name": "safetybeltviolationgeometry",
+ "version_no": 1,
+ "version_label": "v1",
+ "title": "安全带判定融合算子 SafetyBeltViolationGeometry",
+ "desc": "# 电力作业现场人员安全带低挂高用几何判定融合算子赛题\r\n\r\n## 赛题背景\r\n在电力作业现场，人员安全带低挂高用是一种极其危险的不规范操作。当发生坠落时，这种佩戴方式会使坠落距离倍增，导致人体承受的冲击力成倍增大，严重威胁作业人员的生命安全。目前，人员安全带低挂高用的判定通常发生在目标检测或关键点检测之后：上游视觉模型已经得到人员边界框和安全带挂点，后续模块再根据两者的空间位置关系进行规则判断。\r\n本题要求采用Ascend C编程语言进行算子原生开发，自主设计 Tiling 与数据搬运方案，在 NPU 上实现“人员参考位置计算 + 挂点纵坐标读取 + 阈值比较 + 结果生成”的融合算子。\r\n\r\n## 算子功能描述\r\n算子接收已经完成检测并完成一一配对的人员边界框与安全带挂点。对于第 i 组输入，先根据人员框的 y1、y2 和属性 waist_ratio 计算判定参考线 Y_ref，再将挂点纵坐标 cy 与 Y_ref + threshold 比较，输出二值违规标志。\r\n本算子只承担固定的几何判定计算，不负责人员检测、挂点检测、人员与挂点匹配、目标跟踪、NMS、轨迹关联或最终告警策略。该边界与“上游模型输出结果后再进行行业几何处理”的算子范式一致。\r\n\r\n## 核心定义与约束\r\n\r\n### 3.1 适用模型与算子边界\r\n适用上游模型：任意能够输出人员边界框和安全带挂点坐标的目标检测、人体关键点或部件检测模型，以及其他能够提供本题规定输入张量的视觉模型。\r\n本题不验证安全带佩戴位置是否符合人体解剖学定义或安全规程中的实际定义，仅针对上游已经完成检测与一一配对的输入结果，执行题目规定的固定几何判定计算。\r\n本算子固定计算路径：人员框参考位置计算 → 挂点纵坐标读取 → 阈值比较 → 结果写回。参赛实现不得改变上述语义。\r\n\r\n### 3.2 输入输出与属性总览\r\n\r\n| 类型 | 参数名 | 类型 | 维度形状 | 支持数据类型 | 数据格式 | 备注 |\r\n| --- | --- | --- | --- | --- | --- | --- |\r\n| INPUT（必选） | person_boxes | tensor | [B,4] | float16/float32 | ND | [x1,y1,x2,y2]；图像坐标原点在左上角，Y向下增大 |\r\n| INPUT（必选） | anchor_points | tensor | [B,2] | float16/float32 | ND | [cx,cy]；cy为安全带挂点纵坐标 |\r\n| ATTR（必选） | waist_ratio | float | 标量 | float32 | - | 判定参考线比例，合法范围(0,1]，推荐0.80/0.90/1.00 |\r\n| INPUT（可选） | threshold | tensor | [1] | float32 | ND | 非负像素距离容差。传入时形状必须为[1]；未传入时由Host侧按0.0处理，并将0.0作为Tiling参数传递给Kernel。 |\r\n| OUTPUT（必选） | violation_score | tensor | [B,1] | float32 | ND | 1.0表示低挂高用，0.0表示正常 |\r\n\r\n\r\n### 3.3 关键输入约束\r\n- Batch B ∈ [1,4096]，重点覆盖 B=1、32、33、256、1024、4096；必须正确处理非32整倍数尾块。\r\n- person_boxes 最后一维固定为4，anchor_points 最后一维固定为2；输入为连续 ND Tensor，禁止依赖特殊 stride 或转置视图。测试输入保证 person_boxes 满足 x1 <= x2 且 y1 <= y2；算子无需对非法人员框进行交换、裁剪或修正。\r\n- threshold 的单位与输入坐标一致，均为像素。\r\n- 所有坐标均为有限实数，不含 NaN、+Inf、-Inf；测试坐标原则上落在图像范围内，算子不负责坐标裁剪。\r\n- 输入的第 i 个人员框与第 i 个挂点已经由上游完成配对；算子不得通过搜索、排序或匹配改变配对关系。\r\n- waist_ratio 为正数且不大于1；threshold 为非负数。\r\n\r\n### 3.4 数学公式与计算规则\r\n定义人员判定参考线：\r\n**Y_ref = y1 + waist_ratio × (y2 - y1)**\r\n这里的 Y_ref 是题目定义的几何判定参考线，不声明其等同于人体解剖学腰部位置。\r\n定义纵向差值：\r\n**DeltaH = cy - Y_ref**\r\n由于图像坐标系中 Y 值向下增大，当 DeltaH > threshold 时，判定挂点位于参考线下方且超过允许容差。\r\n最终输出：\r\n**violation_score = 1.0**\r\n当 cy > Y_ref + threshold；否则输出 0.0。相等边界按“不违规”处理，不引入额外 epsilon。\r\n推荐的 Ascend C 融合计算顺序：向量加载 y1、y2、cy → 计算 y2-y1 → waist_ratio 广播乘法 → 与 y1 相加得到 Y_ref → 加 threshold 后与 cy 比较 → Vector Store 输出。\r\n\r\n### 3.5 输出要求\r\n- 输出形状固定为 [B,1]，输出类型固定为 float32。\r\n- 输出值只能为0.0或1.0，顺序与输入 Batch 一一对应。\r\n- 不得产生额外对外可见的中间输出。\r\n\r\n## 规则要求\r\n\r\n### 4.1 开发与正确性要求\r\n- 必须使用昇腾 Ascend C 实现；核心计算必须在 NPU Kernel 中完成，禁止 CPU 回退。\r\n- 可使用 Vector API、Tiling、Local Memory/Buffer 与数据搬运流水等机制进行优化。\r\n- float32 输入：最终0/1判定必须与参考实现完全一致。\r\n- float16 输入：参与 Y_ref 计算和阈值比较的 y1、y2、cy 必须先转换为 float32；waist_ratio 和 threshold 按 float32 参与计算。参考实现以输入 float16 数值转换后的 float32 值执行公式和比较，最终输出固定为 float32 的 0.0 或 1.0，判定结果必须完全一致。\r\n- waist_ratio 覆盖0.80、0.90、1.00；threshold 覆盖0、多个正值；边界 cy = Y_ref + threshold 必须判为0.0。\r\n- threshold 未传入时，参考实现和 Kernel 均按 threshold=0.0 执行；Kernel 不得访问不存在的 threshold GM 地址。\r\n\r\n### 4.2 性能要求\r\n- 重点考察 B=1024、B=4096 下端到端 Kernel 时延。\r\n- 减少 Global Memory 往返，建议单次加载后在片上缓存完成计算并直接写回。\r\n- 尾块不得因固定32/64对齐假设造成越界访问。\r\n\r\n### 4.3 禁止事项\r\n- 禁止调用或实现完整目标检测/关键点检测模型。\r\n- 禁止在算子内部实现人员与挂点匹配、NMS、跟踪或最终告警。\r\n- 禁止 CPU 回退。\r\n- 禁止修改题目规定的公式、坐标系、比较符号和输出语义。\r\n\r\n## 示例说明\r\n以下示例均使用 float32、waist_ratio=1.0、threshold=0.0。\r\n\r\n| 示例 | person_boxes | anchor_points | 计算 | 输出 |\r\n| --- | --- | --- | --- | --- |\r\n| 1 正常 | [[100,100,200,500]] | [[150,200]] | Y_ref=500；200>500为假 | [0.0] |\r\n| 2 违规 | [[100,100,200,500]] | [[150,600]] | Y_ref=500；600>500为真 | [1.0] |\r\n| 3 边界 | [[100,100,200,500]] | [[150,500]] | Y_ref=500；500>500为假 | [0.0] |\r\n| 4 Batch=33 | 33组连续输入 | 33组连续输入 | 逐元素并行计算并正确处理尾块 | [33,1] |\r\n\r\n\r\n## 测试用例覆盖范围\r\n- 数据类型：float16、float32。\r\n- Batch：1、32、33、1024、4096。\r\n- waist_ratio：0.80、0.90、1.00及测试指定合法值。\r\n- threshold：0及多个正值。\r\n- 边界：cy=Y_ref+threshold 时输出0.0；y1=y2；坐标为0；坐标达到图像边界；B非32整倍数时的尾块读写安全。\r\n- 正确性：输入值随机化，验证计算不得依赖固定样例特征。\r\n\r\n## 自动化测试用例\r\n\r\n### 7.1 测试原则\r\n每种输入数据类型分别提供 6 个测试用例：\r\n\r\n| 数据类型 | 用例数量 |\r\n| --- | --- |\r\n| float32 | 6 |\r\n| float16 | 6 |\r\n| 合计 | 12 |\r\n\r\n每种数据类型均覆盖：\r\n- 小 Shape；\r\n- 中 Shape；\r\n- 大 Shape；\r\n- 对齐 Shape；\r\n- 非对齐 Shape；\r\n- 阈值边界情况。\r\n其中：\r\nperson_boxes shape = [B,4]\r\nanchor_points shape = [B,2]\r\noutput shape = [B,1]\r\n下面的 ×N 表示该输入按相同规则复制或循环生成 N 个样本，自动化脚本可直接据此构造 Tensor。\r\n\r\n### 7.2 float32 测试用例\r\n\r\n#### 7.2.1 用例 S-F32-01：小 Shape，对齐\r\n\r\n| 项目 | 内容 |\r\n| --- | --- |\r\n| ID | S-F32-01 |\r\n| dtype | float32 |\r\n| B | 32 |\r\n| Shape 类型 | 小 Shape，32 对齐 |\r\n| waist_ratio | 1.0 |\r\n| threshold | 0 |\r\n\r\n输入：\r\nperson_boxes[i] = [0, 0, 10, 100]\r\n对所有：\r\ni = 0 ... 31\r\n输入：\r\nanchor_points[i] = [5, 120]\r\n计算：\r\nY_ref = 0 + 1.0 × (100 - 0)\r\n= 100\r\n因为：\r\n120 > 100\r\n所以：\r\noutput = [1.0] × 32\r\n\r\n#### 7.2.2 用例 S-F32-02：小 Shape，非对齐\r\n\r\n| 项目 | 内容 |\r\n| --- | --- |\r\n| ID | S-F32-02 |\r\n| dtype | float32 |\r\n| B | 33 |\r\n| Shape 类型 | 小 Shape，非对齐 |\r\n| waist_ratio | 0.8 |\r\n| threshold | 0 |\r\n\r\n输入：\r\nperson_boxes[i] = [0, 100, 10, 200]\r\n对所有：\r\ni = 0 ... 32\r\n输入：\r\nanchor_points[i] = [5, 180]\r\n计算：\r\nY_ref = 100 + 0.8 × (200 - 100)\r\n= 180\r\n因为：\r\ncy == Y_ref\r\n所以输出：\r\noutput = [0.0] × 33\r\n该用例专门验证：\r\n严格大于，而不是大于等于。\r\n\r\n#### 7.2.3 用例 S-F32-03：中 Shape，对齐\r\n\r\n| 项目 | 内容 |\r\n| --- | --- |\r\n| ID | S-F32-03 |\r\n| dtype | float32 |\r\n| B | 256 |\r\n| Shape 类型 | 中 Shape，对齐 |\r\n| waist_ratio | 0.9 |\r\n| threshold | 10 |\r\n\r\n所有人员框：\r\nperson_boxes[i] = [0, 10, 10, 210]\r\n计算：\r\nY_ref = 10 + 0.9 × 200\r\n= 190\r\n判定边界：\r\nY_ref + threshold = 200\r\n挂点按以下方式循环：\r\ni % 2 == 0:\r\nanchor_points[i] = [5, 199]\r\ni % 2 == 1:\r\nanchor_points[i] = [5, 201]\r\n因此输出循环：\r\n[0.0, 1.0]\r\n最终：\r\noutput =[0.0, 1.0, 0.0, 1.0, ...]\r\n共 256 个元素。\r\n\r\n#### 7.2.4 用例 S-F32-04：中 Shape，非对齐\r\n\r\n| 项目 | 内容 |\r\n| --- | --- |\r\n| ID | S-F32-04 |\r\n| dtype | float32 |\r\n| B | 257 |\r\n| Shape 类型 | 中 Shape，非对齐 |\r\n| waist_ratio | 0.5 |\r\n| threshold | 5 |\r\n\r\n所有人员框：\r\nperson_boxes[i] = [10, 20, 30, 220]\r\n计算：\r\nY_ref = 20 + 0.5 × 200\r\n= 120\r\n边界：\r\nY_ref + threshold = 125\r\n挂点纵坐标按 4 个值循环：\r\ncy = [124, 125, 126, 300]\r\n因此输出循环：\r\n[0.0, 0.0, 1.0, 1.0]\r\n最后一个样本继续按照该循环规则生成。\r\n该用例验证：\r\n- 非对齐 Batch；\r\n- 边界等号；\r\n- 明显违规；\r\n- 多样化输出。\r\n\r\n#### 7.2.5 用例 S-F32-05：大 Shape，对齐\r\n\r\n| 项目 | 内容 |\r\n| --- | --- |\r\n| ID | S-F32-05 |\r\n| dtype | float32 |\r\n| B | 4096 |\r\n| Shape 类型 | 大 Shape，对齐 |\r\n| waist_ratio | 0.8 |\r\n| threshold | 20 |\r\n\r\n所有人员框：\r\nperson_boxes[i] = [0, 0, 100, 1000]\r\n计算：\r\nY_ref = 800\r\n判定边界：\r\n820\r\ncy 按以下循环：\r\n[800, 820, 821, 100]\r\n输出循环：\r\n[0.0, 0.0, 1.0, 0.0]\r\n共循环至 4096 个样本。\r\n\r\n#### 7.2.6 用例 S-F32-06：大 Shape，非对齐\r\n\r\n| 项目 | 内容 |\r\n| --- | --- |\r\n| ID | S-F32-06 |\r\n| dtype | float32 |\r\n| B | 4095 |\r\n| Shape 类型 | 大 Shape，非对齐 |\r\n| waist_ratio | 0.8 |\r\n| threshold | 0 |\r\n\r\n所有人员框：\r\nperson_boxes[i] = [0, 0, 100, 1000]\r\n计算：\r\nY_ref = 800\r\ncy 按以下循环：\r\n[799, 800, 801]\r\n输出循环：\r\n[0.0, 0.0, 1.0]\r\n该用例重点检查：\r\n- 大规模非对齐；\r\n- 最后尾块；\r\n- 严格大于边界。\r\n\r\n### 7.3 float16 测试用例\r\n\r\n#### 7.3.1 用例 S-F16-01：小 Shape，对齐\r\n\r\n| 项目 | 内容 |\r\n| --- | --- |\r\n| ID | S-F16-01 |\r\n| dtype | float16 |\r\n| B | 32 |\r\n| Shape 类型 | 小 Shape，对齐 |\r\n| waist_ratio | 1.0 |\r\n| threshold | 0 |\r\n\r\n人员框：\r\n[0, 0, 10, 100]\r\n第 0 个样本：\r\nanchor_point = [5, 101]\r\n其余 31 个样本：\r\nanchor_point = [5, 99]\r\n预期：\r\noutput[0] = 1.0\r\noutput[1:32] = 0.0\r\n\r\n#### 7.3.2 用例 S-F16-02：小 Shape，非对齐\r\n\r\n| 项目 | 内容 |\r\n| --- | --- |\r\n| ID | S-F16-02 |\r\n| dtype | float16 |\r\n| B | 33 |\r\n| Shape 类型 | 小 Shape，非对齐 |\r\n| waist_ratio | 0.8 |\r\n| threshold | 2 |\r\n\r\n人员框：\r\n[0, 100, 10, 200]\r\n计算：\r\nY_ref = 180\r\n判定边界：\r\n182\r\ncy 循环：\r\n[182, 183, 184]\r\n输出循环：\r\n[0.0, 1.0, 1.0]\r\n\r\n#### 7.3.3 用例 S-F16-03：中 Shape，对齐\r\n\r\n| 项目 | 内容 |\r\n| --- | --- |\r\n| ID | S-F16-03 |\r\n| dtype | float16 |\r\n| B | 256 |\r\n| Shape 类型 | 中 Shape，对齐 |\r\n| waist_ratio | 0.9 |\r\n| threshold | 10 |\r\n\r\n人员框：\r\n[0, 10, 10, 210]\r\n计算：\r\nY_ref = 190\r\n边界：\r\n200\r\ncy 循环：\r\n[199, 200]\r\n输出循环：\r\n[0.0, 0.0]\r\n\r\n#### 7.3.4 用例 S-F16-04：中 Shape，非对齐\r\n\r\n| 项目 | 内容 |\r\n| --- | --- |\r\n| ID | S-F16-04 |\r\n| dtype | float16 |\r\n| B | 257 |\r\n| Shape 类型 | 中 Shape，非对齐 |\r\n| waist_ratio | 0.5 |\r\n| threshold | 5 |\r\n\r\n人员框：\r\n[10, 20, 30, 220]\r\n计算：\r\nY_ref = 120\r\n边界：\r\n125\r\ncy 循环：\r\n[124, 125, 126, 300]\r\n输出循环：\r\n[0.0, 0.0, 1.0, 1.0]\r\n\r\n#### 7.3.5 用例 S-F16-05：大 Shape，对齐\r\n\r\n| 项目 | 内容 |\r\n| --- | --- |\r\n| ID | S-F16-05 |\r\n| dtype | float16 |\r\n| B | 4096 |\r\n| Shape 类型 | 大 Shape，对齐 |\r\n| waist_ratio | 0.8 |\r\n| threshold | 20 |\r\n\r\n人员框：\r\n[0, 0, 100, 1000]\r\n计算：\r\nY_ref = 800\r\n边界：\r\n820\r\ncy 循环：\r\n[799, 800, 821, 1000]\r\n输出循环：\r\n[0.0, 0.0, 1.0, 1.0]\r\n\r\n#### 7.3.6 用例 S-F16-06：大 Shape，非对齐\r\n\r\n| 项目 | 内容 |\r\n| --- | --- |\r\n| ID | S-F16-06 |\r\n| dtype | float16 |\r\n| B | 4095 |\r\n| Shape 类型 | 大 Shape，非对齐 |\r\n| waist_ratio | 0.8 |\r\n| threshold | 0 |\r\n\r\n人员框：\r\n[0, 0, 100, 1000]\r\ncy 循环：\r\n[799, 800, 801]\r\n输出循环：\r\n[0.0, 0.0, 1.0]",
+ "code_template": "custom_template",
+ "cann_version": "9.0.0",
+ "create_time": "2026-09-21T09:47:34.692Z",
+ "score_mode": 1,
+ "use_baseline": false,
+ "iterations": 5,
+ "difficulty": 2,
+ "soc_version": null,
+ "ddk_version": null,
+ "tags": [],
+ "testcases": [
+  {
+   "testcase_id": {
+    "_id": "6ab0fd36b0477ec41e33e406",
+    "type": "default",
+    "baseline": null,
+    "ID": 17039
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fd36b0477ec41e33e40a",
+    "type": "default",
+    "baseline": null,
+    "ID": 17040
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fd36b0477ec41e33e40e",
+    "type": "default",
+    "baseline": null,
+    "ID": 17041
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fd36b0477ec41e33e412",
+    "type": "default",
+    "baseline": null,
+    "ID": 17042
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fd36b0477ec41e33e416",
+    "type": "default",
+    "baseline": null,
+    "ID": 17043
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fd36b0477ec41e33e41a",
+    "type": "default",
+    "baseline": null,
+    "ID": 17044
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fd36b0477ec41e33e41e",
+    "type": "default",
+    "baseline": null,
+    "ID": 17045
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fd36b0477ec41e33e422",
+    "type": "default",
+    "baseline": null,
+    "ID": 17046
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fd36b0477ec41e33e426",
+    "type": "default",
+    "baseline": null,
+    "ID": 17047
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fd36b0477ec41e33e42a",
+    "type": "default",
+    "baseline": null,
+    "ID": 17048
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fd36b0477ec41e33e42e",
+    "type": "default",
+    "baseline": null,
+    "ID": 17049
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6ab0fd36b0477ec41e33e432",
+    "type": "default",
+    "baseline": null,
+    "ID": 17050
+   }
+  }
+ ],
+ "ranking_submission_mode": "latest",
+ "theory_show_answer": false,
+ "theory_max_attempts": null,
+ "theory_quota_days": 1,
+ "theory_quota_limit": 50,
+ "theory_pass_score": 60,
+ "theory_shuffle_questions": false,
+ "theory_shuffle_options": false,
+ "theory_selection_mode": "fixed",
+ "theory_questions": [],
+ "theory_quota_reset_at": "2026-09-21T09:47:34.692Z",
+ "theory_selection_rules": [],
+ "__v": 1,
+ "version_root_id": "6ab0fd36b0477ec41e33e401"
+}

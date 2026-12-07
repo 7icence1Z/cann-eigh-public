@@ -1,0 +1,2530 @@
+# verimode3 · 验证点注册表（Verification Point Registry）
+#
+# 用途：每一条 = 一个「标准模式三实例」的完整目标（goal-card 的机器可读源）。
+# 分配规则：wave 内按 order 顺序取 N 条 → 派 N 个 Mode3 实例并行 → 结果串行提交。
+# 判据纪律：judge 必须是可机器判定的（脚本退出码 / 数值阈值 / 计数），禁止"看起来对"。
+#
+# schema:
+#   id         唯一标识
+#   wave       波次（同波并行，跨波串行）
+#   title      简短标题
+#   hypothesis 待验证/待证伪的假设（null hypothesis 形式）
+#   judge      判据（可执行/可计数）
+#   how        执行入口（命令/端点/文件名）——缺它实例只能 INCONCLUSIVE（VP-06 实测教训）
+#   artifacts  期望产物路径（instances/<id>/ 下）
+#   cost_min   预估单个 Mode3 实例耗时（分钟）
+#   needs      需要的资源：llm / shell / ruflo / platform
+#   deps       依赖的其它 VP（结论为前置条件）
+version: 1
+campaign: verimode3-framework
+created: 2026-10-17
+
+waves:
+  - id: W1
+    title: 并发与容量（能否撑起 40-60 真实在途）
+    parallel: 6
+  - id: W2
+    title: 进程隔离与状态机
+    parallel: 6
+  - id: W3
+    title: 串行提交（单写者/幂等/配额）
+    parallel: 6
+  - id: W4
+    title: 内层 Mode3 并行质量
+    parallel: 6
+  - id: W5
+    title: 编排层/成本/观测/聚合
+    parallel: 6
+  - id: W6
+    title: lstsq 真机 507035 根因排查（20 个正交假设 → 2 批 × 10 并发）
+    parallel: 10
+  - id: W7
+    title: lstsq 编译器代码生成（10 个语义等价的布局/结构变体 → 1 批 × 10 并发）
+    parallel: 10
+  - id: W8
+    title: lstsq 真机 0 分根因（镜像探针 + 对齐修复 + 布局审计 → 10 并发 + 串行提交）
+    parallel: 10
+  - id: W9
+    title: lstsq solution 写入塌缩（单核整块写 / 基址重建 / 地址诊断 → 3 并发）
+    parallel: 3
+  - id: W10
+    title: lstsq 流水线同步与编译器优化（P2 批评者池 + EIG 排序 → 6 并发）
+    parallel: 6
+
+  - id: W13
+    title: lstsq W13 夜战候选复核（10 路实例并行：代码生成/UB/数值三方向 + 观测探针）
+    parallel: 10
+
+  - id: W17
+    title: lstsq W17 f32 精度冲刺（列主元/迭代精化/列均衡/回代补偿/重正交 + c11 靶点 + 毒值侧信道）
+    parallel: 10
+
+  - id: W18
+    title: lstsq W18 毒值 K3 判决 + 列均衡首验（额度 reset 后执行，≤6 发）
+    parallel: 3
+
+  - id: W19
+    title: lstsq W19 探索树驱动（K3=C[n-1][k-1] 子女节点 10 路并行；每节点产出探索卡；≤3 发真机试错）
+    parallel: 10
+
+points:
+  # ── W1 ──────────────────────────────────────────────────────────────
+  - id: VP-01
+    wave: W1
+    title: 单通道并发上限
+    hypothesis: 同一通道并发 2/4 不会触发 429 或长尾爆炸
+    judge: |
+      每档发 20 次短请求（max_tokens=64）：
+        成功率 >= 95% 且 p95 延迟 < 30s  → PASS
+      任一档 429 率 > 5%                → FAIL（该通道 max_inflight 锁死为 1）
+    how: |
+      对每个 stable 通道各跑一遍（串行，不要跳通道）：
+        python3 gate/lease.py chat --channel <ch> --prompt "1+1=?只回数字" --max-tokens 32 --json
+      关键：cap=1 会把并发串行化。要测真实并发必须**临时**把该 channel 的 max_inflight 改为 2/4
+      （先 cp 备份 channels.yaml，测完立即回滚；回滚后跑 lease.py channels 核对 cap）。
+      429 计数从 lease ledger 取（gate/lease.py stats）。
+    artifacts: [probe.json, ledger.jsonl]
+    cost_min: 20
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-02
+    wave: W1
+    title: 模型数 ≠ 并发容量（同源分组）
+    hypothesis: 37 (:7789) + 13 (:8080) 个模型分属多个独立上游账号
+    judge: |
+      （2026-10-17 修订：原判据含"组数与独立 provider 账号数一致"，API 无法审计 ⇒ 不可判定，
+       会永久锁死 INCONCLUSIVE。改为下列三条可机器判定的判据；账号归属只记入 notes，不参与判定。）
+
+      J1 映射覆盖 100% 模型 id：7789 的 37 个 + 8080 的 13 个都要出现在映射表里（机器计数）。
+      J2 抽样 3 个组，每组 2 并发：HTTP 429 == 0（超时/空正文不算 429，单独记录）。
+      J3 rollback_ok == true：实验后 group_caps 必须与实验前逐键一致。
+
+      三条全满足 → PASS；J3 失败 → FAIL（配置被改脏）；
+      J2 出现 429 → FAIL 且该组 cap 必须锁 1；只有 J1 失败 → FAIL。
+      账号归属/独立账号数：无审计通道，**不得**作为结论依据。
+    how: |
+      一条命令（内部自动：备份 → 改 group_caps → 2 个独立进程并发 → 立即回滚 → 核验）：
+        cd /home/wzh/go/verimode3 && python3 tools/vp/vp02_group_cap.py --out /tmp/vm3-VP-02/group-cap.json
+        # 默认抽 3 个 cap<=1 的组（bridge-7789 / gw-8080-free / gemini-7790）
+        # 结构化输出即证据：experiments[].requests[].code、e429、rollback_ok
+      模型目录（只读）：
+        curl -sS --noproxy '*' http://127.0.0.1:7789/v1/models
+        curl -sS --noproxy '*' http://127.0.0.1:8080/v1/models
+      判读：rollback_ok 必须 true（否则置 FAIL 并用 channels.yaml.bak-vp02-* 恢复）；
+            某组 2 并发出现 429 → 该组 cap 必须锁 1，并写进结论。
+      纪律：组内 2 并发只能打同组通道（同源账号），跨组并发不算数。
+      账号归属无法从 API 审计 ⇒ 只写"同源组候选"，不得声称等于独立账号数。
+    artifacts: [provider-map.json, probe.json]
+    cost_min: 40
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-03
+    wave: W1
+    title: 中央租约有效性（40-60 逻辑 agent）
+    hypothesis: 中央 lease 能让 60 个逻辑 agent 零 429 且队列 p95 等待 < 5min
+    judge: |
+      模拟 60 个 agent 请求（按 channels.yaml 权重分发）：
+        429/503 次数 == 0
+        队列等待 p95 < 300s
+        全部请求最终成功（含重试）
+      任一不满足 → FAIL
+    how: |
+      cd /home/wzh/go/verimode3 && python3 tools/vp/vp03_lease60.py --total 60 --concurrency 60 \
+        --out /tmp/vm3-VP-03/loadtest-60.json
+      输出字段即判据：ok/fail、e429/e503、wait_p95_s（**排队取租约**的 p95，不是总耗时）、
+      judge、verdict。
+      channels.yaml 无 weight 字段 ⇒ 等权轮转；结论必须写明"未做加权分发"，不得冒充。
+      复核：cd /home/wzh/go/verimode3 && python3 gate/lease.py stats
+    artifacts: [loadtest.json, timeline.jsonl]
+    cost_min: 60
+    needs: [llm, shell]
+    deps: [VP-01, VP-02]
+
+  - id: VP-04
+    wave: W1
+    title: 6 进程并存的内存安全
+    hypothesis: 6 个 reasonix run + 6 个 critic_pool 并存可控制在 7GB available 内
+    judge: |
+      峰值 RSS < 7GB；无 OOM kill（dmesg 无 oom）；swap 使用 < 1GB
+      若超限 → 降并发行数（每降 1 实例，峰值应线性下降）
+    how: |
+      # 目标场景 = 本波 5~6 个 reasonix 实例（外部自然并行）+ 6 个 critic_pool 进程（本脚本内起）
+      cd /home/wzh/go/verimode3 && python3 tools/vp/vp04_mem66.py --procs 6 --tasks-per-proc 6 --dur 420 \
+        --out /tmp/vm3-VP-04/mem66.json
+      该脚本调 /mnt/c/Users/汪子恒/reasonix-scripts/mode3/tools/critic_pool.py run --via-lease，
+      36 个请求全部经中央租约（全局 20 在途），同时每 2s 采样 RSS/MemAvailable/swap/oom_kill。
+      判读：judge 三项全 true → PASS；swap_enabled=false 时必须在 notes 写"swap 未重启、尚未生效"。
+      采样原始序列在输出 json 的 samples[]（可直接作为 evidence 贴图）。
+    artifacts: [rss-timeline.jsonl, verdict.json]
+    cost_min: 40
+    needs: [shell]
+    deps: []
+
+  - id: VP-05
+    wave: W1
+    title: 文件系统并发安全（ext4 vs 9p）
+    hypothesis: 6 进程在 ext4 上并发读写 SQLite/大文件无锁冲突
+    judge: |
+      ext4（/home）与 9p（/mnt/c）各跑同一压测：
+        SQLite "database is locked" 次数 == 0
+        1MB 文件写 p95 < 200ms
+      ext4 必须 PASS；9p 若 FAIL → 全工程禁止落 /mnt/c
+    how: |
+      cd /home/wzh/go/verimode3 && python3 tools/vp/vp05_fs.py --procs 6 --sqlite 150 --file 60 \
+        --ext4-dir /tmp/vm3-VP-05-ext4 \
+        --9p-dir /mnt/c/Users/汪子恒/vm3-9p-test \
+        --out /tmp/vm3-VP-05/fs.json
+      两侧同一压测：6 进程 × 150 次 BEGIN IMMEDIATE 写 + 6 × 60 次 1MiB+fsync 写。
+      9p 侧**必须**用 /mnt/c/Users/汪子恒/...（/mnt/c 根是 ro）；脚本会预检写权限并自动清理临时目录。
+      判读：ext4 locked==0 且 file_p95<200ms 才算 ext4 侧 PASS；
+            9p 若 FAIL ⇒ 结论写"全工程禁止落 /mnt/c"（这是判据允许的 PASS 形态）。
+    artifacts: [ext4-stress.json, 9p-stress.json]
+    cost_min: 30
+    needs: [shell]
+    deps: []
+
+  - id: VP-06
+    wave: W1
+    title: 出口并发不触发风控
+    hypothesis: 40 并发经 ISP/桥出口不触发 403/地区墙
+    judge: |
+      40 次并发短请求（跨 3 个出口）：
+        403/地区错误 == 0
+        5xx 率 < 2%
+      任一出口错误率 > 5% → 该出口从池中摘除
+    how: |
+      cd /home/wzh/go/verimode3 && python3 tools/vp/vp06_egress.py --total 40 --concurrency 40 \
+        --out /tmp/vm3-VP-06/egress.json
+      三出口 = base_url 7789 / 8080 / 7790（出口切换由桥自身决定；不访问任何外部域名）。
+      按出口轮转（保证三出口都被压到，各 ~13 次），统计 HTTP 码分布。
+      判读：total_403==0 且 5xx 率<2% 且各出口 err_rate<=5% → PASS；
+            否则 drop_list 里的出口摘除（并在结论写明通道名）。
+    artifacts: [egress-probe.json]
+    cost_min: 20
+    needs: [llm, shell]
+    deps: []
+
+  # ── W2 ──────────────────────────────────────────────────────────────
+  - id: VP-07
+    wave: W2
+    title: engine 多 campaign 隔离
+    hypothesis: 6 个 campaign.db 并行运行互不干扰
+    judge: |
+      6 库各跑 init→transition→status：
+        每库 journal 只含本 campaign 记录（跨库记录数 == 0）
+        status 的 state 与各库自身迁移序列一致
+    how: |
+      确定性脚本：cd /home/wzh/go/verimode3 && python3 tools/vp/vp07_campaign_isolation.py --out /tmp/vm3-VP-07/journal-check.json
+      覆盖：6 个独立 db + 同一 db 内 6 campaign，各跑 GOAL→P0A→P0B→GENERATE→DECOMPOSE→CRITIQUE。
+      判定：输出 JSON 的 judge 全 true 才 PASS；重点核对 isolated.cross_records / shared.chain_bad /
+      seq_bad / replay_bad 均为 0。engine（只读）：/mnt/c/Users/汪子恒/reasonix-scripts/mode3/engine/mode3_engine.py
+    artifacts: [journal-check.json]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: VP-08
+    wave: W2
+    title: 单写者原则跨实例
+    hypothesis: 不同实例对同一 writer_domain 的并发写会被拒绝
+    judge: |
+      两个实例同时申请同一 domain 的写锁：
+        第二个在 <= 1s 内被拒绝并写 audit 记录
+        无文件被双写（sha256 前后一致）
+    how: |
+      确定性脚本：cd /home/wzh/go/verimode3 && python3 tools/vp/vp08_writer_lock.py --hold 1.5 --repeat 3 --out /tmp/vm3-VP-08/lock-audit.json
+      模型：domain 文件 + flock(LOCK_EX|LOCK_NB)；两个子进程经 gate 文件同时起跑。
+      判定：每轮 ACQUIRED=1 / DENIED=1、DENIED.wait_ms<=1000、目标文件只有 1 行 writer=、
+      sha_after == sha(init + 该行) ⇒ judge 全 true 才 PASS。
+    artifacts: [lock-audit.json]
+    cost_min: 40
+    needs: [shell]
+    deps: []
+
+  - id: VP-09
+    wave: W2
+    title: 崩溃恢复不重发
+    hypothesis: kill -9 后 get-state 可续跑且不重复提交
+    judge: |
+      在 ADJUDICATE 节点前 kill -9 → 重启：
+        get-state 恢复到最近节点
+        已 enqueue 的提交 sha256 重复数 == 0
+    how: |
+      确定性脚本：cd /home/wzh/go/verimode3 && python3 tools/vp/vp09_crash_recovery.py --out /tmp/vm3-VP-09/recovery.json
+      流程：子进程跑到 CRITIQUE → enqueue（隔离队列库 VM3_QUEUE_DB）→ kill -9 → 新进程 get-state
+      → 同 payload 再 enqueue（sha256 幂等）。
+      判定：recovered_state=CRITIQUE、event_count 不变、live_same_sha=1、dup=0 ⇒ judge 全 true 才 PASS。
+    artifacts: [recovery.json]
+    cost_min: 60
+    needs: [shell]
+    deps: [VP-07]
+
+  - id: VP-10
+    wave: W2
+    title: 共享库并发迁移安全
+    hypothesis: 两进程对同一 db 同时 transition 会丢更新
+    judge: |
+      50 次并发 transition（同一 db）：
+        要么全部被串行化（最终 seq 连续无空洞）
+        要么明确拒绝（SQLITE_BUSY 有处理，不静默丢）
+      出现"静默丢更新" → FAIL，禁止共享 db
+    how: |
+      确定性脚本：cd /home/wzh/go/verimode3 && python3 tools/vp/vp10_shared_db_race.py --out /tmp/vm3-VP-10/transition-race.json
+      设计：A 50 并发 init；B 50 并发 transition→P0A（各自己的 campaign）；C 3 轮 × 50 并发
+      对 VERIFY 做互斥目标 {RETRO, REVISE}（无自环）。
+      判定：seq 无空洞、无静默丢事件、无“同一 from 出现 2 种不同 to 的成功”（陈旧读双成功=丢更新）
+      ⇒ judge 全 true 才 PASS；否则结论为“禁止共享 db”。注意同目标重复成功不判 FAIL，但要写进 notes。
+    artifacts: [transition-race.json]
+    cost_min: 30
+    needs: [shell]
+    deps: []
+
+  - id: VP-11
+    wave: W2
+    title: 临时文件命名隔离
+    hypothesis: 6 实例的 /tmp 产物会互相串名
+    judge: |
+      6 实例各写 50 个临时文件（前缀 vp-id）：
+        串名/覆盖次数 == 0
+        清理后残留 == 0
+    how: |
+      确定性脚本：cd /home/wzh/go/verimode3 && python3 tools/vp/vp11_tmp_isolation.py --instances 6 --files 50 --out /tmp/vm3-VP-11/tmp-audit.json
+      判定：300 文件 / 300 个不同 uuid / 路径归属与内容 vp 不一致数=0 / 清理后残留=0 ⇒ judge 全 true 才 PASS。
+    artifacts: [tmp-audit.json]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: VP-12
+    wave: W2
+    title: 超时 kill 不误杀兄弟
+    hypothesis: killpg 只杀本实例进程组
+    judge: |
+      6 实例运行中，对实例 A 执行超时 kill：
+        兄弟 5 实例存活率 100%（60s 后仍 RUNNING）
+        无僵尸进程残留
+    how: |
+      确定性脚本（约 70s）：cd /home/wzh/go/verimode3 && python3 tools/vp/vp12_killpg.py --alive-sec 60 --out /tmp/vm3-VP-12/kill-audit.json
+      设计：6 个 start_new_session 实例各带 2 个孙进程；60s 后 killpg(S0)。
+      判定：兄弟 5/5 存活、被 kill 组全死、无僵尸 ⇒ judge 全 true 才 PASS。
+    artifacts: [kill-audit.json]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  # ── W3 ──────────────────────────────────────────────────────────────
+  - id: VP-13
+    wave: W3
+    title: 队列单 worker 唯一性
+    hypothesis: 双 worker 竞争会重复出队
+    judge: |
+      2 个 worker 抢 100 条队列：
+        同一 payload 被取出 >1 次的次数 == 0
+        flock 获取失败时 worker 退出而非忙等
+    how: |
+      确定性脚本：cd /home/wzh/go/verimode3 && python3 tools/vp/vp13_queue_single_worker.py --out /tmp/vm3-VP-13/queue-race.json
+      A: 外部进程持锁 3s，`worker.py --once` 必须打印“已有 worker 持锁，退出”并返回非 0（不忙等）；
+      B: 2 个 worker 并发消费 100 条（隔离队列：VM3_QUEUE_DB / VM3_LOCK_FILE / VM3_REPORTS_DIR 全指 /tmp）。
+      判定：flock_blocks_second_worker、blocked_worker_exit_nonzero、all_consumed、
+      no_duplicate_submit（同 sha 只提交 1 次）、queue_sha_unique 全 true。
+    artifacts: [queue-race.json]
+    cost_min: 40
+    needs: [shell]
+    deps: []
+
+  - id: VP-14
+    wave: W3
+    title: 速率闸门与配额账本
+    hypothesis: 70s 间隔 + 50/日 能被硬保证
+    judge: |
+      本地阶段（无平台写权限时即可判定）：
+        连发 10 条：submit_at 相邻间隔全部 >= 70s（偏差 < 1s）
+        本地账本增量 == 实际提交条数
+        本地 sink 无 429（jsonl/fault sink 不触平台）
+        ⇒ 三条全满足 = 本地 PASS
+      平台阶段（须单独授权，platform-gated）：
+        平台 used 增量 == 本地账本增量；真实 429 == 0
+        ⇒ 未执行时记 PLATFORM_PENDING，**不阻塞本地结论**
+          （教训同 VP-02：不可审计项不得永久锁死 INCONCLUSIVE）
+    how: |
+      确定性脚本（约 11 分钟）：python3 tools/vp/vp14_rate_gate.py --count 10 --interval 70 --out /tmp/vm3-VP-14/rate-audit.json
+      本地 jsonl sink：审计 submit_at 相邻间隔是否全部 >= 70s（偏差 <1s）、提交数是否 10。
+      “平台 used 增量”一项需 platform sink（会真实写平台），本地版在结果里标 platform_check=false；
+      平台侧核对需另行授权后执行（不得在本实例内直连平台）。
+    artifacts: [rate-audit.jsonl]
+    cost_min: 40
+    needs: [platform]
+    deps: [VP-13]
+
+  - id: VP-15
+    wave: W3
+    title: 配额公平分配
+    hypothesis: 6 实例争抢配额会饿死低优先级实例
+    judge: |
+      6 实例 × 每条 3 个提交请求，配额 10：
+        无实例等待超过 2x 平均等待
+        每个实例至少完成 1 条
+    how: |
+      确定性脚本：python3 tools/vp/vp15_quota_fairness.py --mode fair --out /tmp/vm3-VP-15/fairness-fair.json
+      对照实验：--mode fifo 会复现“纯先到先得导致某实例饿死”（判据 FAIL）。
+      判定：each_instance_at_least_one、no_wait_over_2x_avg、quota_respected 全 true。
+      公平模式由 VM3_FAIR=1 开启（worker.pick_one 按实例在途条数轮转），默认关闭以保持 FIFO。
+    artifacts: [fairness.json]
+    cost_min: 40
+    needs: [shell]
+    deps: [VP-13]
+
+  - id: VP-16
+    wave: W3
+    title: 提交幂等
+    hypothesis: 超时重试会造成双发
+    judge: |
+      构造超时（提交后杀 worker）→ 重启重放：
+        同 payload sha256 在 24h 内平台侧只出现 1 次
+    how: |
+      确定性脚本：python3 tools/vp/vp16_idempotency.py --out /tmp/vm3-VP-16/idempotency.json
+      用 `dedup` 测试 sink 模拟“平台按 payload sha 幂等”；VM3_KILL_AFTER_WRITE=1 让 worker
+      写完结果即 os._exit(137)（队列停 SUBMITTING）→ 手工回收为 PENDING → 重启重放。
+      判定：killed_after_write、replay_did_not_duplicate、enqueue_idempotent、same_sha_rows_one 全 true。
+    artifacts: [idempotency.json]
+    cost_min: 30
+    needs: [platform]
+    deps: [VP-13]
+
+  - id: VP-17
+    wave: W3
+    title: submission_id 路由回填
+    hypothesis: 并发实例会产生孤儿 submission
+    judge: |
+      6 实例各提交 2 条：
+        sid → (vp, instance) 回填率 100%
+        孤儿 sid == 0
+    how: |
+      确定性脚本：python3 tools/vp/vp17_sid_routing.py --out /tmp/vm3-VP-17/routing.json
+      6 实例 × 2 条 = 12 条（jsonl sink，sid=local-<id>）。
+      判定：fill_rate_100pct、sid_unique、routing_consistent、no_orphan_sid 全 true。
+    artifacts: [routing.json]
+    cost_min: 30
+    needs: [platform]
+    deps: [VP-13]
+
+  - id: VP-18
+    wave: W3
+    title: 失败重排与最终送达
+    hypothesis: 429/编译错/断网会让提交丢失
+    judge: |
+      注入 429、超时、断网各 1 次：
+        最终送达率 >= 95%
+        退避间隔递增（0.5x→1x→2x，无雪崩）
+    how: |
+      确定性脚本：python3 tools/vp/vp18_retry_delivery.py --out /tmp/vm3-VP-18/retry.json
+      注入 429 / timeout / net 各一次（fault sink + VM3_FAULT_FIRST_ONLY=1）⇒ 送达 3/3；
+      持续 429 case 验证退避序列 0.5→1→2→4 严格递增并最终 FAILED（attempts=5）。
+      判定：delivery_100pct、each_retried_once（attempts=2）、backoff_increasing、backoff_reaches_failed。
+    artifacts: [retry.json]
+    cost_min: 60
+    needs: [platform]
+    deps: [VP-13]
+
+  # ── W4 ──────────────────────────────────────────────────────────────
+  - id: VP-19
+    wave: W4
+    title: 批评者池并发质量
+    hypothesis: 6 实例 × 6 并发会让回执质量下降
+    judge: |
+      36 个批评任务：
+        JSON 合规率 >= 95%
+        空正文 < 5%
+        单通道串行假设下无 429
+    artifacts: [critic-quality.json]
+    cost_min: 60
+    needs: [llm, shell]
+    deps: [VP-03]
+
+  - id: VP-20
+    wave: W4
+    title: 批评者上下文隔离不串
+    hypothesis: 并发下任务书材料切片会串到别的子问题
+    judge: |
+      抽样 20 份任务书：
+        每份只含本子问题 target 的材料段
+        跨子问题泄漏 == 0（脚本比对 + 人工复核各 10 份）
+    artifacts: [isolation-audit.json]
+    cost_min: 60
+    needs: [llm, shell]
+    deps: [VP-19]
+
+  - id: VP-21
+    wave: W4
+    title: 拆分器并发限流
+    hypothesis: 5 个 Gemini 同时拆分会被限流/超时
+    judge: |
+      5 并发 decompose：
+        全部返回且 schema 通过（或明确降级并记录）
+        超时率 < 20%
+    artifacts: [decompose-load.json]
+    cost_min: 40
+    needs: [llm, shell]
+    deps: [VP-01]
+
+  - id: VP-22
+    wave: W4
+    title: 每 VP 目标卡独立
+    hypothesis: 6 份 goal-card 会互相引用导致判据污染
+    judge: |
+      6 份 goal-card：
+        互不引用（文件路径交叉引用 == 0）
+        验收判据两两不重叠（人工 + 关键词比对）
+    artifacts: [goal-cards/, overlap.json]
+    cost_min: 30
+    needs: [shell]
+    deps: []
+
+  - id: VP-23
+    wave: W4
+    title: 零信息 streak 判定
+    hypothesis: 并发下 streak 会被误计数导致提前停机
+    judge: |
+      注入 2 发无信息 → 第 3 轮：
+        check-termination 返回 HUMAN_HOLD(trigger=zero_info)
+        单实例独立计数（不受其它实例干扰）
+    artifacts: [streak.json]
+    cost_min: 60
+    needs: [shell]
+    deps: [VP-07]
+
+  - id: VP-24
+    wave: W4
+    title: 全局 STOP 传播
+    hypothesis: STOP 文件无法在 60s 内停住所有实例
+    judge: |
+      6 实例运行中写 STOP：
+        60s 内 6/6 停止
+        残留子进程 == 0（含 critic_pool 线程池）
+    artifacts: [stop-audit.json]
+    cost_min: 30
+    needs: [shell]
+    deps: [VP-04]
+
+  # ── W5 ──────────────────────────────────────────────────────────────
+  - id: VP-25
+    wave: W5
+    title: ruflo 执行能力边界（已提前实测）
+    hypothesis: ruflo swarm/hive-mind 能真正驱动 agent 执行
+    judge: |
+      实测结论（2026-10-17 二轮）：
+        swarm init/status ✅ 状态机可用
+        hive-mind spawn -n 5 ✅ 只写记录，0 进程
+        hive-mind task ✅ 永远 pending，无执行
+        spawn --claude ❌ Claude Code CLI 未安装，只落 prompt 文件
+      判据：若无法产出"可观测的真实执行进程+完成的任务"，则 ruflo 仅作拓扑/台账层
+    artifacts: [ruflo-probe.json, ruflo-prompt.txt]
+    cost_min: 15
+    needs: [ruflo, shell]
+    deps: []
+
+  - id: VP-26
+    wave: W5
+    title: ruflo 作为跨实例记忆台账
+    hypothesis: ruflo memory 在 6 并发写下会丢数据
+    judge: |
+      6 并发 × 20 次 memory_store：
+        写入条数 == 120
+        检索命中率 100%（随机 20 条回读内容一致）
+    artifacts: [memory-audit.json]
+    cost_min: 40
+    needs: [ruflo, shell]
+    deps: [VP-25]
+
+  - id: VP-27
+    wave: W5
+    title: LangGraph checkpoint 并发恢复
+    hypothesis: 6 并发 checkpoint 会互相覆盖导致恢复跳节点
+    judge: |
+      6 实例各 kill 一次 → 重启：
+        都从最近完成节点续跑
+        已完成节点重跑次数 == 0
+    artifacts: [checkpoint-audit.json]
+    cost_min: 60
+    needs: [shell]
+    deps: [VP-09]
+
+  - id: VP-28
+    wave: W5
+    title: 全局 token 预算熔断
+    hypothesis: 并发下预算记账滞后导致超支
+    judge: |
+      设预算 100k tokens 跑 6 实例：
+        实际消耗 <= 105k（误差 <5%）
+        熔断后 60s 内全停
+    artifacts: [budget-audit.json]
+    cost_min: 40
+    needs: [llm, shell]
+    deps: [VP-19]
+
+  - id: VP-29
+    wave: W5
+    title: 一屏观测看板
+    hypothesis: 6 实例状态无法在单页聚合且延迟 >30s
+    judge: |
+      看板字段：实例/轮次/节点/提交数/最近判决/分数
+        数据延迟 < 30s
+        6/6 实例齐全，无空窗
+    artifacts: [dashboard.json]
+    cost_min: 60
+    needs: [shell]
+    deps: [VP-07]
+
+  - id: VP-30
+    wave: W5
+    title: 冲突结论仲裁
+    hypothesis: 两实例对同一假设给出相反结论时无仲裁规则
+    judge: |
+      构造 A/B 相反结论：
+        产出仲裁单（含证据权重规则与最终裁决）
+        同一输入重跑 → 裁决一致（可复现）
+    artifacts: [arbitration.json]
+    cost_min: 60
+    needs: [shell]
+    deps: [VP-19, VP-22]
+
+  # ── W6 · lstsq 真机 507035 根因排查（2026-10-18 新建）──────────────
+  # 背景：v11-sync 提交（sid=6ad33a6a）真机 tc0=Runtime Error，其余 11 Skipped；
+  #       result.msg 给出 ret=507035 ACL_ERROR_RT_VECTOR_CORE_EXCEPTION。
+  #       每个 VP = 一个正交可疑点，独立审查 + 本地 CPU 仿真，禁止提交平台。
+  - id: L-01
+    wave: W6
+    title: residuals 写 GM 的 32B 对齐
+    hypothesis: residuals 逐元素 DataCopyPad 到 mResGm[b*k+c] 在 c>0 时地址未 32B 对齐，触发 507035
+    judge: |
+      1) 列出 kernel 内全部 mResGm 索引表达式与字节偏移表（c=0..k-1，b=0/1）
+      2) 判定每个偏移 % 32 == 0，存在非对齐项 → CONFIRMED
+      3) 给出修法：先在 UB 连续组装 k 个残差，再一次 DataCopyPad 到 mResGm[b*k]（b*k%8==0 时对齐）
+      4) 修法在 /tmp 副本上跑 --m=32 --n=16 --k=4 仿真仍 PASS
+    how: |
+      S=/tmp/vm3-L-01/lstsq; rm -rf $S; mkdir -p $S
+      cp -r /home/wzh/go/cannjudge/lstsq/submit /home/wzh/go/cannjudge/lstsq/local $S/
+      grep -n "mResGm" $S/submit/code/op_kernel/linalg_lstsq.cpp
+      改 $S/submit/code/op_kernel/linalg_lstsq.cpp 后：
+      bash $S/local/cpu_sim/build_and_run_lstsq.sh --m=32 --n=16 --k=4
+    artifacts: [align_table.md, patch.diff, sim.log]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: L-02
+    wave: W6
+    title: solution 输出长度与 pad
+    hypothesis: cpS 长度 mN*mK*4 在 n*k 非 8 倍数时缺 pad，尾部越界或数据截断
+    judge: |
+      1) 对 (n,k) ∈ {(16,4),(64,4),(96,4),(256,4),(384,4),(1,1),(48,1),(64,64)} 算 n*k%8
+      2) 指出 DataCopyPad 的 blockLen 是否需要 alignUp8，并给出越界字节数
+      3) 给出修法（blockLen=alignUp8(n*k)*4 且 UB 端补零）并在单位矩阵 case 仿真 PASS
+    how: |
+      S=/tmp/vm3-L-02/lstsq; rm -rf $S; mkdir -p $S
+      cp -r /home/wzh/go/cannjudge/lstsq/submit /home/wzh/go/cannjudge/lstsq/local $S/
+      看 cpS 构造与 tSol InitBuffer 大小；改后跑 --m=32 --n=16 --k=4 与 --m=96 --n=48 --k=1
+    artifacts: [len_table.md, patch.diff, sim.log]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: L-03
+    wave: W6
+    title: UB 总占用是否超 192KB
+    hypothesis: 7 个 InitBuffer 总和在 mN=384/mK=64 时超过 UB 容量，InitBuffer 失败
+    judge: |
+      1) 写公式：8*mN*4+32 + 8*mN*4+32 + 4*(mMp*4+32) + (mN*mK+7)/8*32+32
+      2) 代入 mN=384,mK=64,mMp=768 得总字节数
+      3) 与平台 UB 容量（host 里 GetCoreMemSize 打印）比较，给出余量百分比
+    how: |
+      S=/tmp/vm3-L-03/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      用 python3 算公式；再从 host TilingFunc 的 GetCoreMemSize 路径确认容量来源
+    artifacts: [ub_budget.md]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: L-04
+    wave: W6
+    title: tSol 容量与写入索引
+    hypothesis: tSol 分配 (mN*mK+7)/8*32+32 字节 小于实际写入 mN*mK*4 字节
+    judge: |
+      1) 对 5 档 (n,k) 比较分配字节与需要字节（n*k*4）
+      2) n*k 非 8 倍数时给出差值
+      3) 若小于则给修法并仿真 PASS
+    how: |
+      S=/tmp/vm3-L-04/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      grep -n "tSol\|ubSol.SetValue\|ubSol.GetValue" $S/submit/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [tsol_table.md, patch.diff]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: L-05
+    wave: W6
+    title: transpose 的 Rt 与 ubT 索引
+    hypothesis: Re<8 时 ubT 按 Rt=alignUp8(Re) 排布而 DataCopyPad 源用 c*Rt，导致列错位或越界
+    judge: |
+      1) 列表 Re=1..8 的 Rt 与 c*Rt+r 上界
+      2) 与 InitBuffer(alignUp8(R)*mN) 比较，给出是否越界
+      3) 用 m=33（最后一块 Re=1）仿真，与 m=32 结果对比 solution 最大误差
+    how: |
+      S=/tmp/vm3-L-05/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      bash $S/local/cpu_sim/build_and_run_lstsq.sh --m=33 --n=16 --k=4
+    artifacts: [rt_table.md, sim_m33.log]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: L-06
+    wave: W6
+    title: mResGm 长度与 batch 索引
+    hypothesis: SetGlobalBuffer 长度 k*batch 与写入 b*k+c 在 batch>1 时越界
+    judge: |
+      1) 索引上界 (batch-1)*k+(k-1) 与长度 k*batch 比较
+      2) batch=3 仿真（--m=64 --n=32 --k=4 --batch=3）检查 residuals 三组
+      3) 给出结论与修法（若需要）
+    how: |
+      S=/tmp/vm3-L-06/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      bash $S/local/cpu_sim/build_and_run_lstsq.sh --m=64 --n=32 --k=4 --batch=3
+    artifacts: [batch_table.md, sim_batch3.log]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: L-07
+    wave: W6
+    title: 回代读入尾部脏数据
+    hypothesis: ubX/ubCol 按 colBytes=mMp*4 读入，n<mMp 时尾部含 AT 的其它列残值，参与回代
+    judge: |
+      1) 追 ubX.GetValue/SetValue 的索引范围（0..n-1）
+      2) 证明循环边界只访问前 n 个元素
+      3) m=33,n=16 仿真对拍，误差与 m=32 一致
+    how: |
+      S=/tmp/vm3-L-07/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      sed -n '250,275p' $S/submit/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [index_proof.md]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: L-08
+    wave: W6
+    title: ubC 复用脏值与 bank 冲突
+    hypothesis: ubC 在 QR 段作 w 累加器、在 residuals 段作累加器，未清零导致跨段污染
+    judge: |
+      1) 数据流表：ubC 每段首次写前是否有初始化
+      2) 指出所有 i<n 的读点是否依赖上一段值
+      3) 若污染则给修法并仿真 PASS
+    how: |
+      S=/tmp/vm3-L-08/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      grep -n "ubC" $S/submit/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [dataflow.md, patch.diff]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: L-09
+    wave: W6
+    title: dtype 与 tiling key 一致性
+    hypothesis: 平台下发非 float32（bf16）而 kernel 按 float 解释，导致长度/对齐错乱
+    judge: |
+      1) 从 probe/_probe_6ad33a6a193e507d8ea10577.json 的 files/host_cpp 与 op_host 声明确认 DT_FLOAT
+      2) 检查 tiling key 只声明 C_DT_FLOAT 时平台是否可能选到其它分支
+      3) 给出防御性断言（Init 里校验 dtype 无法拿到时说明）
+    how: |
+      python3 -c "import json;d=json.load(open('/home/wzh/go/cannjudge/lstsq/probe/_probe_6ad33a6a193e507d8ea10577.json'));print(d.get('status'),len(d.get('files',[])))"
+      grep -n "DT_" /home/wzh/go/cannjudge/lstsq/submit/code/op_host/linalg_lstsq.cpp
+    artifacts: [dtype_check.md]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: L-10
+    wave: W6
+    title: shape 维度解析
+    hypothesis: host 用 dim(dn-2)/dim(dn-1) 推 m/n 在 3D 输入时把 batch 维算错
+    judge: |
+      1) 对 shape (m,n)、(b,m,n)、(m,n,1) 三种输入推演 m/n/batch
+      2) 与题面 A 形状语义比对，给出错误组合
+      3) 给修法（按 dim 数与 storage shape 的 batch 乘积）
+    how: |
+      S=/tmp/vm3-L-10/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      sed -n '30,55p' $S/submit/code/op_host/linalg_lstsq.cpp
+    artifacts: [shape_table.md]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: L-11
+    wave: W6
+    title: workspace 公式对账
+    hypothesis: host 的 (2*n*mp+2*k*mp)*batch*4+1024 与 kernel mOffEnd 不等，越界写
+    judge: |
+      1) 代数展开两边（kernel: 2*n*mp*b + 2*k*mp*b）
+      2) 给出字节差（含 1024 垫与 alignUp8 影响）
+      3) 若不等给出修法
+    how: |
+      S=/tmp/vm3-L-11/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      grep -n "currentWorkspace\|mOffEnd\|mOff" $S/submit/code/op_host/linalg_lstsq.cpp $S/submit/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [ws_audit.md]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: L-12
+    wave: W6
+    title: SetBlockDim 与核内 step
+    hypothesis: usedCores 与 SetBlockDim/GetBlockNum 不一致，多核时重复写同一 batch
+    judge: |
+      1) 追踪 usedCores 的全部使用点（tiling 字段是否被 kernel 读）
+      2) 对比 cores=GetBlockNum() 与 host SetBlockDim(used)
+      3) batch=3 仿真 + 代码证明无重复写
+    how: |
+      S=/tmp/vm3-L-12/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      grep -rn "usedCores" $S/submit/code/
+    artifacts: [core_audit.md]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: L-13
+    wave: W6
+    title: residuals 判分口径
+    hypothesis: 平台按平方和判 residuals（与 numpy 一致），而非范数
+    judge: |
+      1) 引用本地 ref 生成代码（sum of squares）与题面文字
+      2) 给出若为范数时的偏差倍数（sqrt）与 pr 影响
+      3) 无法平台验证时明确写 INCONCLUSIVE 并给出单发验证方案
+    how: |
+      grep -n "residual" /home/wzh/go/cannjudge/lstsq/local/numpy_ref.py
+      sed -n '1,40p' /home/wzh/go/cannjudge/lstsq/notes/goal-card.md
+    artifacts: [residual_semantics.md]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: L-14
+    wave: W6
+    title: m=n 时 residuals 不写
+    hypothesis: m=n 时 residuals 为空张量，kernel 的 if(mA>mN) 已正确跳过
+    judge: |
+      1) 代码路径核对（if 条件与输出指针）
+      2) 仿真 --m=64 --n=64 --k=4 与 numpy 对拍，residuals 不参与
+      3) 给出 PASS/FAIL
+    how: |
+      S=/tmp/vm3-L-14/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      bash $S/local/cpu_sim/build_and_run_lstsq.sh --m=64 --n=64 --k=4
+    artifacts: [mn_case.md, sim.log]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: L-15
+    wave: W6
+    title: f32 精度余量复核
+    hypothesis: 12 档 + WORST 的 margin ≤ 0.5，真机不会因精度 FAIL
+    judge: |
+      1) 跑 12 档 + WORST(768,384,4,cond1e3)
+      2) 记录 solution/residuals 最大 margin
+      3) >0.5 则判 FAIL 并给最差元素定位
+    how: |
+      S=/tmp/vm3-L-15/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      bash $S/local/cpu_sim/build_and_run_lstsq.sh --m=768 --n=384 --k=4
+    artifacts: [margin_table.md, sim_worst.log]
+    cost_min: 30
+    needs: [shell]
+    deps: []
+
+  - id: L-16
+    wave: W6
+    title: 秩亏与零列 NaN
+    hypothesis: 零列/秩亏时 alpha=0 导致 v=0、beta=inf，输出 NaN
+    judge: |
+      1) 构造 A 含全零列，跑仿真观察 NaN/Inf
+      2) 给出 alpha==0 的分支修法（跳过 Householder，R 对角置 0）
+      3) 修法后普通 12 档仍 PASS
+    how: |
+      S=/tmp/vm3-L-16/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      在 $S/local/cpu_sim/cpu_sim_main.cpp 里加零列 case（或复用 cond 生成器）
+    artifacts: [nan_case.md, patch.diff]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: L-17
+    wave: W6
+    title: GM 访问次数与 tmax 预测
+    hypothesis: 当前逐列 GM 搬运 O(n^2+m*n) 次，G3a 必然远超 316µs（目标 2.8ms 不可达）
+    judge: |
+      1) 计数公式：转置 m*ceil(m/8)+... 与 QR 每列 3 次 DataCopyPad
+      2) 代入 G3a(768,384) 得总次数
+      3) 按 100ns/次 给下界时间并与 2.8ms 比较
+    how: |
+      S=/tmp/vm3-L-17/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      grep -c "DataCopyPad" $S/submit/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [gm_count.md]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: L-18
+    wave: W6
+    title: DMA 启动开销模型
+    hypothesis: 每次 DataCopyPad 固定开销 ~1µs，导致 G3a 秒级
+    judge: |
+      1) 从 L-17 的次数 × 1µs 给估计
+      2) 与平台 best_time 316µs 比较，给倍数
+      3) 给出批量化修法（整列批量/多列合并）的收益估算
+    how: |
+      S=/tmp/vm3-L-18/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      结合 L-17 计数与 eigh 的 3.64ns/步 标定做量级估算
+    artifacts: [dma_cost.md]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: L-19
+    wave: W6
+    title: 平台 5 档形状反推
+    hypothesis: 5 档 (m,n,k,batch) = 表中值，work≈m*n*batch 线性模型残差 <5%
+    judge: |
+      1) 用 probe 的 time 与 work=m*n*batch 做最小二乘拟合
+      2) 给 R² 与最大残差
+      3) 残差 >5% 时给替代模型（含 k）
+    how: |
+      python3 - <<'EOF'
+      用 time=[8.0,23.6,27.2,238,316]us 与 work=[512,8.2e3,1.88e4,1.31e5,2.95e5] 拟合
+      EOF
+    artifacts: [shape_fit.md]
+    cost_min: 20
+    needs: [shell]
+    deps: []
+
+  - id: L-20
+    wave: W6
+    title: 四边界组合仿真
+    hypothesis: n=1/k=1/m=n/batch=3 四边界在仿真全 PASS 且无越界
+    judge: |
+      1) 跑 4 个 case：--n=1、--k=1、--m=64 --n=64、--batch=3
+      2) 4/4 PASS 且程序无 ASAN/越界报错
+      3) 任一 FAIL 给出首个失败元素
+    how: |
+      S=/tmp/vm3-L-20/lstsq; cp -r /home/wzh/go/cannjudge/lstsq/{submit,local} $S/
+      for a in "--m=64 --n=1 --k=4" "--m=96 --n=48 --k=1" "--m=64 --n=64 --k=4" "--m=64 --n=32 --k=4 --batch=3"; do
+        bash $S/local/cpu_sim/build_and_run_lstsq.sh $a | tail -5
+      done
+    artifacts: [boundary_matrix.md, sim_all.log]
+    cost_min: 30
+    needs: [shell]
+    deps: []
+
+  - id: C-01
+    wave: W7
+    title: batch 循环显式展开（4 个调用点）
+    hypothesis: 把 batch 循环展开成最多 4 个显式调用点（每个 batch 由独立调用点进入），可绕开编译器对“同一循环体被第二次进入”的错误代码生成
+    judge: |
+      1) 改动要求：把 Process() 里 `for (uint32_t b = blk; b < mBatch; b += mUsed) { 原循环体 }` 改成：用宏 `LSTSQ_STEP(B)` 封装“if ((B) < mBatch) { PRINTF(P1); SolveOne((B), ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); PRINTF(P9); }”，随后写 4 行 `LSTSQ_STEP(blk); LSTSQ_STEP(blk + mUsed); LSTSQ_STEP(blk + 2u*mUsed); LSTSQ_STEP(blk + 3u*mUsed);`，再保留一个从 `blk + 4u*mUsed` 起的兜底 for 循环（同样包 PRINTF）
+      1b) 硬性：`grep -c "PRINTF" $V/code/op_kernel/linalg_lstsq.cpp` 必须 >= 7（删 PRINTF 会真机 Runtime Error，实测教训）；且不得改数值算法（不得动 tsum_add/alpha/beta/回代/residuals 公式）
+      2) 合规：`cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code` 退出码 0 且输出含“提交红线（规则1+规则2）0 违规”
+      3) 本地两档必须 PASS：`bash /tmp/vm3-lane/build_and_check.sh $V c01`，输出中 `[c01/b4] ... => PASS` 与 `[c01/b3] ... => PASS` 同时成立
+      4) 写 `$V/CHANGELOG.md`：改动摘要（含 diff 行数）/ 两档结果 / 真机预期信号 / falsifies（若平台 pr 不变能排除什么）
+      5) 任一不满足 → verdict=FAIL，并在 evidence 给出首个失败点
+    how: |
+      SRC=/home/wzh/go/cannjudge/lstsq
+      V=/tmp/vm3-C-01-lane/variant
+      rm -rf $V; mkdir -p $V
+      cp -r $SRC/work/v13-mixguard/code $V/code
+      # 按 judge 第 1 条改 $V/code/op_kernel/linalg_lstsq.cpp，然后：
+      cd $SRC && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V c01
+      # 两档日志在 /tmp/vm3-lane/c01-b4.log 与 c01-b3.log
+    artifacts: [CHANGELOG.md, diff.patch, b4.log, b3.log]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: C-02
+    wave: W7
+    title: 改变 SolveOne 的内联形态（noinline）
+    hypothesis: SolveOne 被内联进 batch 循环导致的寄存器/栈分配在第二次迭代时失效；禁止内联可改变生成代码并可能规避
+    judge: |
+      1) 改动要求：把 `__aicore__ inline void SolveOne(...)` 改为 `__aicore__ __attribute__((noinline)) void SolveOne(...)`；若 ccec 编译报错，则退为删除 `inline` 关键字（`__aicore__ void SolveOne(...)`），并在 CHANGELOG 记录实际方案与编译报错原文
+      1b) 硬性：`grep -c "PRINTF" $V/code/op_kernel/linalg_lstsq.cpp` 必须 >= 7（删 PRINTF 会真机 Runtime Error，实测教训）；且不得改数值算法（不得动 tsum_add/alpha/beta/回代/residuals 公式）
+      2) 合规：`cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code` 退出码 0 且输出含“提交红线（规则1+规则2）0 违规”
+      3) 本地两档必须 PASS：`bash /tmp/vm3-lane/build_and_check.sh $V c02`，输出中 `[c02/b4] ... => PASS` 与 `[c02/b3] ... => PASS` 同时成立
+      4) 写 `$V/CHANGELOG.md`：改动摘要（含 diff 行数）/ 两档结果 / 真机预期信号 / falsifies（若平台 pr 不变能排除什么）
+      5) 任一不满足 → verdict=FAIL，并在 evidence 给出首个失败点
+    how: |
+      SRC=/home/wzh/go/cannjudge/lstsq
+      V=/tmp/vm3-C-02-lane/variant
+      rm -rf $V; mkdir -p $V
+      cp -r $SRC/work/v13-mixguard/code $V/code
+      # 按 judge 第 1 条改 $V/code/op_kernel/linalg_lstsq.cpp，然后：
+      cd $SRC && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V c02
+      # 两档日志在 /tmp/vm3-lane/c02-b4.log 与 c02-b3.log
+    artifacts: [CHANGELOG.md, diff.patch, b4.log, b3.log]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: C-03
+    wave: W7
+    title: 每 batch 重建 TPipe/TBuf（作用域限定）
+    hypothesis: TPipe/TBuf 跨 batch 复用时，第二次 InitBuffer 语义（或 UB 状态）导致生成代码失效；每 batch 在独立作用域内构造并析构可规避
+    judge: |
+      1) 改动要求：把 Process() 里的 `TPipe pipe; TBuf tRow,tT,tCol,tC,tV,tX,tSol; InitBuffer(...); LocalTensor 取用` 整体移入 batch 循环体内的 `{ ... }` 作用域（每轮构造、出作用域析构）。若 UB 总量或编译报错，改为循环外声明 TPipe、循环内每轮 `pipe.Reset()`（若支持）或先 `pipe.Destroy()` 再重建；CHANGELOG 写明实际方案与依据
+      1b) 硬性：`grep -c "PRINTF" $V/code/op_kernel/linalg_lstsq.cpp` 必须 >= 7（删 PRINTF 会真机 Runtime Error，实测教训）；且不得改数值算法（不得动 tsum_add/alpha/beta/回代/residuals 公式）
+      2) 合规：`cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code` 退出码 0 且输出含“提交红线（规则1+规则2）0 违规”
+      3) 本地两档必须 PASS：`bash /tmp/vm3-lane/build_and_check.sh $V c03`，输出中 `[c03/b4] ... => PASS` 与 `[c03/b3] ... => PASS` 同时成立
+      4) 写 `$V/CHANGELOG.md`：改动摘要（含 diff 行数）/ 两档结果 / 真机预期信号 / falsifies（若平台 pr 不变能排除什么）
+      5) 任一不满足 → verdict=FAIL，并在 evidence 给出首个失败点
+    how: |
+      SRC=/home/wzh/go/cannjudge/lstsq
+      V=/tmp/vm3-C-03-lane/variant
+      rm -rf $V; mkdir -p $V
+      cp -r $SRC/work/v13-mixguard/code $V/code
+      # 按 judge 第 1 条改 $V/code/op_kernel/linalg_lstsq.cpp，然后：
+      cd $SRC && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V c03
+      # 两档日志在 /tmp/vm3-lane/c03-b4.log 与 c03-b3.log
+    artifacts: [CHANGELOG.md, diff.patch, b4.log, b3.log]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: C-04
+    wave: W7
+    title: batch 循环改成 while 计数形态
+    hypothesis: for 循环的代码生成（步长 mUsed 为运行时值）可能触发编译器缺陷；改 while + 显式计数器可改变代码形态
+    judge: |
+      1) 改动要求：把 `for (uint32_t b = blk; b < mBatch; b += mUsed) { ... }` 改为 `uint32_t bCur = blk; while (bCur < mBatch) { PRINTF(P1); SolveOne(bCur, ...); PRINTF(P9); bCur += mUsed; }`；`if (blk >= mUsed) return;` 保留
+      1b) 硬性：`grep -c "PRINTF" $V/code/op_kernel/linalg_lstsq.cpp` 必须 >= 7（删 PRINTF 会真机 Runtime Error，实测教训）；且不得改数值算法（不得动 tsum_add/alpha/beta/回代/residuals 公式）
+      2) 合规：`cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code` 退出码 0 且输出含“提交红线（规则1+规则2）0 违规”
+      3) 本地两档必须 PASS：`bash /tmp/vm3-lane/build_and_check.sh $V c04`，输出中 `[c04/b4] ... => PASS` 与 `[c04/b3] ... => PASS` 同时成立
+      4) 写 `$V/CHANGELOG.md`：改动摘要（含 diff 行数）/ 两档结果 / 真机预期信号 / falsifies（若平台 pr 不变能排除什么）
+      5) 任一不满足 → verdict=FAIL，并在 evidence 给出首个失败点
+    how: |
+      SRC=/home/wzh/go/cannjudge/lstsq
+      V=/tmp/vm3-C-04-lane/variant
+      rm -rf $V; mkdir -p $V
+      cp -r $SRC/work/v13-mixguard/code $V/code
+      # 按 judge 第 1 条改 $V/code/op_kernel/linalg_lstsq.cpp，然后：
+      cd $SRC && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V c04
+      # 两档日志在 /tmp/vm3-lane/c04-b4.log 与 c04-b3.log
+    artifacts: [CHANGELOG.md, diff.patch, b4.log, b3.log]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: C-05
+    wave: W7
+    title: volatile 布局扰动（模拟 PRINTF 的布局副作用）
+    hypothesis: PRINTF 是“能跑起来”的必要条件（删除即 RE），说明其副作用是改变代码布局；用语义等价的 volatile 往返可复现同样的布局扰动
+    judge: |
+      1) 改动要求：在 Process() 的 InitBuffer 之后、batch 循环之前插入语义等价的 volatile 往返：`volatile uint32_t nudge0 = mA, nudge1 = mN, nudge2 = mK, nudge3 = mBatch, nudge4 = mUsed; mA = nudge0 + 0u; mN = nudge1 + 0u; mK = nudge2 + 0u; mBatch = nudge3 + 0u; mUsed = nudge4 + 0u;`（PRINTF 全部保留，本实验是叠加不是替换）
+      1b) 硬性：`grep -c "PRINTF" $V/code/op_kernel/linalg_lstsq.cpp` 必须 >= 7（删 PRINTF 会真机 Runtime Error，实测教训）；且不得改数值算法（不得动 tsum_add/alpha/beta/回代/residuals 公式）
+      2) 合规：`cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code` 退出码 0 且输出含“提交红线（规则1+规则2）0 违规”
+      3) 本地两档必须 PASS：`bash /tmp/vm3-lane/build_and_check.sh $V c05`，输出中 `[c05/b4] ... => PASS` 与 `[c05/b3] ... => PASS` 同时成立
+      4) 写 `$V/CHANGELOG.md`：改动摘要（含 diff 行数）/ 两档结果 / 真机预期信号 / falsifies（若平台 pr 不变能排除什么）
+      5) 任一不满足 → verdict=FAIL，并在 evidence 给出首个失败点
+    how: |
+      SRC=/home/wzh/go/cannjudge/lstsq
+      V=/tmp/vm3-C-05-lane/variant
+      rm -rf $V; mkdir -p $V
+      cp -r $SRC/work/v13-mixguard/code $V/code
+      # 按 judge 第 1 条改 $V/code/op_kernel/linalg_lstsq.cpp，然后：
+      cd $SRC && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V c05
+      # 两档日志在 /tmp/vm3-lane/c05-b4.log 与 c05-b3.log
+    artifacts: [CHANGELOG.md, diff.patch, b4.log, b3.log]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: C-06
+    wave: W7
+    title: 7 个 UB buffer 合并为 1 个大 TBuf + 手工切片
+    hypothesis: 7 次独立 InitBuffer 的分配形态（含每段 +32B 尾巴）在第二次进入时导致 UB 地址/别名的错误复用；合并为单块 + 手工切片可改变分配形态
+    judge: |
+      1) 改动要求：把 7 个 `TBuf`（tRow/tT/tCol/tC/tV/tX/tSol）合并为 1 个 `TBuf<VECCALC> tAll`，`InitBuffer(tAll, totalBytes)`，用 `tAll.Get<float>()` 取基址并按 8 float（32B）对齐手工切出 7 个 LocalTensor 视图（每段起点为 8 的倍数，偏移写在注释）；totalBytes 不小于原 7 段之和。若 LocalTensor 切片写法编译不过，可退为“只合并 tRow/tT/tCol 三段”的最小版本，仍需两档 PASS 并在 CHANGELOG 记录报错
+      1b) 硬性：`grep -c "PRINTF" $V/code/op_kernel/linalg_lstsq.cpp` 必须 >= 7（删 PRINTF 会真机 Runtime Error）；不得改数值算法（tsum_add/alpha/beta/回代/residuals 公式）
+      2) 合规：`cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code` 退出码 0 且输出含“提交红线（规则1+规则2）0 违规”
+      3) 本地两档必须 PASS：`bash /tmp/vm3-lane/build_and_check.sh $V c06`，输出中 `[c06/b4] ... => PASS` 与 `[c06/b3] ... => PASS` 同时成立
+      4) 写 `$V/CHANGELOG.md`：改动摘要（含 diff 行数）/ 两档结果 / 真机预期信号 / falsifies
+      5) 任一不满足 → verdict=FAIL，并在 evidence 给出首个失败点
+    how: |
+      SRC=/home/wzh/go/cannjudge/lstsq
+      V=/tmp/vm3-C-06-lane/variant
+      rm -rf $V; mkdir -p $V
+      cp -r $SRC/work/v13-mixguard/code $V/code
+      # 按 judge 第 1 条改 $V/code/op_kernel/linalg_lstsq.cpp，然后：
+      cd $SRC && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V c06
+    artifacts: [CHANGELOG.md, diff.patch, b4.log, b3.log]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: C-07
+    wave: W7
+    title: SolveOne 拆成 3 个成员函数
+    hypothesis: 单函数体过大（约 230 行）导致编译器寄存器/栈分配在循环第二次进入时失效；拆分为 3 个函数可改变寄存器分配
+    judge: |
+      1) 改动要求：把 SolveOne 按 5 个段拆成 3 个 __aicore__ 成员函数——`PhaseTranspose(b, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol)`（原 1) A 转置 + 2) B 转置）、`PhaseQr(b, ...)`（原 3) Householder QR）、`PhaseBackSub(b, ...)`（原 4) 回代 + 5) residuals）；SolveOne 只负责依次调用三者；各段基准地址（atBase/at0Base/btBase/bt0Base/bInBase/solBase）在各自函数内用同一公式重算，不依赖跨函数局部变量；事件 ID 与 PRINTF 原样保留
+      1b) 硬性：`grep -c "PRINTF" $V/code/op_kernel/linalg_lstsq.cpp` 必须 >= 7（删 PRINTF 会真机 Runtime Error）；不得改数值算法（tsum_add/alpha/beta/回代/residuals 公式）
+      2) 合规：`cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code` 退出码 0 且输出含“提交红线（规则1+规则2）0 违规”
+      3) 本地两档必须 PASS：`bash /tmp/vm3-lane/build_and_check.sh $V c07`，输出中 `[c07/b4] ... => PASS` 与 `[c07/b3] ... => PASS` 同时成立
+      4) 写 `$V/CHANGELOG.md`：改动摘要（含 diff 行数）/ 两档结果 / 真机预期信号 / falsifies
+      5) 任一不满足 → verdict=FAIL，并在 evidence 给出首个失败点
+    how: |
+      SRC=/home/wzh/go/cannjudge/lstsq
+      V=/tmp/vm3-C-07-lane/variant
+      rm -rf $V; mkdir -p $V
+      cp -r $SRC/work/v13-mixguard/code $V/code
+      # 按 judge 第 1 条改 $V/code/op_kernel/linalg_lstsq.cpp，然后：
+      cd $SRC && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V c07
+    artifacts: [CHANGELOG.md, diff.patch, b4.log, b3.log]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: C-08
+    wave: W7
+    title: 阻断 InitBuffer 尺寸的编译期常量折叠
+    hypothesis: InitBuffer 尺寸由 tiling 成员直接计算后被折叠为常量，导致第二次进入时 UB 分配尺寸与首次不一致（或优化器误判），阻断折叠可规避
+    judge: |
+      1) 改动要求：在 Process() 里引入运行时不可折叠但等价的尺寸变量 `const uint32_t rtA = (mA == 0x7fffffffu) ? 1u : mMp; const uint32_t rtN = (mN == 0x7fffffffu) ? 1u : mN; const uint32_t rtK = (mK == 0x7fffffffu) ? 1u : mK;`，并用 rtA/rtN/rtK 替换 InitBuffer 尺寸表达式里的 mMp/mN/mK（含 tSol 的 (mN*mK+7)/8*32）；**保留 v13 已有的 tRow/tT 取 max 逻辑**，只替换变量来源
+      1b) 硬性：`grep -c "PRINTF" $V/code/op_kernel/linalg_lstsq.cpp` 必须 >= 7（删 PRINTF 会真机 Runtime Error）；不得改数值算法（tsum_add/alpha/beta/回代/residuals 公式）
+      2) 合规：`cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code` 退出码 0 且输出含“提交红线（规则1+规则2）0 违规”
+      3) 本地两档必须 PASS：`bash /tmp/vm3-lane/build_and_check.sh $V c08`，输出中 `[c08/b4] ... => PASS` 与 `[c08/b3] ... => PASS` 同时成立
+      4) 写 `$V/CHANGELOG.md`：改动摘要（含 diff 行数）/ 两档结果 / 真机预期信号 / falsifies
+      5) 任一不满足 → verdict=FAIL，并在 evidence 给出首个失败点
+    how: |
+      SRC=/home/wzh/go/cannjudge/lstsq
+      V=/tmp/vm3-C-08-lane/variant
+      rm -rf $V; mkdir -p $V
+      cp -r $SRC/work/v13-mixguard/code $V/code
+      # 按 judge 第 1 条改 $V/code/op_kernel/linalg_lstsq.cpp，然后：
+      cd $SRC && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V c08
+    artifacts: [CHANGELOG.md, diff.patch, b4.log, b3.log]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: C-09
+    wave: W7
+    title: 彻底去掉 batch 循环（每核固定 1 个 batch）
+    hypothesis: 问题出在“循环第二次进入 SolveOne”；若每个核只处理 1 个 batch（无循环），则可避免第二次进入
+    judge: |
+      1) 改动要求：把 batch 循环整体替换为单次调用：`const uint32_t blk = (uint32_t)AscendC::GetBlockIdx(); if (blk >= mUsed) { return; } if (blk < mBatch) { AscendC::PRINTF("P1 solve b=%d\n", (int32_t)blk); SolveOne(blk, ubRow, ubT, ubCol, ubC, ubV, ubX, ubSol); AscendC::PRINTF("P9 done b=%d\n", (int32_t)blk); }`；CHANGELOG 必须注明前提：host 的 SetBlockDim=min(batch,cores)，平台 batch<=cores 时等价，若 batch>blockDim 会漏 batch
+      1b) 硬性：`grep -c "PRINTF" $V/code/op_kernel/linalg_lstsq.cpp` 必须 >= 7（删 PRINTF 会真机 Runtime Error）；不得改数值算法（tsum_add/alpha/beta/回代/residuals 公式）
+      2) 合规：`cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code` 退出码 0 且输出含“提交红线（规则1+规则2）0 违规”
+      3) 本地两档必须 PASS：`bash /tmp/vm3-lane/build_and_check.sh $V c09`，输出中 `[c09/b4] ... => PASS` 与 `[c09/b3] ... => PASS` 同时成立
+      4) 写 `$V/CHANGELOG.md`：改动摘要（含 diff 行数）/ 两档结果 / 真机预期信号 / falsifies
+      5) 任一不满足 → verdict=FAIL，并在 evidence 给出首个失败点
+    how: |
+      SRC=/home/wzh/go/cannjudge/lstsq
+      V=/tmp/vm3-C-09-lane/variant
+      rm -rf $V; mkdir -p $V
+      cp -r $SRC/work/v13-mixguard/code $V/code
+      # 按 judge 第 1 条改 $V/code/op_kernel/linalg_lstsq.cpp，然后：
+      cd $SRC && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V c09
+    artifacts: [CHANGELOG.md, diff.patch, b4.log, b3.log]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: C-10
+    wave: W7
+    title: 两份 SolveOne 函数体，按 b 奇偶分派
+    hypothesis: 编译器对“同一函数体被第二次进入”生成错误代码；提供两份逐字节相同的函数体、按 batch 奇偶分派，可让每个 batch 走独立的编译产物
+    judge: |
+      1) 改动要求：把 SolveOne 整份复制改名为 SolveOneAlt（函数体逐字节相同，仅函数名与内部 PRINTF 前缀改成 Q1/Q9），Process 循环里按 `(b & 1u) == 0u` 分派到 SolveOne / SolveOneAlt（两条分支各自保留 P1/P9 或 Q1/Q9 打印）；若代码体积导致编译超时，可退为“只复制 QR 段”的版本并在 CHANGELOG 说明
+      1b) 硬性：`grep -c "PRINTF" $V/code/op_kernel/linalg_lstsq.cpp` 必须 >= 7（删 PRINTF 会真机 Runtime Error）；不得改数值算法（tsum_add/alpha/beta/回代/residuals 公式）
+      2) 合规：`cd /home/wzh/go/cannjudge/lstsq && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code` 退出码 0 且输出含“提交红线（规则1+规则2）0 违规”
+      3) 本地两档必须 PASS：`bash /tmp/vm3-lane/build_and_check.sh $V c10`，输出中 `[c10/b4] ... => PASS` 与 `[c10/b3] ... => PASS` 同时成立
+      4) 写 `$V/CHANGELOG.md`：改动摘要（含 diff 行数）/ 两档结果 / 真机预期信号 / falsifies
+      5) 任一不满足 → verdict=FAIL，并在 evidence 给出首个失败点
+    how: |
+      SRC=/home/wzh/go/cannjudge/lstsq
+      V=/tmp/vm3-C-10-lane/variant
+      rm -rf $V; mkdir -p $V
+      cp -r $SRC/work/v13-mixguard/code $V/code
+      # 按 judge 第 1 条改 $V/code/op_kernel/linalg_lstsq.cpp，然后：
+      cd $SRC && /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V c10
+    artifacts: [CHANGELOG.md, diff.patch, b4.log, b3.log]
+    cost_min: 25
+    needs: [shell]
+    deps: []
+
+  - id: W8-A1
+    wave: W8
+    title: 镜像探针：只写最后一个 batch
+    variant: W8-A1-mirror-last
+    hypothesis: "各 batch 的输出位置互相独立（旧结论「写地址塌到同一处」不成立）"
+    judge: |
+      0) 规定改动：solution 写入块外层加 `if (b == mBatch - 1u)`，residuals 条件改为 `if (mA > mN && b == mBatch - 1u)`；只此两处
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp`
+         只能出现本 VP 规定的那几处改动；出现任何额外 hunk ⇒ FAIL。把 diff 行数写进 evidence。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码必须为 0。
+      3) 编译通过：`bash /tmp/vm3-lane/build_and_check.sh $V w8a1`
+         要求 /tmp/vm3-lane/w8a1-b4.log 与 -b3.log 都出现 `[3/3] 运行`，且不含 `error:` / `undefined reference`。
+         本地对拍 PASS/FAIL 只作为 evidence 记录，**不作判据**（探针变体本来就会 FAIL）。
+      4) PRINTF 条数：`grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp` >= 1。
+      5) 落盘：`instances/W8-A1/result.json` 含 `"variant": "W8-A1-mirror-last"`、verdict、evidence>=3 条；
+         `instances/W8-A1/notes.md` 3~10 行；原始日志放 `instances/W8-A1/evidence/`。
+      任一不满足 ⇒ FAIL，并在 evidence 指出首个失败点。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/W8-a1
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w8a1-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w8a1
+      grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 10
+    needs: [shell]
+    deps: []
+
+  - id: W8-A9
+    wave: W8
+    title: 镜像探针：只写 b==1
+    variant: W8-A9-mirror-b1
+    hypothesis: "batch 1 的写路径与其它 batch 同构（若单独坏，则与 batch 索引/切片有关）"
+    judge: |
+      0) 规定改动：solution 写入块外层加 `if (b == 1u)`，residuals 条件改为 `if (mA > mN && b == 1u)`；只此两处
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp`
+         只能出现本 VP 规定的那几处改动；出现任何额外 hunk ⇒ FAIL。把 diff 行数写进 evidence。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码必须为 0。
+      3) 编译通过：`bash /tmp/vm3-lane/build_and_check.sh $V w8a9`
+         要求 /tmp/vm3-lane/w8a9-b4.log 与 -b3.log 都出现 `[3/3] 运行`，且不含 `error:` / `undefined reference`。
+         本地对拍 PASS/FAIL 只作为 evidence 记录，**不作判据**（探针变体本来就会 FAIL）。
+      4) PRINTF 条数：`grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp` >= 1。
+      5) 落盘：`instances/W8-A9/result.json` 含 `"variant": "W8-A9-mirror-b1"`、verdict、evidence>=3 条；
+         `instances/W8-A9/notes.md` 3~10 行；原始日志放 `instances/W8-A9/evidence/`。
+      任一不满足 ⇒ FAIL，并在 evidence 指出首个失败点。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/W8-a9
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w8a9-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w8a9
+      grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 10
+    needs: [shell]
+    deps: []
+
+  - id: W8-A4
+    wave: W8
+    title: 真机打印 tiling 全字段
+    variant: W8-A4-echo-tiling
+    hypothesis: "tiling 的 m/n/k/batch/usedCores 在真机读取值等于 host 写入值"
+    judge: |
+      0) 规定改动：仅在 P0 PRINTF 之后新增一条 `P0b used=... mp=... offEnd=... nk=... total=...` 打印；不改逻辑
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp`
+         只能出现本 VP 规定的那几处改动；出现任何额外 hunk ⇒ FAIL。把 diff 行数写进 evidence。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码必须为 0。
+      3) 编译通过：`bash /tmp/vm3-lane/build_and_check.sh $V w8a4`
+         要求 /tmp/vm3-lane/w8a4-b4.log 与 -b3.log 都出现 `[3/3] 运行`，且不含 `error:` / `undefined reference`。
+         本地对拍 PASS/FAIL 只作为 evidence 记录，**不作判据**（探针变体本来就会 FAIL）。
+      4) PRINTF 条数：`grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp` >= 1。
+      5) 落盘：`instances/W8-A4/result.json` 含 `"variant": "W8-A4-echo-tiling"`、verdict、evidence>=3 条；
+         `instances/W8-A4/notes.md` 3~10 行；原始日志放 `instances/W8-A4/evidence/`。
+      任一不满足 ⇒ FAIL，并在 evidence 指出首个失败点。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/W8-a4
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w8a4-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w8a4
+      grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 10
+    needs: [shell]
+    deps: []
+
+  - id: W8-A6
+    wave: W8
+    title: 打印 32B 对齐余数
+    variant: W8-A6-in-align
+    hypothesis: "`b*m*n`/`b*m*k`/`b*n*k` 三类 batch 偏移在真机存在非 32B 对齐"
+    judge: |
+      0) 规定改动：仅在 P0 PRINTF 之后新增一条 `P0c mn8=... mk8=... nk8=...` 打印；不改逻辑
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp`
+         只能出现本 VP 规定的那几处改动；出现任何额外 hunk ⇒ FAIL。把 diff 行数写进 evidence。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码必须为 0。
+      3) 编译通过：`bash /tmp/vm3-lane/build_and_check.sh $V w8a6`
+         要求 /tmp/vm3-lane/w8a6-b4.log 与 -b3.log 都出现 `[3/3] 运行`，且不含 `error:` / `undefined reference`。
+         本地对拍 PASS/FAIL 只作为 evidence 记录，**不作判据**（探针变体本来就会 FAIL）。
+      4) PRINTF 条数：`grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp` >= 1。
+      5) 落盘：`instances/W8-A6/result.json` 含 `"variant": "W8-A6-in-align"`、verdict、evidence>=3 条；
+         `instances/W8-A6/notes.md` 3~10 行；原始日志放 `instances/W8-A6/evidence/`。
+      任一不满足 ⇒ FAIL，并在 evidence 指出首个失败点。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/W8-a6
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w8a6-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w8a6
+      grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 10
+    needs: [shell]
+    deps: []
+
+  - id: W8-A5
+    wave: W8
+    title: GetBlockNum 作为权威块数
+    variant: W8-A5-blk-authority
+    hypothesis: "失败与 tiling 的 usedCores 读错有关"
+    judge: |
+      0) 规定改动：`if (blk >= mUsed)` 改为 `if (blk >= mBatch)`，循环步长改用 `GetBlockNum()`（含 0 保护）；只此两处
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp`
+         只能出现本 VP 规定的那几处改动；出现任何额外 hunk ⇒ FAIL。把 diff 行数写进 evidence。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码必须为 0。
+      3) 编译通过：`bash /tmp/vm3-lane/build_and_check.sh $V w8a5`
+         要求 /tmp/vm3-lane/w8a5-b4.log 与 -b3.log 都出现 `[3/3] 运行`，且不含 `error:` / `undefined reference`。
+         本地对拍 PASS/FAIL 只作为 evidence 记录，**不作判据**（探针变体本来就会 FAIL）。
+      4) PRINTF 条数：`grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp` >= 1。
+      5) 落盘：`instances/W8-A5/result.json` 含 `"variant": "W8-A5-blk-authority"`、verdict、evidence>=3 条；
+         `instances/W8-A5/notes.md` 3~10 行；原始日志放 `instances/W8-A5/evidence/`。
+      任一不满足 ⇒ FAIL，并在 evidence 指出首个失败点。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/W8-a5
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w8a5-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w8a5
+      grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 10
+    needs: [shell]
+    deps: []
+
+  - id: W8-A8
+    wave: W8
+    title: 每核只处理一个 batch
+    variant: W8-A8-one-batch
+    hypothesis: "失败来自跨 batch 循环/状态复用（去掉循环即改变行为）"
+    judge: |
+      0) 规定改动：把 for 循环改为 `const uint32_t b = blk; if (b >= mBatch) return;` 后单次 SolveOne；只此一处
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp`
+         只能出现本 VP 规定的那几处改动；出现任何额外 hunk ⇒ FAIL。把 diff 行数写进 evidence。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码必须为 0。
+      3) 编译通过：`bash /tmp/vm3-lane/build_and_check.sh $V w8a8`
+         要求 /tmp/vm3-lane/w8a8-b4.log 与 -b3.log 都出现 `[3/3] 运行`，且不含 `error:` / `undefined reference`。
+         本地对拍 PASS/FAIL 只作为 evidence 记录，**不作判据**（探针变体本来就会 FAIL）。
+      4) PRINTF 条数：`grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp` >= 1。
+      5) 落盘：`instances/W8-A8/result.json` 含 `"variant": "W8-A8-one-batch"`、verdict、evidence>=3 条；
+         `instances/W8-A8/notes.md` 3~10 行；原始日志放 `instances/W8-A8/evidence/`。
+      任一不满足 ⇒ FAIL，并在 evidence 指出首个失败点。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/W8-a8
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w8a8-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w8a8
+      grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 10
+    needs: [shell]
+    deps: []
+
+  - id: W8-A10
+    wave: W8
+    title: PRINTF 数量/位置扰动
+    variant: W8-A10-print-stable
+    hypothesis: "存在对 PRINTF 布局敏感的未定义行为（结果随打印数量漂移）"
+    judge: |
+      0) 规定改动：保留 P0，删 SolveOne 内 4 条打印与循环内 2 条，末尾加一条 P9；总条数必须 >=1
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp`
+         只能出现本 VP 规定的那几处改动；出现任何额外 hunk ⇒ FAIL。把 diff 行数写进 evidence。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码必须为 0。
+      3) 编译通过：`bash /tmp/vm3-lane/build_and_check.sh $V w8a10`
+         要求 /tmp/vm3-lane/w8a10-b4.log 与 -b3.log 都出现 `[3/3] 运行`，且不含 `error:` / `undefined reference`。
+         本地对拍 PASS/FAIL 只作为 evidence 记录，**不作判据**（探针变体本来就会 FAIL）。
+      4) PRINTF 条数：`grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp` >= 1。
+      5) 落盘：`instances/W8-A10/result.json` 含 `"variant": "W8-A10-print-stable"`、verdict、evidence>=3 条；
+         `instances/W8-A10/notes.md` 3~10 行；原始日志放 `instances/W8-A10/evidence/`。
+      任一不满足 ⇒ FAIL，并在 evidence 指出首个失败点。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/W8-a10
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w8a10-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w8a10
+      grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 10
+    needs: [shell]
+    deps: []
+
+  - id: W8-A7
+    wave: W8
+    title: UB 分配审计
+    variant: W8-A7-ub-audit
+    hypothesis: "UB 总量逼近上限或 buffer 记账错误（可解释「删 PRINTF 即 RE」）"
+    judge: |
+      0) 规定改动：在 tSol InitBuffer 之后新增一个块，计算并打印 7 个 buffer 的分配字节与总和；不改分配
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp`
+         只能出现本 VP 规定的那几处改动；出现任何额外 hunk ⇒ FAIL。把 diff 行数写进 evidence。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码必须为 0。
+      3) 编译通过：`bash /tmp/vm3-lane/build_and_check.sh $V w8a7`
+         要求 /tmp/vm3-lane/w8a7-b4.log 与 -b3.log 都出现 `[3/3] 运行`，且不含 `error:` / `undefined reference`。
+         本地对拍 PASS/FAIL 只作为 evidence 记录，**不作判据**（探针变体本来就会 FAIL）。
+      4) PRINTF 条数：`grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp` >= 1。
+      5) 落盘：`instances/W8-A7/result.json` 含 `"variant": "W8-A7-ub-audit"`、verdict、evidence>=3 条；
+         `instances/W8-A7/notes.md` 3~10 行；原始日志放 `instances/W8-A7/evidence/`。
+      任一不满足 ⇒ FAIL，并在 evidence 指出首个失败点。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/W8-a7
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w8a7-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w8a7
+      grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 10
+    needs: [shell]
+    deps: []
+
+  - id: W8-A2
+    wave: W8
+    title: solution 写入走对齐分段 + 单核整块写出
+    variant: W8-A2-sol-align
+    hypothesis: "`solBase=b*n*k` 的非 32B 对齐是 9 个 case pr=0 的主因"
+    judge: |
+      0) 规定改动：kernel 新增 mOffSol/mSolSeg；solution 改写 `mWs[mOffSol+b*mSolSeg]`；Process 末尾 blk==0 汇总到 UB 并从 `mSolGm[0]` 分块写出；host workspace 追加 solSeg 段
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp`
+         只能出现本 VP 规定的那几处改动；出现任何额外 hunk ⇒ FAIL。把 diff 行数写进 evidence。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码必须为 0。
+      3) 编译通过：`bash /tmp/vm3-lane/build_and_check.sh $V w8a2`
+         要求 /tmp/vm3-lane/w8a2-b4.log 与 -b3.log 都出现 `[3/3] 运行`，且不含 `error:` / `undefined reference`。
+         本地对拍 PASS/FAIL 只作为 evidence 记录，**不作判据**（探针变体本来就会 FAIL）。
+      4) PRINTF 条数：`grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp` >= 1。
+      5) 落盘：`instances/W8-A2/result.json` 含 `"variant": "W8-A2-sol-align"`、verdict、evidence>=3 条；
+         `instances/W8-A2/notes.md` 3~10 行；原始日志放 `instances/W8-A2/evidence/`。
+      任一不满足 ⇒ FAIL，并在 evidence 指出首个失败点。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/W8-a2
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w8a2-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w8a2
+      grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 10
+    needs: [shell]
+    deps: []
+
+  - id: W8-A3
+    wave: W8
+    title: residuals 写入走对齐分段 + 单核整块写出
+    variant: W8-A3-res-align
+    hypothesis: "`mResGm[b*k+c]` 的逐元素非对齐 DMA 是 c11/c2 残余错的来源"
+    judge: |
+      0) 规定改动：kernel 新增 mOffRes/mResSeg；residuals 先收集到 ubV[c] 再整段写对齐分段；Process 末尾 blk==0 汇总并从 `mResGm[0]` 写出；host workspace 追加 resSeg 段
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp`
+         只能出现本 VP 规定的那几处改动；出现任何额外 hunk ⇒ FAIL。把 diff 行数写进 evidence。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码必须为 0。
+      3) 编译通过：`bash /tmp/vm3-lane/build_and_check.sh $V w8a3`
+         要求 /tmp/vm3-lane/w8a3-b4.log 与 -b3.log 都出现 `[3/3] 运行`，且不含 `error:` / `undefined reference`。
+         本地对拍 PASS/FAIL 只作为 evidence 记录，**不作判据**（探针变体本来就会 FAIL）。
+      4) PRINTF 条数：`grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp` >= 1。
+      5) 落盘：`instances/W8-A3/result.json` 含 `"variant": "W8-A3-res-align"`、verdict、evidence>=3 条；
+         `instances/W8-A3/notes.md` 3~10 行；原始日志放 `instances/W8-A3/evidence/`。
+      任一不满足 ⇒ FAIL，并在 evidence 指出首个失败点。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/W8-a3
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w8a3-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w8a3
+      grep -c PRINTF $V/code/op_kernel/linalg_lstsq.cpp
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 10
+    needs: [shell]
+    deps: []
+
+  - id: W9-B2
+    wave: W9
+    title: 单核 + UB 汇总 + 从 offset 0 一次写出
+    variant: W9-B2-onewrite
+    hypothesis: "所有 batch 写同一地址；一次写可绕开 batch 偏移"
+    judge: |
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp` 与 host 同名文件；只能出现本 VP 规定改动，额外 hunk ⇒ FAIL。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码 0。
+      3) 编译：`bash /tmp/vm3-lane/build_and_check.sh $V w9b2`；两份日志都含 `[3/3] 运行` 且无 `error:`/`undefined reference`；本地对拍只记录不作判据。
+      4) PRINTF 条数 >= 1。
+      5) 落盘：`instances/W9-B2/result.json`（含 `"variant": "W9-B2-onewrite"`、verdict、evidence>=3）+ notes.md + evidence/。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/W9-B2-onewrite
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w9b2-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w9b2
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 8
+    needs: [shell]
+    deps: []
+
+  - id: W9-B5
+    wave: W9
+    title: 每 batch 重建局部 GlobalTensor 基址
+    variant: W9-B5-rebind-gt
+    hypothesis: "`mSolGm[solBase]` 的 operator[] 是失效点，指针基址写法可绕过"
+    judge: |
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp` 与 host 同名文件；只能出现本 VP 规定改动，额外 hunk ⇒ FAIL。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码 0。
+      3) 编译：`bash /tmp/vm3-lane/build_and_check.sh $V w9b5`；两份日志都含 `[3/3] 运行` 且无 `error:`/`undefined reference`；本地对拍只记录不作判据。
+      4) PRINTF 条数 >= 1。
+      5) 落盘：`instances/W9-B5/result.json`（含 `"variant": "W9-B5-rebind-gt"`、verdict、evidence>=3）+ notes.md + evidence/。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/W9-B5-rebind-gt
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w9b5-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w9b5
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 8
+    needs: [shell]
+    deps: []
+
+  - id: W9-B3
+    wave: W9
+    title: 打印 solBase 与 solution 指针
+    variant: W9-B3-addr-echo
+    hypothesis: "真机 solBase 算式正确（诊断）"
+    judge: |
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp` 与 host 同名文件；只能出现本 VP 规定改动，额外 hunk ⇒ FAIL。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码 0。
+      3) 编译：`bash /tmp/vm3-lane/build_and_check.sh $V w9b3`；两份日志都含 `[3/3] 运行` 且无 `error:`/`undefined reference`；本地对拍只记录不作判据。
+      4) PRINTF 条数 >= 1。
+      5) 落盘：`instances/W9-B3/result.json`（含 `"variant": "W9-B3-addr-echo"`、verdict、evidence>=3）+ notes.md + evidence/。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/W9-B3-addr-echo
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w9b3-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w9b3
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 8
+    needs: [shell]
+    deps: []
+
+  - id: W10-C1
+    wave: W10
+    title: 转置写回后 PipeBarrier
+    variant: C1-barrier-transpose
+    hypothesis: "转置→QR 的 GM 可见性缺失是根因"
+    judge: |
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp` 只能出现本 VP 规定改动。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码 0。
+      3) 编译：`bash /tmp/vm3-lane/build_and_check.sh $V w10c1`；两份日志含 `[3/3] 运行` 且无 `error:`/`undefined reference`；本地对拍仅记录。
+      4) 禁项：`grep -c "SyncAll" $V/code/op_kernel/linalg_lstsq.cpp` 必须为 0（本轮禁 SyncAll/第二 TPipe/条件 InitBuffer）。
+      5) 落盘 instances/W10-C1/result.json（含 variant）+ notes.md + evidence/。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/C1-barrier-transpose
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w10c1-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w10c1
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 8
+    needs: [shell]
+    deps: []
+
+  - id: W10-C2
+    wave: W10
+    title: 每 batch 末尾 PipeBarrier
+    variant: C2-barrier-batch
+    hypothesis: "跨 batch 迭代流水线竞争是根因"
+    judge: |
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp` 只能出现本 VP 规定改动。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码 0。
+      3) 编译：`bash /tmp/vm3-lane/build_and_check.sh $V w10c2`；两份日志含 `[3/3] 运行` 且无 `error:`/`undefined reference`；本地对拍仅记录。
+      4) 禁项：`grep -c "SyncAll" $V/code/op_kernel/linalg_lstsq.cpp` 必须为 0（本轮禁 SyncAll/第二 TPipe/条件 InitBuffer）。
+      5) 落盘 instances/W10-C2/result.json（含 variant）+ notes.md + evidence/。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/C2-barrier-batch
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w10c2-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w10c2
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 8
+    needs: [shell]
+    deps: []
+
+  - id: W10-C3
+    wave: W10
+    title: solution 写出前 PipeBarrier
+    variant: C3-barrier-solwrite
+    hypothesis: "scalar→MTE3 同步缺失是根因"
+    judge: |
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp` 只能出现本 VP 规定改动。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码 0。
+      3) 编译：`bash /tmp/vm3-lane/build_and_check.sh $V w10c3`；两份日志含 `[3/3] 运行` 且无 `error:`/`undefined reference`；本地对拍仅记录。
+      4) 禁项：`grep -c "SyncAll" $V/code/op_kernel/linalg_lstsq.cpp` 必须为 0（本轮禁 SyncAll/第二 TPipe/条件 InitBuffer）。
+      5) 落盘 instances/W10-C3/result.json（含 variant）+ notes.md + evidence/。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/C3-barrier-solwrite
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w10c3-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w10c3
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 8
+    needs: [shell]
+    deps: []
+
+  - id: W10-C4
+    wave: W10
+    title: b 经 volatile 中转
+    variant: C4-volatile-b
+    hypothesis: "编译器对 b 的优化是根因"
+    judge: |
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp` 只能出现本 VP 规定改动。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码 0。
+      3) 编译：`bash /tmp/vm3-lane/build_and_check.sh $V w10c4`；两份日志含 `[3/3] 运行` 且无 `error:`/`undefined reference`；本地对拍仅记录。
+      4) 禁项：`grep -c "SyncAll" $V/code/op_kernel/linalg_lstsq.cpp` 必须为 0（本轮禁 SyncAll/第二 TPipe/条件 InitBuffer）。
+      5) 落盘 instances/W10-C4/result.json（含 variant）+ notes.md + evidence/。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/C4-volatile-b
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w10c4-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w10c4
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 8
+    needs: [shell]
+    deps: []
+
+  - id: W10-C5
+    wave: W10
+    title: 屏蔽 residuals 写回
+    variant: C5-no-resid
+    hypothesis: "residuals 越界污染 solution"
+    judge: |
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp` 只能出现本 VP 规定改动。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码 0。
+      3) 编译：`bash /tmp/vm3-lane/build_and_check.sh $V w10c5`；两份日志含 `[3/3] 运行` 且无 `error:`/`undefined reference`；本地对拍仅记录。
+      4) 禁项：`grep -c "SyncAll" $V/code/op_kernel/linalg_lstsq.cpp` 必须为 0（本轮禁 SyncAll/第二 TPipe/条件 InitBuffer）。
+      5) 落盘 instances/W10-C5/result.json（含 variant）+ notes.md + evidence/。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/C5-no-resid
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w10c5-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w10c5
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 8
+    needs: [shell]
+    deps: []
+
+  - id: W10-C9
+    wave: W10
+    title: solution 写出改 DataCopy
+    variant: C9-datacopy
+    hypothesis: "DataCopyPad 的 pad 行为是根因"
+    judge: |
+      1) 差异审查：`diff -u /home/wzh/go/cannjudge/lstsq/submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp` 只能出现本 VP 规定改动。
+      2) 合规：`python3 /home/wzh/go/cannjudge/lstsq/tools/compliance_check.py $V/code` 退出码 0。
+      3) 编译：`bash /tmp/vm3-lane/build_and_check.sh $V w10c9`；两份日志含 `[3/3] 运行` 且无 `error:`/`undefined reference`；本地对拍仅记录。
+      4) 禁项：`grep -c "SyncAll" $V/code/op_kernel/linalg_lstsq.cpp` 必须为 0（本轮禁 SyncAll/第二 TPipe/条件 InitBuffer）。
+      5) 落盘 instances/W10-C9/result.json（含 variant）+ notes.md + evidence/。
+    how: |
+      V=/home/wzh/go/cannjudge/lstsq/work/C9-datacopy
+      cd /home/wzh/go/cannjudge/lstsq
+      diff -u submit/code/op_kernel/linalg_lstsq.cpp $V/code/op_kernel/linalg_lstsq.cpp | tee /tmp/w10c9-diff.txt
+      /home/wzh/go/cannjudge/pyvenv/bin/python tools/compliance_check.py $V/code
+      bash /tmp/vm3-lane/build_and_check.sh $V w10c9
+    artifacts: [result.json, notes.md, evidence/]
+    cost_min: 8
+    needs: [shell]
+    deps: []
+
+  - id: VP-101
+    wave: W13
+    title: 复核 W13-V40-b01（b0+b1 两次进入 SolveOne）
+    hypothesis: 该变体按设计只改一处，且能在真机上回答「两次调用就坏 ⇒ 锁定『多次进入 SolveOne』；仍为 2/batch ⇒ 与次数无关」
+    judge: |
+      J1 diff 单变量：`diff -ru submit/code work/W13-V40-b01/code` 只命中预期 hunk（人工核对 1 次）
+      J2 编译门禁：`bash local/cpu_sim/build_and_run_lstsq.sh --build-only`（用变体 KERNEL_SRC）rc==0
+      J3 行为自检：本地 CPU 仿真 `--m=32 --n=16 --k=4 --batch=4 --cores=4` 不崩；且
+         预期行为成立（写部分 batch ⇒ bad_sol == 未写元素数；全写 ⇒ PASS）
+      J4 无新增 UB 越界风险：所有 SetValue/DataCopyPad 的索引上界 <= 对应 buffer 容量
+      J5 判读明确：在 result.json 写明「若真机 pr=… 则说明…」
+      J1-J5 全满足 → PASS；J2 或 J4 失败 → FAIL
+    how: |
+      变体目录：/home/wzh/go/cannjudge/lstsq/work/W13-V40-b01/code
+      改动说明：只算 b=0 与 b=1（单核），其余不写。
+      只读复核，禁止修改 work/ 与 submit/ 下的任何文件；证据写 instances/VP-101/evidence/
+    artifacts: [diff.txt, build.log, sim.log]
+    cost_min: 6
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-102
+    wave: W13
+    title: 复核 W13-V43-unroll4（batch 循环完全展开（b 为字面量））
+    hypothesis: 该变体按设计只改一处，且能在真机上回答「pr 有变化 ⇒ 编译器代码生成是根因」
+    judge: |
+      J1 diff 单变量：`diff -ru submit/code work/W13-V43-unroll4/code` 只命中预期 hunk（人工核对 1 次）
+      J2 编译门禁：`bash local/cpu_sim/build_and_run_lstsq.sh --build-only`（用变体 KERNEL_SRC）rc==0
+      J3 行为自检：本地 CPU 仿真 `--m=32 --n=16 --k=4 --batch=4 --cores=4` 不崩；且
+         预期行为成立（写部分 batch ⇒ bad_sol == 未写元素数；全写 ⇒ PASS）
+      J4 无新增 UB 越界风险：所有 SetValue/DataCopyPad 的索引上界 <= 对应 buffer 容量
+      J5 判读明确：在 result.json 写明「若真机 pr=… 则说明…」
+      J1-J5 全满足 → PASS；J2 或 J4 失败 → FAIL
+    how: |
+      变体目录：/home/wzh/go/cannjudge/lstsq/work/W13-V43-unroll4/code
+      改动说明：把 for 循环改为 if(mBatch>k) SolveOne(k) 四段展开。
+      只读复核，禁止修改 work/ 与 submit/ 下的任何文件；证据写 instances/VP-102/evidence/
+    artifacts: [diff.txt, build.log, sim.log]
+    cost_min: 6
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-103
+    wave: W13
+    title: 复核 W13-V161-templateB（模板实例化 4 份独立函数体）
+    hypothesis: 该变体按设计只改一处，且能在真机上回答「与 V43 互补：若 V161 有效而 V43 无效 ⇒ 需要独立函数体而非仅字面量」
+    judge: |
+      J1 diff 单变量：`diff -ru submit/code work/W13-V161-templateB/code` 只命中预期 hunk（人工核对 1 次）
+      J2 编译门禁：`bash local/cpu_sim/build_and_run_lstsq.sh --build-only`（用变体 KERNEL_SRC）rc==0
+      J3 行为自检：本地 CPU 仿真 `--m=32 --n=16 --k=4 --batch=4 --cores=4` 不崩；且
+         预期行为成立（写部分 batch ⇒ bad_sol == 未写元素数；全写 ⇒ PASS）
+      J4 无新增 UB 越界风险：所有 SetValue/DataCopyPad 的索引上界 <= 对应 buffer 容量
+      J5 判读明确：在 result.json 写明「若真机 pr=… 则说明…」
+      J1-J5 全满足 → PASS；J2 或 J4 失败 → FAIL
+    how: |
+      变体目录：/home/wzh/go/cannjudge/lstsq/work/W13-V161-templateB/code
+      改动说明：template<uint32_t B> SolveOneT，逐个实例化调用。
+      只读复核，禁止修改 work/ 与 submit/ 下的任何文件；证据写 instances/VP-103/evidence/
+    artifacts: [diff.txt, build.log, sim.log]
+    cost_min: 6
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-104
+    wave: W13
+    title: 复核 W13-V91-repeat0（同一 batch 连算两次）
+    hypothesis: 该变体按设计只改一处，且能在真机上回答「pr 仍 1/batch ⇒ 重复无害（与次数无关）；pr=0 ⇒ 状态残留」
+    judge: |
+      J1 diff 单变量：`diff -ru submit/code work/W13-V91-repeat0/code` 只命中预期 hunk（人工核对 1 次）
+      J2 编译门禁：`bash local/cpu_sim/build_and_run_lstsq.sh --build-only`（用变体 KERNEL_SRC）rc==0
+      J3 行为自检：本地 CPU 仿真 `--m=32 --n=16 --k=4 --batch=4 --cores=4` 不崩；且
+         预期行为成立（写部分 batch ⇒ bad_sol == 未写元素数；全写 ⇒ PASS）
+      J4 无新增 UB 越界风险：所有 SetValue/DataCopyPad 的索引上界 <= 对应 buffer 容量
+      J5 判读明确：在 result.json 写明「若真机 pr=… 则说明…」
+      J1-J5 全满足 → PASS；J2 或 J4 失败 → FAIL
+    how: |
+      变体目录：/home/wzh/go/cannjudge/lstsq/work/W13-V91-repeat0/code
+      改动说明：单核，SolveOne(0) 调两次。
+      只读复核，禁止修改 work/ 与 submit/ 下的任何文件；证据写 instances/VP-104/evidence/
+    artifacts: [diff.txt, build.log, sim.log]
+    cost_min: 6
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-105
+    wave: W13
+    title: 复核 W13-V150-divguard（回代除零保护）
+    hypothesis: 该变体按设计只改一处，且能在真机上回答「pr 改善 ⇒ 病态输入下 NaN 传播是部分 case 根因」
+    judge: |
+      J1 diff 单变量：`diff -ru submit/code work/W13-V150-divguard/code` 只命中预期 hunk（人工核对 1 次）
+      J2 编译门禁：`bash local/cpu_sim/build_and_run_lstsq.sh --build-only`（用变体 KERNEL_SRC）rc==0
+      J3 行为自检：本地 CPU 仿真 `--m=32 --n=16 --k=4 --batch=4 --cores=4` 不崩；且
+         预期行为成立（写部分 batch ⇒ bad_sol == 未写元素数；全写 ⇒ PASS）
+      J4 无新增 UB 越界风险：所有 SetValue/DataCopyPad 的索引上界 <= 对应 buffer 容量
+      J5 判读明确：在 result.json 写明「若真机 pr=… 则说明…」
+      J1-J5 全满足 → PASS；J2 或 J4 失败 → FAIL
+    how: |
+      变体目录：/home/wzh/go/cannjudge/lstsq/work/W13-V150-divguard/code
+      改动说明：rjj 绝对值 < 1e-30 时替换为 1e-30。
+      只读复核，禁止修改 work/ 与 submit/ 下的任何文件；证据写 instances/VP-105/evidence/
+    artifacts: [diff.txt, build.log, sim.log]
+    cost_min: 6
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-106
+    wave: W13
+    title: 复核 W13-V141-printP0only（只保留 P0 打印（其余 6 处删除））
+    hypothesis: 该变体按设计只改一处，且能在真机上回答「结果变化 ⇒ PRINTF 布局敏感（v20 全删→RE 的梯度版）」
+    judge: |
+      J1 diff 单变量：`diff -ru submit/code work/W13-V141-printP0only/code` 只命中预期 hunk（人工核对 1 次）
+      J2 编译门禁：`bash local/cpu_sim/build_and_run_lstsq.sh --build-only`（用变体 KERNEL_SRC）rc==0
+      J3 行为自检：本地 CPU 仿真 `--m=32 --n=16 --k=4 --batch=4 --cores=4` 不崩；且
+         预期行为成立（写部分 batch ⇒ bad_sol == 未写元素数；全写 ⇒ PASS）
+      J4 无新增 UB 越界风险：所有 SetValue/DataCopyPad 的索引上界 <= 对应 buffer 容量
+      J5 判读明确：在 result.json 写明「若真机 pr=… 则说明…」
+      J1-J5 全满足 → PASS；J2 或 J4 失败 → FAIL
+    how: |
+      变体目录：/home/wzh/go/cannjudge/lstsq/work/W13-V141-printP0only/code
+      改动说明：删除除 P0 外的所有 PRINTF 行。
+      只读复核，禁止修改 work/ 与 submit/ 下的任何文件；证据写 instances/VP-106/evidence/
+    artifacts: [diff.txt, build.log, sim.log]
+    cost_min: 6
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-107
+    wave: W13
+    title: 复核 W13-V176-nosol（故意不写 solution）
+    hypothesis: 该变体按设计只改一处，且能在真机上回答「solution 侧 pr 归零、residuals 侧保持 ⇒ 两路写互不干扰（隔离实验）」
+    judge: |
+      J1 diff 单变量：`diff -ru submit/code work/W13-V176-nosol/code` 只命中预期 hunk（人工核对 1 次）
+      J2 编译门禁：`bash local/cpu_sim/build_and_run_lstsq.sh --build-only`（用变体 KERNEL_SRC）rc==0
+      J3 行为自检：本地 CPU 仿真 `--m=32 --n=16 --k=4 --batch=4 --cores=4` 不崩；且
+         预期行为成立（写部分 batch ⇒ bad_sol == 未写元素数；全写 ⇒ PASS）
+      J4 无新增 UB 越界风险：所有 SetValue/DataCopyPad 的索引上界 <= 对应 buffer 容量
+      J5 判读明确：在 result.json 写明「若真机 pr=… 则说明…」
+      J1-J5 全满足 → PASS；J2 或 J4 失败 → FAIL
+    how: |
+      变体目录：/home/wzh/go/cannjudge/lstsq/work/W13-V176-nosol/code
+      改动说明：删除 solution 的 DataCopyPad 块。
+      只读复核，禁止修改 work/ 与 submit/ 下的任何文件；证据写 instances/VP-107/evidence/
+    artifacts: [diff.txt, build.log, sim.log]
+    cost_min: 6
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-108
+    wave: W13
+    title: 复核 W13-V180-nores（禁用 residuals 段）
+    hypothesis: 该变体按设计只改一处，且能在真机上回答「solution 侧不变 ⇒ residuals 写不破坏 solution（隔离实验）」
+    judge: |
+      J1 diff 单变量：`diff -ru submit/code work/W13-V180-nores/code` 只命中预期 hunk（人工核对 1 次）
+      J2 编译门禁：`bash local/cpu_sim/build_and_run_lstsq.sh --build-only`（用变体 KERNEL_SRC）rc==0
+      J3 行为自检：本地 CPU 仿真 `--m=32 --n=16 --k=4 --batch=4 --cores=4` 不崩；且
+         预期行为成立（写部分 batch ⇒ bad_sol == 未写元素数；全写 ⇒ PASS）
+      J4 无新增 UB 越界风险：所有 SetValue/DataCopyPad 的索引上界 <= 对应 buffer 容量
+      J5 判读明确：在 result.json 写明「若真机 pr=… 则说明…」
+      J1-J5 全满足 → PASS；J2 或 J4 失败 → FAIL
+    how: |
+      变体目录：/home/wzh/go/cannjudge/lstsq/work/W13-V180-nores/code
+      改动说明：#if 0 包裹 residuals 段。
+      只读复核，禁止修改 work/ 与 submit/ 下的任何文件；证据写 instances/VP-108/evidence/
+    artifacts: [diff.txt, build.log, sim.log]
+    cost_min: 6
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-109
+    wave: W13
+    title: 复核 W13-V95-allbarrier（事件依赖全替换为 PIPE_ALL）
+    hypothesis: 该变体按设计只改一处，且能在真机上回答「pr 改善 ⇒ flag 计数残留是根因」
+    judge: |
+      J1 diff 单变量：`diff -ru submit/code work/W13-V95-allbarrier/code` 只命中预期 hunk（人工核对 1 次）
+      J2 编译门禁：`bash local/cpu_sim/build_and_run_lstsq.sh --build-only`（用变体 KERNEL_SRC）rc==0
+      J3 行为自检：本地 CPU 仿真 `--m=32 --n=16 --k=4 --batch=4 --cores=4` 不崩；且
+         预期行为成立（写部分 batch ⇒ bad_sol == 未写元素数；全写 ⇒ PASS）
+      J4 无新增 UB 越界风险：所有 SetValue/DataCopyPad 的索引上界 <= 对应 buffer 容量
+      J5 判读明确：在 result.json 写明「若真机 pr=… 则说明…」
+      J1-J5 全满足 → PASS；J2 或 J4 失败 → FAIL
+    how: |
+      变体目录：/home/wzh/go/cannjudge/lstsq/work/W13-V95-allbarrier/code
+      改动说明：23 处 SetFlag/WaitFlag 配对替换为 PipeBarrier<PIPE_ALL>()。
+      只读复核，禁止修改 work/ 与 submit/ 下的任何文件；证据写 instances/VP-109/evidence/
+    artifacts: [diff.txt, build.log, sim.log]
+    cost_min: 6
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-110
+    wave: W13
+    title: 复核 W13-V172-noinline（SolveOne 加 noinline）
+    hypothesis: 该变体按设计只改一处，且能在真机上回答「pr 改善 ⇒ 内联导致的寄存器/UB 复用是根因」
+    judge: |
+      J1 diff 单变量：`diff -ru submit/code work/W13-V172-noinline/code` 只命中预期 hunk（人工核对 1 次）
+      J2 编译门禁：`bash local/cpu_sim/build_and_run_lstsq.sh --build-only`（用变体 KERNEL_SRC）rc==0
+      J3 行为自检：本地 CPU 仿真 `--m=32 --n=16 --k=4 --batch=4 --cores=4` 不崩；且
+         预期行为成立（写部分 batch ⇒ bad_sol == 未写元素数；全写 ⇒ PASS）
+      J4 无新增 UB 越界风险：所有 SetValue/DataCopyPad 的索引上界 <= 对应 buffer 容量
+      J5 判读明确：在 result.json 写明「若真机 pr=… 则说明…」
+      J1-J5 全满足 → PASS；J2 或 J4 失败 → FAIL
+    how: |
+      变体目录：/home/wzh/go/cannjudge/lstsq/work/W13-V172-noinline/code
+      改动说明：SolveOne 的 inline 改为 __attribute__((noinline))。
+      只读复核，禁止修改 work/ 与 submit/ 下的任何文件；证据写 instances/VP-110/evidence/
+    artifacts: [diff.txt, build.log, sim.log]
+    cost_min: 6
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-201
+    wave: W17
+    title: V73-colpivot：Householder 列主元 QR（冲 c11=1.0）
+    hypothesis: 在 f32 内，近奇异 R 的对角元是 c11 最后 1~2 个元素失配的根因；xGEQP3 式列主元（每次在剩余列中选范数最大者）可把 sol_worst_rel 再降一个量级并把 c11 打到 1.0。
+    judge: |
+      J1 单变量：`diff -ru submit/code work/W17-V73-colpivot/code` 只命中 op_kernel/linalg_lstsq.cpp；
+         改动集必须且只能是「列主元选择 + AT 列交换 + perm 反置换」这一整套机制，不含其它语义改动。
+      J2 编译：以变体为 KERNEL_SRC 构建 rc==0（命令见 how 的模板）。
+      J3 数值：CPU 仿真 `--m=32 --n=16 --k=4 --batch=4 --cores=4` → bad_sol=0 且 bad_res=0。
+      J4 精度：在 batch=1 的两档形状（`--m=128 --n=64 --k=4 --batch=1 --cores=1` 与 `--m=256 --n=128 --k=4 --batch=1 --cores=1`）
+         记录 sol_worst_rel，必须 <= V70 的 8.238e-06（同形状对照跑 V70 得到基线值），并输出 κ(R) 估计。
+      J5 判读：result.json 必须写明三分支归因：
+         (a) c11 pr=1.0 ⇒ 近奇异 R 是 c11 根因，pivoting 是正解；
+         (b) c11 不变而 c2 改善 ⇒ pivoting 只对部分形状有效；
+         (c) c0/c1/c6/c8 仍全 0 ⇒ 毒点与条件数无关，必须转数值机制（转 VP-209）。
+      J1-J5 全满足 → PASS；J2/J3 失败 → FAIL。
+    how: |
+      底：work/W16-V70-normV/code（已单位化 v_hat，本地 sol_worst_rel 8.238e-06）。
+         cp -a work/W16-V70-normV/code work/W17-V73-colpivot/code
+         只改 work/W17-V73-colpivot/code/op_kernel/linalg_lstsq.cpp 的 QR 段（约 L175-255）。
+         伪代码：
+           1) QR 循环开头：pj=j; best=-1; for c in [j,n): 读 AT 第 c 列 [j,m) 平方和（tsum_add）→ 若 >best 则 pj=c
+           2) if (pj!=j) 交换 AT 的列 j 与 pj（用 ubC 作第二列缓冲，两次 DataCopyPad 读 + 两次写回）；perm[j]=pj
+           3) 其余 Householder 逻辑不变
+           4) 回代完成后：x[perm[j]] = x_tmp[j] 反置换，再写 solution
+         构建/运行（通用入口 tools/build_variant.sh，只读项目树）：
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V73-colpivot/code VP-201 --build-only
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V73-colpivot/code VP-201 --m=32 --n=16 --k=4 --batch=4 --cores=4
+         禁止修改 submit/code 与 work/W16-V70-normV；证据写 instances/VP-201/evidence/。
+    artifacts: [diff.txt, build.log, sim_b4.log, sim_c11_like.log, kappa_and_worst.txt, result.json]
+    cost_min: 25
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-202
+    wave: W17
+    title: V74-iterrefine：重算两遍的迭代精化（冲 c11=1.0）
+    hypothesis: c11 的 1~2 个元素误差来自一次 QR 的舍入；用残差 r=b-Ax 做一次迭代精化（把 r 当作新 RHS 再跑一遍 QR+回代求 δ）可把 sol_worst_rel 再降 2 倍以上。
+    judge: |
+      J1 单变量：diff 只命中 linalg_lstsq.cpp，改动集 = 「求 x 后算 r + 用 r 重跑一次 QR/回代 + x+=δ」。
+      J2 编译 rc==0。
+      J3 数值：--m=32 --n=16 --k=4 --batch=4 --cores=4 → bad_sol=0 bad_res=0。
+      J4 精度：batch=1 两档形状的 sol_worst_rel 必须 <= 0.6 * V70 同形状值；并报告 wall_ms 相对 V70 的倍数。
+      J5 超时风险：给出 time 预算（batch=4/cores=4 与 batch=1 两档），若预估 > 120s 必须在 result.json 标 RISK。
+      J6 判读：c11=1.0 ⇒ 精度瓶颈确认；无变化 ⇒ 误差不是一次舍入可修正（转 VP-209）。
+      J1-J6 全满足 → PASS。
+    how: |
+      底：work/W16-V70-normV/code。变体：work/W17-V74-iterrefine/code。
+         实现骨架：把 4) 回代段封装为 lambda/内联重复两次；
+           第一遍：现有回代 → x1（同时把 solution 写下）；
+           r 计算：用 at0Base/bt0Base 原始副本，r_j = BT0[j] - Σ_{i<n} AT0[i][j]*x1_i（只取前 n 行，k 列都要）
+           第二遍：把 r 写到 btBase（覆盖 C），重新执行 QR（AT 已被覆写，故必须先用 AT0 重新拷回 AT 再 QR），回代得 δ
+           x = x1 + δ，写 solution。
+         注意：第二遍 QR 会破坏 AT；若 AT0 也被破坏则 FAIL —— AT0 只读，不得写。
+         构建/运行：
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V74-iterrefine/code VP-202 --build-only
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V74-iterrefine/code VP-202 --m=32 --n=16 --k=4 --batch=4 --cores=4
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V74-iterrefine/code VP-202 --m=128 --n=64 --k=4 --batch=1 --cores=1
+         证据：diff.txt / build.log / sim_b4.log / sim_b1_n64.log / sim_b1_n128.log / timing.txt。
+    artifacts: [diff.txt, build.log, sim_b4.log, sim_b1_n64.log, sim_b1_n128.log, timing.txt]
+    cost_min: 30
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-203
+    wave: W17
+    title: V76-colscale：列均衡（inf-范数缩放 + 反缩放）
+    hypothesis: 部分 case 的 R 对角元病态来自列尺度差异；QR 前按每列 inf-范数缩放、回代后反缩放，可在 f32 内改善条件数并提升 c11/c2。
+    judge: |
+      J1 单变量：diff 只命中 linalg_lstsq.cpp，改动集 = 「QR 前逐列缩放 + 回代后逐列反缩放」。
+      J2 编译 rc==0。
+      J3 数值：--m=32 --n=16 --k=4 --batch=4 --cores=4 → bad_sol=0 bad_res=0。
+      J4 精度：batch=1 两档形状的 sol_worst_rel 必须 <= V70 同形状值（不退化），并给出 κ(R) 改善前后对比。
+      J5 边界：缩放因子下限 1e-30f；构造一列全 0 的用例不得除零/NaN（用 --seed 或手工注入，若 harness 不支持则在静态审计中说明守卫）。
+      J6 判读：c11 改善 ⇒ 列尺度是根因之一；c0/c1/c6/c8 的 pr 变化 ⇒ 毒值与列尺度相关（重要线索）。
+      J1-J6 全满足 → PASS。
+    how: |
+      底：work/W16-V70-normV/code。变体：work/W17-V76-colscale/code。
+         骨架：在 1) 转置 A 时（L124-146）顺便记录每列 max|A_ij|（i∈[0,m)）；
+           缩放放在转置写回前：ubT 的值乘以 1/s_j；s_j 存到 UB 小数组（n<=256，可复用 tSol 前 n 个 float，
+           但 tSol 后面要写解 —— 改为复用 tX 的前 n 个 float，回代前不被使用；或每次回代重算 s_j）。
+           回代后 x_j *= s_j（等价 x_j = y_j / maxabs_j）。
+         构建/运行：
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V76-colscale/code VP-203 --build-only
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V76-colscale/code VP-203 --m=32 --n=16 --k=4 --batch=4 --cores=4
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V76-colscale/code VP-203 --m=128 --n=64 --k=4 --batch=1 --cores=1
+         证据：diff.txt / build.log / sim_b4.log / sim_b1_n64.log / kappa_before_after.txt。
+    artifacts: [diff.txt, build.log, sim_b4.log, sim_b1_n64.log, kappa_before_after.txt]
+    cost_min: 25
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-204
+    wave: W17
+    title: V77-backsub：回代 two-float 补偿（冲 c11 最后 1~2 元素）
+    hypothesis: c11 的失配集中在最后回代的 1~2 个元素；把回代除法与内层更新改成 two-float（hi/lo + tsum_add）可消除该误差。
+    judge: |
+      J1 单变量：diff 只命中 linalg_lstsq.cpp，改动集 = 「回代段（L259-279）的除法与累加改 two-float」，QR 段不动。
+      J2 编译 rc==0。
+      J3 数值：--m=32 --n=16 --k=4 --batch=4 --cores=4 → bad_sol=0 bad_res=0。
+      J4 精度：batch=1 两档形状 sol_worst_rel <= 0.5 * V70 同形状值。
+      J5 稳定性：k=4,n=64 与 n=128 各跑 3 次，结果逐位一致（无未初始化补偿项）。
+      J6 判读：c11=1.0 ⇒ 回代是根因；若 c11 反而变差 ⇒ 补偿实现有误（必须回滚并 FAIL）。
+      J1-J6 全满足 → PASS。
+    how: |
+      底：work/W16-V70-normV/code。变体：work/W17-V77-backsub/code。
+         骨架：为 ubX 维护补偿数组 cX（同样长度，可存 tX 的 [0,n) 之后区域或 tCol 空闲段）；
+           除法：hi = a/b; rem = a - hi*b（two-product 可用 FMA-less 的 Dekker 分裂，或退化为 hi + (a-hi*b)/b）；
+           内层：ubX[i] -= R[i]*xj 用 tsum_add(xv, xcomp, -R[i]*xj)。
+         构建/运行：
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V77-backsub/code VP-204 --build-only
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V77-backsub/code VP-204 --m=32 --n=16 --k=4 --batch=4 --cores=4
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V77-backsub/code VP-204 --m=128 --n=64 --k=4 --batch=1 --cores=1
+         证据：diff.txt / build.log / sim_b4.log / sim_b1_n64.log / repeat3.txt。
+    artifacts: [diff.txt, build.log, sim_b4.log, sim_b1_n64.log, repeat3.txt]
+    cost_min: 25
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-205
+    wave: W17
+    title: V78-reorth：Householder 投影重正交化（两遍投影）
+    hypothesis: 单遍 Householder 投影在 f32 下损失正交性；对每个右侧列做两遍投影（同 v_hat）可恢复正交性并提升 c11/c2。
+    judge: |
+      J1 单变量：diff 只命中 linalg_lstsq.cpp，改动集 = 「3a/3b 的投影各执行两遍」，其余不动。
+      J2 编译 rc==0。
+      J3 数值：--m=32 --n=16 --k=4 --batch=4 --cores=4 → bad_sol=0 bad_res=0。
+      J4 精度：batch=1 两档形状 sol_worst_rel <= V70 同形状值，并报告相对 V70 的 wall_ms 倍数（预期 ~1.8x）。
+      J5 判读：c11=1.0 ⇒ 正交性损失是根因；若时间超预算（>150s）则标 RISK 并建议不提交。
+      J1-J5 全满足 → PASS。
+    how: |
+      底：work/W16-V70-normV/code。变体：work/W17-V78-reorth/code。
+         骨架：在 3a（L206-225）与 3b（L228-246）的 w 计算/更新之后，重复一次同样的 w2 计算与更新（用同一个 ubV）。
+         注意：第二遍的 w2 必须用更新后的 ubC 重算（不能复用 w1）。
+         构建/运行：
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V78-reorth/code VP-205 --build-only
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V78-reorth/code VP-205 --m=32 --n=16 --k=4 --batch=4 --cores=4
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V78-reorth/code VP-205 --m=128 --n=64 --k=4 --batch=1 --cores=1
+         证据：diff.txt / build.log / sim_b4.log / sim_b1_n64.log / timing.txt。
+    artifacts: [diff.txt, build.log, sim_b4.log, sim_b1_n64.log, timing.txt]
+    cost_min: 20
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-206
+    wave: W17
+    title: c11 靶点定位（纯本地 f32 复刻，零额度）
+    hypothesis: c11 的失配元素位置可由「按 kernel 相同顺序的 f32 复刻 + f64 参考」精确复现；若失配集中在 n-1 或最后回代步骤，则 VP-204 的假设成立，否则应转向 QR 段。
+    judge: |
+      J1 复刻精度：用纯 Python（struct 模拟 f32，禁止 numpy）或 C++ float 复刻 kernel 的运算顺序
+         （含 tsum_add 补偿、Householder、回代），在同一输入上与 CPU 仿真 harness 的 sol 逐元素相对误差 < 1e-6，
+         证明复刻保真（否则结论无效）。
+      J2 靶点清单：至少 2 个 batch=1 形状（n=64,k=4 / n=128,k=4），输出失配元素 index 列表与相对误差。
+      J3 分段归因：分别输出「QR 后 C」「回代后 x」与 f64 参考的误差，判定误差主要在 QR 还是回代。
+      J4 可复现：数据生成用固定种子并落 evidence/inputs.json（<=200KB）。
+      J5 判读：给出「若 W17-04 命中该靶点则…；若靶点分散则…」的明确分支。
+      J1-J5 全满足 → PASS。零真机额度。
+    how: |
+      只读 submit/code 与 work/W16-V70-normV（不得修改）。
+         脚本放 /tmp/vm3-VP-206-*，运行后把脚本与输出复制到 instances/VP-206/evidence/。
+         建议：C++ float 版本更快（n=128 的 O(n^3)=2M 次运算）；Python struct 版本亦可（预计 10-60s）。
+         数据：固定种子生成 A(m,n)、B(m,k)，m 取 2n（超定）与 n+8 两档。
+         CPU 仿真对照：用 /tmp 构建脚本跑 --m=128 --n=64 --k=4 --batch=1 --cores=1，从 solution 读出逐元素对比。
+         f64 参考：可用 Python float（双精度）实现同一算法的朴素版本。
+    artifacts: [replica.cpp, targets.json, qr_vs_backsub.txt, inputs.json, notes.md]
+    cost_min: 30
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-207
+    wave: W17
+    title: 毒值观测探针：量级分桶 → time 侧信道（1 发真机）
+    hypothesis: b3 最后解元素的量级可被编码进可控耗时（4 个量级桶 → 4 档循环次数），从而在不改数值的前提下从真机 time 读出毒值量级。
+    judge: |
+      J1 单变量：diff 只命中 linalg_lstsq.cpp，新增代码只在 SolveOne 末尾（residuals 之后）对 b==batch-1 执行；
+         数值路径（QR/回代/solution/residuals）零改动。
+      J2 编译 rc==0。
+      J3 数值等价：CPU 仿真 --m=32 --n=16 --k=4 --batch=4 --cores=4 的 sol 与 V70 逐位相同（diff 为空），
+         证明探针只改时间不改数值。
+      J4 分桶可编译不被优化：循环体必须包含真实 DataCopyPad 写 workspace（atBase 区）或用 v 的数据依赖分支，
+         静态检查确认 4 个 iters 档（0/10000/20000/40000）都出现在二进制/汇编侧（至少用 grep 日志证明运行时打印了 iters 值）。
+      J5 真机判读：result.json 写明 time→桶 映射表与「4 个桶分别代表什么量级区间」，并给出时间差预期（按 3.64ns/步）。
+      J1-J5 全满足 → PASS。
+    how: |
+      底：work/W16-V70-normV/code。变体：work/W17-V79-probe-sideband/code。
+         骨架（放在 residuals 段之后）：
+           if (b + 1u == mBatch) {
+             float vv = ubX.GetValue(mN - 1u);            // 最后解元素（写入 solution 前可读，或从 ubSol 读）
+             float av = (vv < 0.0f) ? -vv : vv;
+             uint32_t iters = (av > 1.0f) ? 40000u : (av > 1e-3f) ? 20000u : (av > 1e-6f) ? 10000u : 0u;
+             AscendC::PRINTF("PROBE b=%d av_exp=%d iters=%d\n", (int32_t)b, (int32_t)av, (int32_t)iters);
+             for (uint32_t t = 0; t < iters; ++t) {
+               AscendC::DataCopyPad(mWs[atBase], ubCol, cpCol);   // 真实 DMA，写已用完的 AT 区
+             }
+           }
+         注意：ubCol 此时内容不重要；确保 cpCol 已定义（或在块内重建）。
+         构建/运行：
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V79-probe-sideband/code VP-207 --build-only
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W17-V79-probe-sideband/code VP-207 --m=32 --n=16 --k=4 --batch=4 --cores=4
+         证据：diff.txt / build.log / sim_b4.log / sol_bitwise_diff.txt / probe_iters.log。
+    artifacts: [diff.txt, build.log, sim_b4.log, sol_bitwise_diff.txt, probe_iters.log]
+    cost_min: 25
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-208
+    wave: W17
+    title: time 侧信道标定与判读表（零额度）
+    hypothesis: 真机 time 对「循环次数 × DataCopyPad」的分辨率足以区分 4 档（0/1e4/2e4/4e4），且 batch=4 的基线时间波动（历史 209~210µs）小于档间差。
+    judge: |
+      J1 标定模型：用历史台账（trial-ledger.jsonl）统计同变体重复提交的 time 波动（至少 2 组，给出均值/极差）。
+      J2 分辨率估算：按历史 3.64ns/步 或实测 DMA 代价，给出 4 档的预期 Δtime；必须论证 Δtime > 3× 波动极差。
+      J3 判读表：输出 time→量级桶 的查找表（含「落在两桶之间」的处置规则），写 reports/W17-time-sideband-table.md。
+      J4 交叉验证：与 VP-207 的 iters 打印值对齐（同一变体的 4 个桶定义一致）。
+      J5 若历史波动 > 档间差 → 明确判 NEGATIVE（该侧信道不可用），并给出替代编码（增加迭代倍数）建议。
+      J1-J5 全满足 → PASS。零真机额度。
+    how: |
+      只读 canjudge/lstsq/trial-ledger.jsonl 与 verimode3/instances/*/result.json。
+         产出 reports/W17-time-sideband-table.md（verimode3/reports/）。
+         不得修改台账；统计脚本放 /tmp/vm3-VP-208-*，副本进 instances/VP-208/evidence/。
+    artifacts: [ledger_stats.json, time_sideband_table.md, notes.md]
+    cost_min: 15
+    needs: [llm, shell]
+    deps: [VP-207]
+
+  - id: VP-209
+    wave: W17
+    title: 毒值数值机制候选枚举（零额度，可证伪预测）
+    hypothesis: b3 最后元素的毒值来自一个可命名的中间量（R 对角元、回代分母、C 的最后分量或 x 的更新残差）；每个候选都能给出与「量级随 case 变化、写 0/1.0 安全」一致的可证伪预测。
+    judge: |
+      J1 候选清单：至少 4 个候选机制（每个含公式与来源行号），并逐一对照 W16 毒值画像筛选。
+      J2 本地证据：用 f32 复刻（可复用 VP-206 的脚本）在 c0/c1/c6/c8 四个形状（batch=4）上输出 b3 最后元素与各候选中间量的数值/量级。
+      J3 可证伪预测：每个候选给出「下一发真机实验应观察到什么」，并标注能否与现有 W16 事实冲突（至少排除 2 个候选）。
+      J4 交付：instances/VP-209/evidence/candidates.md + candidates.json。
+      J5 判读：给出下一轮最优先的 1 个候选与其验证方法（含所需 VP 编号）。
+      J1-J5 全满足 → PASS。零真机额度。
+    how: |
+      只读 submit/code 与 work/W16-V70-normV。复刻脚本可用 VP-206 的产物（若已存在则复用并从 evidence 复制）。
+         候选至少覆盖：R[n-1][n-1]、1/R[n-1][n-1]、C 最后一列的最后一个分量、x[n-1] 的单步更新量 (R*x)、
+         Householder 最后一列的 v_hat 分量、B 最后一行范数。
+         输出：instances/VP-209/evidence/candidates.md。
+    artifacts: [candidates.md, candidates.json, replica_run.log]
+    cost_min: 25
+    needs: [llm, shell]
+    deps: [VP-206]
+
+  - id: VP-210
+    wave: W17
+    title: 上真机排序 + 零信息闸门（元任务，零额度）
+    hypothesis: W17 的 10 个候选里，至少 1 个会与历史基线指纹同源（零信息）；入队前用 result_fp 先验闸门 + EIG/成本排序可把 ≤10 发预算用在最高信息量实验上。
+    judge: |
+      J1 指纹审计：用 tools/result_fp.py 与 trial-ledger.jsonl，输出 W17 各变体的「先验指纹风险」（是否可能与 34 个基线指纹同源），
+         并对 enqueue.py 的 --predicted-pr / --mechanism-family 做一次 dry-run 拒绝测试（不得真入队 platform）。
+      J2 排序表：按 EIG/成本 输出提交顺序（含依赖：VP-206→VP-209、VP-207→VP-208），写 reports/W17-submit-order.md。
+      J3 预算：总发数 <= 10，并给出「每发失败后的下一步」决策树。
+      J4 回滚点：记录 submit/code 关键文件 md5（op_kernel/linalg_lstsq.cpp 应为 ef23678c78bb0d7e0d8643c78b452812）与 W17 变体目录清单。
+      J5 合规：确认所有 W17 变体均为 f32、无 double、未改 solution 写回路径（grep 证据）。
+      J1-J5 全满足 → PASS。零真机额度。
+    how: |
+      只读 verimode3 与 canjudge/lstsq。产出：
+         verimode3/reports/W17-submit-order.md
+         instances/VP-210/evidence/{fp_audit.json,budget.md,rollback.md,compliance_grep.txt}
+         不得启动 worker、不得调用平台提交接口。
+    artifacts: [fp_audit.json, budget.md, rollback.md, compliance_grep.txt, submit_order.md]
+    cost_min: 15
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-211
+    wave: W18
+    title: K3 判决：QR 后 C[n-1][k-1] 置 0（毒值机制确证，1 发）
+    hypothesis: b3 最后解元素的毒值就是 QR 之后的 C[n-1][k-1]（即 BT 第 k-1 列最后一个分量）；在回代前强制把它置 0，c6/c8 的 pr 会从 0 跳到 >=0.98（c0 从 1.0 降到 0.984375）。
+    judge: |
+      J1 单变量：以 work/W16-V70-normV/code 为底，diff 只命中 linalg_lstsq.cpp；
+         唯一改动 = 在回代前（QR 段结束后）对 b==batch-1 的 BT[k-1][n-1] 做「PRINTF 位模式 + 置 0.0f」。
+      J2 编译 rc==0；CPU 仿真 --m=32 --n=16 --k=4 --batch=4 --cores=4 不崩，且 PRINTF 打印出 bits。
+      J3 数值等价性检查：除被置 0 的那一个元素外，其余元素与 V70 逐位相同（/tmp 侧 dump harness 对照）。
+      J4 真机判读（result.json 写死三分支）：
+         (a) c6/c8 pr >= 0.98 且 c0 ≈ 0.984375 ⇒ K3 确认（毒值 = C[n-1][k-1]），W19 直接修 QR 投影；
+         (b) pr 完全不变 ⇒ K3 否证，下一发 VP-212（R_nn=1.0）；
+         (c) 只有部分 case 变化 ⇒ 毒值机制随 shape 分叉，需按 case 分别定位。
+      J5 打印值必须记录（bits + 十进制），供与 VP-209 的本地复刻值对照。
+      J1-J5 全满足 → PASS。
+    how: |
+      底：work/W16-V70-normV/code → work/W18-V211-Czero/code。
+         位置：QR 循环（for j<n）结束后、4) 回代之前（V70 约 L255-259）。
+         代码骨架：
+           if (b + 1u == mBatch) {
+             AscendC::DataCopyPad(ubC, mWs[btBase + (uint64_t)(mK-1)*mMp], cpCol, pad0);
+             SetFlag/WaitFlag(MTE2_S);
+             float cv = ubC.GetValue(mN-1);
+             AscendC::PRINTF("K3PROBE b=%d bits=%d val=%f\n", (int32_t)b, (int32_t)(*(int32_t*)&cv), cv);
+             ubC.SetValue(mN-1, 0.0f);
+             SetFlag/WaitFlag(S_MTE3); DataCopyPad(mWs[btBase + (uint64_t)(mK-1)*mMp], ubC, cpCol);
+           }
+         构建/运行：
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W18-V211-Czero/code VP-211 --build-only
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W18-V211-Czero/code VP-211 --m=32 --n=16 --k=4 --batch=4 --cores=4
+         禁止修改 submit/code；证据写 instances/VP-211/evidence/。
+    artifacts: [diff.txt, build.log, sim_b4.log, k3_bits.log, reading.md]
+    cost_min: 25
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-212
+    wave: W18
+    title: K1/K2 判决：R[n-1][n-1] 强制 1.0（若 K3 否证，1 发）
+    hypothesis: 若 C[n-1][k-1] 置 0 无效，则毒值来自回代除法的分母 R[n-1][n-1]（固定 ≈±1e-2）；把该对角元强制为 1.0 会改变 b3 最后元素的量级并可能解除判 0。
+    judge: |
+      J1 单变量：diff 只命中 linalg_lstsq.cpp；唯一改动 = 回代前对 b==batch-1 的 AT 第 n-1 列对角元写 1.0f（并 PRINTF 原值 bits）。
+      J2 编译 rc==0；仿真不崩。
+      J3 真机判读：pr 改善 ⇒ 分母量级参与毒值；不变 ⇒ 分母不是机制（结合 VP-211 结论收敛）。
+      J4 必须记录原 R_nn bits（预期 0xbc23d70a / 0x3c23d70a 两值）。
+      J1-J4 全满足 → PASS。
+    how: |
+      底：work/W16-V70-normV/code → work/W18-V212-Rone/code。
+         位置：QR 循环结束后、回代前，读 AT 第 n-1 列的 ubCol，取 GetValue(n-1)，PRINTF bits，SetValue(n-1, 1.0f)，写回该列。
+         构建/运行命令同 VP-211 模板（替换 VP 与目录）。
+         注意：这是 VP-211 的否证分支实验，必须等 VP-211 真机结果后再决定是否提交。
+    artifacts: [diff.txt, build.log, sim_b4.log, rnn_bits.log]
+    cost_min: 20
+    needs: [llm, shell]
+    deps: [VP-211]
+
+  - id: VP-213
+    wave: W18
+    title: 写回路径读取对照：ubSol 落盘前 PRINTF 位模式（若 C/R 均良性，1 发）
+    hypothesis: 若 VP-211/212 都否证而 b3 最后元素仍使整 case 判 0，则毒值产生在 ubSol 组装/DataCopyPad 写回环节；在写回前打印 ubSol 最后元素的 bits 可直接读出实际写出的值。
+    judge: |
+      J1 单变量：diff 只命中 linalg_lstsq.cpp；唯一改动 = 在 solution 写回前对 b==batch-1 PRINTF ubSol[(n-1)*k + (k-1)] 的 bits 与十进制值。
+      J2 编译 rc==0；仿真不崩、PRINTF 出现。
+      J3 真机判读：若打印值与 VP-209 本地复刻的 x_lastlast 同量级（|v|≈27~85）⇒ 写回的是真实解值，毒在平台侧比较逻辑；若打印值异常（NaN/Inf/极大/极小）⇒ 写回路径/UB 越界污染。
+      J4 同时打印 ubSol 相邻 4 个元素，确认只有最后一个是毒。
+      J1-J4 全满足 → PASS。
+    how: |
+      底：work/W16-V70-normV/code → work/W18-V213-solbits/code。
+         位置：写 solution 的 DataCopyPad 之前（V70 约 L281-288）。
+         骨架：for (int32_t t = 4; t >= 1; --t) PRINTF("SOLPROBE idx=%d bits=%d val=%f", ...) 只对 b==batch-1。
+         构建/运行命令同 VP-211 模板（替换 VP 与目录）。
+    artifacts: [diff.txt, build.log, sim_b4.log, sol_bits.log]
+    cost_min: 20
+    needs: [llm, shell]
+    deps: [VP-212]
+
+  - id: VP-301
+    wave: W19
+    title: n01-c-bits · C 最后一列分量位模式探针（真机 1 发）
+    hypothesis: b3 的毒值就是 QR 后 C 的最后一个分量 C[n-1][k-1]；读出它的位模式即可直接验证 K3，且打印本身不改变数值。
+    judge: |
+      J1 单变量：底 work/W16-V70-normV，diff 只命中 linalg_lstsq.cpp；新增代码只在 QR 结束后、回代前，
+         对 b==batch-1 打印 BT[k-1][n-1] 的位模式与十进制值；不写任何输出缓冲区。
+      J2 编译 rc==0；CPU 仿真 --m=32 --n=16 --k=4 --batch=4 --cores=4 不崩，PRINTF 出现。
+      J3 数值等价：与 V70 的 sol 逐位相同（/tmp dump harness 对照，diff 为空）。
+      J4 记录 4 个形状的 bits（c0/c6 nk=16、c1 nk=128、c8 nk=768），并与 VP-209 的本地复刻值对照（量级是否一致）。
+      J5 判读：写出「读到的 bits 若落在 [0.2,1.0] 且指数正常 ⇒ K3 确认」等三分支。
+      J1-J5 全满足 → PASS。
+      本节点登记信息（写进 result.json 的 exploration 字段）：node_id=n01-c-bits，parent=n-k3-c-last。
+
+      [探索树协议 · 本波强制]
+      1) 结束时必须写探索卡：explore/lstsq/<node_id>.md（模板见
+         /mnt/c/Users/汪子恒/.reasonix/skills/Standard_Mode_Two/templates/explore-card.md，结构化事实段 ≤500 字）。
+      2) result.json 必须额外包含：
+         "exploration": {"node_id":"<node_id>","parent":"<parent>","status":"done|dead_end|uncertain","card":"explore/lstsq/<node_id>.md","summary":"<一句话结论>"}
+      3) 不要自己 append ledger（并发写会断 prev_hash 链）；主控会在收集后串行登记。
+      4) 死路也要落卡（三件套：结论/死因/证据指针），死路卡是最高价值产出。
+
+    how: |
+      底：work/W16-V70-normV/code → work/W19-V301-cbits/code。
+         位置：QR 循环结束后（V70 约 L255-259），4) 回代之前。
+         骨架：
+           if (b + 1u == mBatch) {
+             AscendC::DataCopyPad(ubC, mWs[btBase + (uint64_t)(mK-1)*mMp], cpCol, pad0);
+             SetFlag/WaitFlag(MTE2_S);
+             float cv = ubC.GetValue(mN-1);
+             int32_t bits = *(int32_t*)&cv;
+             AscendC::PRINTF("CBITS b=%d bits=%d val=%f\n", (int32_t)b, bits, cv);
+           }
+         构建/运行：
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W19-V301-cbits/code VP-301 --build-only
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W19-V301-cbits/code VP-301 --m=32 --n=16 --k=4 --batch=4 --cores=4
+         证据：diff.txt / build.log / sim_b4.log / cbits.log / reading.md。
+    artifacts: [diff.txt, build.log, sim_b4.log, cbits.log, reading.md]
+    cost_min: 25
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-302
+    wave: W19
+    title: n02-c-zero-predict · C 置 0 的离线分支预测（零额度）
+    hypothesis: 若把 C[n-1][k-1] 置 0，12 个 case 的 pr 会按「匹配元素数/总数」精确变化；离线可算出预测表，用于判定 VP-301/303 的真机结果。
+    judge: |
+      J1 复用 f32 逐位复刻（VP-206/209 的 replica；若无则重建并先证明与 CPU 仿真逐位一致）。
+      J2 对 c0/c1/c6/c8 四个形状（batch=4）分别算出：C[n-1][k-1] 置 0 前后，解向量 x 的变化元素数与相对误差。
+      J3 按平台口径（pr = 匹配元素 / 总元素，容差 1e-4+1e-4*|x|）给出每个 case 的预测 pr（置 0 前后各一列）。
+      J4 给出 12 个 case 的完整预测表（未知形状的 case 标 UNKNOWN，不猜）。
+      J5 判读：明确指出「若真机 c6/c8 pr 跳到 >=0.98 ⇒ K3 确认」，并列出会否证该预测的观测组合。
+      J1-J5 全满足 → PASS。零真机额度。
+      本节点登记信息（写进 result.json 的 exploration 字段）：node_id=n02-c-zero-predict，parent=n-k3-c-last。
+
+      [探索树协议 · 本波强制]
+      1) 结束时必须写探索卡：explore/lstsq/<node_id>.md（模板见
+         /mnt/c/Users/汪子恒/.reasonix/skills/Standard_Mode_Two/templates/explore-card.md，结构化事实段 ≤500 字）。
+      2) result.json 必须额外包含：
+         "exploration": {"node_id":"<node_id>","parent":"<parent>","status":"done|dead_end|uncertain","card":"explore/lstsq/<node_id>.md","summary":"<一句话结论>"}
+      3) 不要自己 append ledger（并发写会断 prev_hash 链）；主控会在收集后串行登记。
+      4) 死路也要落卡（三件套：结论/死因/证据指针），死路卡是最高价值产出。
+
+    how: |
+      只读 submit/code 与 work/W16-V70-normV。
+         复刻脚本可复用 instances/VP-206/evidence/replica.cpp 与 VP-209 的 cand_dump.cpp（复制到 /tmp，不修改原文件）。
+         输出：instances/VP-302/evidence/pred_table.json（含每 case 的 pr_before/pr_after）与 notes.md。
+         禁止提交平台。
+    artifacts: [replica_run.log, pred_table.json, notes.md]
+    cost_min: 30
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-303
+    wave: W19
+    title: n03-c-compensate · C 的投影累加 two-float 补偿（真机候选）
+    hypothesis: C 的误差来自 Householder 对 RHS 的投影累加；把 3a/3b 的 w 计算与列更新改成 two-float 补偿，可在 f32 内降低 C 的误差并改善 c11。
+    judge: |
+      J1 单变量：底 V70，diff 只命中 linalg_lstsq.cpp；改动集 = 3a/3b 的 w 与列更新改 two-float（QR 结构不变）。
+      J2 编译 rc==0；仿真 --m=32 --n=16 --k=4 --batch=4 --cores=4 → bad_sol=0 bad_res=0。
+      J3 精度：batch=1 两档（n=64、n=128）的 sol_worst_rel <= V70 同形状值；报告相对倍数。
+      J4 与 VP-204（回代补偿）区分：明确说明本变体改的是 QR 的 RHS 投影，不是回代。
+      J5 判读：c11 若 1.0 ⇒ QR 投影精度是根因；无变化 ⇒ C 的误差不是累加舍入可修（转 n07）。
+      J1-J5 全满足 → PASS。
+      本节点登记信息（写进 result.json 的 exploration 字段）：node_id=n03-c-compensate，parent=n-k3-c-last。
+
+      [探索树协议 · 本波强制]
+      1) 结束时必须写探索卡：explore/lstsq/<node_id>.md（模板见
+         /mnt/c/Users/汪子恒/.reasonix/skills/Standard_Mode_Two/templates/explore-card.md，结构化事实段 ≤500 字）。
+      2) result.json 必须额外包含：
+         "exploration": {"node_id":"<node_id>","parent":"<parent>","status":"done|dead_end|uncertain","card":"explore/lstsq/<node_id>.md","summary":"<一句话结论>"}
+      3) 不要自己 append ledger（并发写会断 prev_hash 链）；主控会在收集后串行登记。
+      4) 死路也要落卡（三件套：结论/死因/证据指针），死路卡是最高价值产出。
+
+    how: |
+      底：work/W16-V70-normV/code → work/W19-V303-ccomp/code。
+         骨架：3a/3b 中
+           float w=0,wC=0; for i: tsum_add(w,wC,v_i*c_i); w=2*(w+wC);
+           for i: tsum_add(c_i, cC_i, -v_i*w);   // 需要第二组补偿数组（可复用 tC 的尾部或 tX）
+         注意：补偿数组长度必须覆盖 m；若 UB 不够，可只对 i>=n/2 的元素补偿（需在 notes 说明这是近似）。
+         构建/运行：
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W19-V303-ccomp/code VP-303 --build-only
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W19-V303-ccomp/code VP-303 --m=32 --n=16 --k=4 --batch=4 --cores=4
+           bash /home/wzh/go/verimode3/tools/build_variant.sh /home/wzh/go/cannjudge/lstsq/work/W19-V303-ccomp/code VP-303 --m=128 --n=64 --k=4 --batch=1 --cores=1
+    artifacts: [diff.txt, build.log, sim_b4.log, sim_b1_n64.log, accuracy.txt]
+    cost_min: 30
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-304
+    wave: W19
+    title: n04-mgs2 · MGS2 两遍修正 Gram-Schmidt 替换 Householder（真机候选）
+    hypothesis: Householder 的 RHS 投影在 f32 下损失精度；改用 MGS2（两遍修正 Gram-Schmidt）重建 Q/R 与 C，可把 C 的误差降一个量级（V78 的 H²=I 失败不适用于 MGS2）。
+    judge: |
+      J1 单变量：底 V70，diff 只命中 linalg_lstsq.cpp；改动集 = QR 段整体替换为 MGS2（正交化两遍），回代/写回不变。
+      J2 编译 rc==0；仿真 --m=32 --n=16 --k=4 --batch=4 --cores=4 → bad_sol=0 bad_res=0。
+      J3 精度：batch=1 两档的 sol_worst_rel <= V70；若变差必须判 FAIL 并说明原因。
+      J4 正确性说明：明确写出「两遍 Gram-Schmidt 与 Householder 对合性的区别」，证明不是 V78 的重复应用。
+      J5 判读：c11 若 1.0 ⇒ 正交化精度是根因；若变差 ⇒ MGS2 在 f32/UB 约束下不可用。
+      J1-J5 全满足 → PASS。
+      本节点登记信息（写进 result.json 的 exploration 字段）：node_id=n04-mgs2，parent=n-qr-err。
+
+      [探索树协议 · 本波强制]
+      1) 结束时必须写探索卡：explore/lstsq/<node_id>.md（模板见
+         /mnt/c/Users/汪子恒/.reasonix/skills/Standard_Mode_Two/templates/explore-card.md，结构化事实段 ≤500 字）。
+      2) result.json 必须额外包含：
+         "exploration": {"node_id":"<node_id>","parent":"<parent>","status":"done|dead_end|uncertain","card":"explore/lstsq/<node_id>.md","summary":"<一句话结论>"}
+      3) 不要自己 append ledger（并发写会断 prev_hash 链）；主控会在收集后串行登记。
+      4) 死路也要落卡（三件套：结论/死因/证据指针），死路卡是最高价值产出。
+
+    how: |
+      底：work/W16-V70-normV/code → work/W19-V304-mgs2/code。
+         骨架：为每个 j：
+           第一遍：对 c=j+1..n-1 与 B 的全部列，r_jc = dot(v_j, c)（v_j 已归一）；c -= r_jc * v_j
+           第二遍：重算 r2 = dot(v_j, c)；c -= r2 * v_j
+           注意：MGS 需要保存 R 的上三角（可写回 AT 的 j 行）；实现约 80-120 行，允许分步落地。
+         若时间不足：落地「对 C（RHS）单独做两遍 MGS 正交化」的最小版本，并在 notes 标注范围。
+         构建/运行命令同 VP-303 模板（替换目录与 VP）。
+    artifacts: [diff.txt, build.log, sim_b4.log, sim_b1_n64.log, design.md]
+    cost_min: 40
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-305
+    wave: W19
+    title: n05-pivot-static · 列主元对 C 最后一列的影响（合成病态数据，零额度）
+    hypothesis: W17 的 pivoting 在 harness 上退化为恒等（nswap=0）是因为 MakeMatrix 列范数单调；在列范数非单调的病态矩阵上，pivoting 会改变 C 的最后一列并降低其误差。
+    judge: |
+      J1 构造至少 3 组合成矩阵：列范数严格递增、随机缩放 1e-6..1e6、近奇异（cond 1e8），并用 f32 复刻跑「无 pivoting / 有 pivoting」两版。
+      J2 输出每组的 nswap 次数（必须 >0，证明 pivoting 真的触发）。
+      J3 输出 C[n-1][k-1] 的相对误差（两版对比）与 sol_worst_rel。
+      J4 结论必须回答：pivoting 是否改变 C 的最后一列；若改变，改善倍数是多少。
+      J5 判读：给出「W19 是否值得发 1 发 V73」的明确建议（含预算）。
+      J1-J5 全满足 → PASS。零真机额度。
+      本节点登记信息（写进 result.json 的 exploration 字段）：node_id=n05-pivot-static，parent=n-qr-err。
+
+      [探索树协议 · 本波强制]
+      1) 结束时必须写探索卡：explore/lstsq/<node_id>.md（模板见
+         /mnt/c/Users/汪子恒/.reasonix/skills/Standard_Mode_Two/templates/explore-card.md，结构化事实段 ≤500 字）。
+      2) result.json 必须额外包含：
+         "exploration": {"node_id":"<node_id>","parent":"<parent>","status":"done|dead_end|uncertain","card":"explore/lstsq/<node_id>.md","summary":"<一句话结论>"}
+      3) 不要自己 append ledger（并发写会断 prev_hash 链）；主控会在收集后串行登记。
+      4) 死路也要落卡（三件套：结论/死因/证据指针），死路卡是最高价值产出。
+
+    how: |
+      只读 submit/code 与 work/W17-V73-colpivot（变体已存在）。
+         复刻脚本可复用 VP-206 的 replica.cpp，加入列主元分支；数据生成必须固定种子并落 evidence。
+         输出：instances/VP-305/evidence/pivot_static.json + notes.md。
+    artifacts: [pivot_static.json, replica_run.log, notes.md]
+    cost_min: 30
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-306
+    wave: W19
+    title: n06-colscale-probe · 列均衡 + C 探针组合（真机候选）
+    hypothesis: V76 列均衡（本地 n64 改善 3.12x）与 K3 探针可组合：列均衡降低 C 的误差，同时探针读出 C 的量级，一发同时回答「列均衡是否有效」与「毒值是否随之变化」。
+    judge: |
+      J1 单变量：底 work/W17-V76-colscale（已有），仅新增 C bits 打印；diff 只命中 linalg_lstsq.cpp。
+      J2 编译 rc==0；仿真 --m=32 --n=16 --k=4 --batch=4 --cores=4 → bad_sol=0 bad_res=0。
+      J3 数值等价：与 V76 的 sol 逐位相同（探针不改数值）。
+      J4 记录 4 形状的 C bits；与 VP-301 的 V70 值对比（列均衡后 C 是否变化）。
+      J5 判读：c11 提升 ⇒ 列均衡有效；C bits 变化 ⇒ 毒值与列尺度相关（重要线索）。
+      J1-J5 全满足 → PASS。
+      本节点登记信息（写进 result.json 的 exploration 字段）：node_id=n06-colscale-probe，parent=n-k3-c-last。
+
+      [探索树协议 · 本波强制]
+      1) 结束时必须写探索卡：explore/lstsq/<node_id>.md（模板见
+         /mnt/c/Users/汪子恒/.reasonix/skills/Standard_Mode_Two/templates/explore-card.md，结构化事实段 ≤500 字）。
+      2) result.json 必须额外包含：
+         "exploration": {"node_id":"<node_id>","parent":"<parent>","status":"done|dead_end|uncertain","card":"explore/lstsq/<node_id>.md","summary":"<一句话结论>"}
+      3) 不要自己 append ledger（并发写会断 prev_hash 链）；主控会在收集后串行登记。
+      4) 死路也要落卡（三件套：结论/死因/证据指针），死路卡是最高价值产出。
+
+    how: |
+      底：work/W17-V76-colscale/code → work/W19-V306-colscale-cbits/code。
+         在 QR 结束后插入与 VP-301 相同的 CBITS 打印块。
+         构建/运行命令同 VP-301 模板（替换目录与 VP）。
+    artifacts: [diff.txt, build.log, sim_b4.log, cbits.log]
+    cost_min: 20
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-307
+    wave: W19
+    title: n07-c-pollution · C 最后一列的误差注入步定位（零额度）
+    hypothesis: C[n-1][k-1] 的误差不是均匀累积，而是在某个 j（某个 Householder 步）被一次放大；定位该步可把修复从「全局补偿」缩小到「单步保护」。
+    judge: |
+      J1 用 f32 复刻（VP-206 replica）逐步记录 C 最后一列在 j=0..n-1 的相对误差（每步与 f64 参考比）。
+      J2 输出误差随 j 的曲线（至少 n=64、n=128 两形状），标出最大跃变步 j*。
+      J3 判定 j* 处的机制（v_hat 归一化、w 量级、c 的量级），给出数值证据。
+      J4 若误差均匀累积（无跃变），必须明确说「单步保护不可行」，并给替代建议。
+      J5 判读：给出 n0x 实验建议（若 j* 明确，则设计单步 two-float 变体，预算 1 发）。
+      J1-J5 全满足 → PASS。零真机额度。
+      本节点登记信息（写进 result.json 的 exploration 字段）：node_id=n07-c-pollution，parent=n-k3-c-last。
+
+      [探索树协议 · 本波强制]
+      1) 结束时必须写探索卡：explore/lstsq/<node_id>.md（模板见
+         /mnt/c/Users/汪子恒/.reasonix/skills/Standard_Mode_Two/templates/explore-card.md，结构化事实段 ≤500 字）。
+      2) result.json 必须额外包含：
+         "exploration": {"node_id":"<node_id>","parent":"<parent>","status":"done|dead_end|uncertain","card":"explore/lstsq/<node_id>.md","summary":"<一句话结论>"}
+      3) 不要自己 append ledger（并发写会断 prev_hash 链）；主控会在收集后串行登记。
+      4) 死路也要落卡（三件套：结论/死因/证据指针），死路卡是最高价值产出。
+
+    how: |
+      复用 instances/VP-206/evidence/replica.cpp（复制到 /tmp 修改，不覆盖原文件），在每步后 dump C 最后一列。
+         输出：instances/VP-307/evidence/error_curve.json + notes.md。
+    artifacts: [error_curve.json, replica_run.log, notes.md]
+    cost_min: 30
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-308
+    wave: W19
+    title: n08-tolerance · 平台容差模型反推（零额度）
+    hypothesis: 平台 pr 是「匹配元素数/总数」，容差为 1e-4+1e-4*|x|；用 12 case 的 pr 历史值可反推每个 case 的形状与容差边界，从而判断 K3 是否会必然判 0。
+    judge: |
+      J1 从 trial-ledger.jsonl 提取 W16/W17 的 pr 向量（至少 3 组不同变体），按 pr = m/total 反解 total 与匹配数。
+      J2 结合已知形状（c0/c6 nk=16、c1 nk=128、c8 nk=768），给出每个 case 的 total 与 pr 的最小单位（1/total）。
+      J3 用 VP-209 的 C 量级推算：C 置 0 后 x 的变化是否超过容差 → 预测 pr 是否变化。
+      J4 输出容差模型文档（含不确定项），并回答「K3 置 0 是否一定会改变 pr」。
+      J5 判读：给出会否证该模型的观测（若真机 pr 不变）。
+      J1-J5 全满足 → PASS。零真机额度。
+      本节点登记信息（写进 result.json 的 exploration 字段）：node_id=n08-tolerance，parent=n-k3-c-last。
+
+      [探索树协议 · 本波强制]
+      1) 结束时必须写探索卡：explore/lstsq/<node_id>.md（模板见
+         /mnt/c/Users/汪子恒/.reasonix/skills/Standard_Mode_Two/templates/explore-card.md，结构化事实段 ≤500 字）。
+      2) result.json 必须额外包含：
+         "exploration": {"node_id":"<node_id>","parent":"<parent>","status":"done|dead_end|uncertain","card":"explore/lstsq/<node_id>.md","summary":"<一句话结论>"}
+      3) 不要自己 append ledger（并发写会断 prev_hash 链）；主控会在收集后串行登记。
+      4) 死路也要落卡（三件套：结论/死因/证据指针），死路卡是最高价值产出。
+
+    how: |
+      只读 canjudge/lstsq/trial-ledger.jsonl 与 verimode3/instances/VP-209/evidence/c0.json..c8.json。
+         输出：instances/VP-308/evidence/tolerance_model.md + pr_table.json。
+    artifacts: [tolerance_model.md, pr_table.json]
+    cost_min: 25
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-309
+    wave: W19
+    title: n09-cross-case · 毒值量级与 pr 的跨 case 交叉验证（零额度）
+    hypothesis: 若毒值 = C[n-1][k-1]，则不同 case 的 C 量级应与其 pr 失配程度单调相关；4 个 batch=4 case（c0/c1/c6/c8）的 C 值可以验证这一预测。
+    judge: |
+      J1 复用 VP-209 的 c0/c1/c6/c8 的 C 值（已有 evidence），补充各自的总元素数与 pr。
+      J2 计算每个 case 的 |C/R| 与 pr 的秩相关（n=4，报告但不夸大显著性）。
+      J3 给出「若 C 置 0，pr 预期变化幅度」的排序，并与 VP-302 的预测表对齐。
+      J4 明确指出反例（若有 case 不符合单调关系），并给出可能解释（形状/容差/其他误差源）。
+      J5 判读：给出下一发实验的 case 选择建议（优先能区分模型的那个）。
+      J1-J5 全满足 → PASS。零真机额度。
+      本节点登记信息（写进 result.json 的 exploration 字段）：node_id=n09-cross-case，parent=n-k3-c-last。
+
+      [探索树协议 · 本波强制]
+      1) 结束时必须写探索卡：explore/lstsq/<node_id>.md（模板见
+         /mnt/c/Users/汪子恒/.reasonix/skills/Standard_Mode_Two/templates/explore-card.md，结构化事实段 ≤500 字）。
+      2) result.json 必须额外包含：
+         "exploration": {"node_id":"<node_id>","parent":"<parent>","status":"done|dead_end|uncertain","card":"explore/lstsq/<node_id>.md","summary":"<一句话结论>"}
+      3) 不要自己 append ledger（并发写会断 prev_hash 链）；主控会在收集后串行登记。
+      4) 死路也要落卡（三件套：结论/死因/证据指针），死路卡是最高价值产出。
+
+    how: |
+      只读 instances/VP-209/evidence/ 与 trial-ledger.jsonl；必要时用 VP-302 的复刻脚本补算。
+         输出：instances/VP-309/evidence/cross_case.json + notes.md。
+    artifacts: [cross_case.json, notes.md]
+    cost_min: 20
+    needs: [llm, shell]
+    deps: []
+
+  - id: VP-310
+    wave: W19
+    title: n10-budget · ≤3 发试错序列与树裁剪（元任务，零额度）
+    hypothesis: 在共享账号额度（约 47 发，题目配额 50/日）下，只需 3 发即可判定 K3 并决定后续路线；应把预算集中在「能一次区分多个假设」的实验上。
+    judge: |
+      J1 汇总 W17/W18/W19 的节点状态，输出探索树快照（存活/死路/未决）。
+      J2 给出 ≤3 发的试错序列：每发的 node_id、判读分支、若失败后的下一发（决策树）。
+      J3 计算每发的 EIG（能区分几种原因），并证明排序合理。
+      J4 明确「哪些节点不发」（如 V78 reorth、V74 iterrefine 已死）。
+      J5 给出停止条件：连续 2 发零信息 ⇒ 转本地复刻/换路线。
+      J1-J5 全满足 → PASS。零真机额度。
+      本节点登记信息（写进 result.json 的 exploration 字段）：node_id=n10-budget，parent=root。
+
+      [探索树协议 · 本波强制]
+      1) 结束时必须写探索卡：explore/lstsq/<node_id>.md（模板见
+         /mnt/c/Users/汪子恒/.reasonix/skills/Standard_Mode_Two/templates/explore-card.md，结构化事实段 ≤500 字）。
+      2) result.json 必须额外包含：
+         "exploration": {"node_id":"<node_id>","parent":"<parent>","status":"done|dead_end|uncertain","card":"explore/lstsq/<node_id>.md","summary":"<一句话结论>"}
+      3) 不要自己 append ledger（并发写会断 prev_hash 链）；主控会在收集后串行登记。
+      4) 死路也要落卡（三件套：结论/死因/证据指针），死路卡是最高价值产出。
+
+    how: |
+      只读 verimode3 的 registry/instances/reports 与 canjudge/lstsq/trial-ledger.jsonl。
+         输出：verimode3/reports/W19-trial-budget.md + instances/VP-310/evidence/tree_snapshot.json。
+         禁止启动 worker、禁止调用提交接口。
+    artifacts: [tree_snapshot.json, trial_budget.md]
+    cost_min: 20
+    needs: [llm, shell]
+    deps: []

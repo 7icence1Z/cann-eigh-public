@@ -1,0 +1,1963 @@
+                                                    Reduced and Mixed-Precision Block
+                                                      Householder QR Factorization
+                                               Peter Benner†           Martin Köhler†             Xiaobo Liu†           Eda Oktay†
+                                           †
+                                             Computational Methods in Systems and Control Theory, Max Planck Institute for Dynamics of Complex
+                                                               Technical Systems, Sandtorstr. 1, 39106 Magdeburg, Germany
+                                                           Email: benner@mpi-magdeburg.mpg.de, ORCID: 0000-0003-3362-4103
+arXiv:2610.38537v1 [math.NA] 28 Oct 2026
+
+
+
+
+                                           †
+                                             Computational Methods in Systems and Control Theory, Max Planck Institute for Dynamics of Complex
+                                                               Technical Systems, Sandtorstr. 1, 39106 Magdeburg, Germany
+                                                          Email: koehlerm@mpi-magdeburg.mpg.de, ORCID: 0000-0003-2338-9904
+                                           †
+                                             Computational Methods in Systems and Control Theory, Max Planck Institute for Dynamics of Complex
+                                                               Technical Systems, Sandtorstr. 1, 39106 Magdeburg, Germany
+                                                            Email: xliu@mpi-magdeburg.mpg.de, ORCID: 0000-0001-8470-8388
+                                           †
+                                             Computational Methods in Systems and Control Theory, Max Planck Institute for Dynamics of Complex
+                                                               Technical Systems, Sandtorstr. 1, 39106 Magdeburg, Germany
+                                                           Email: oktay@mpi-magdeburg.mpg.de, ORCID: 0000-0003-0761-2184
+
+
+
+                                                Abstract: Recent advances in hardware architecture have highlighted the impor-
+                                                tance of reduced-precision arithmetic for improving performance and reducing energy
+                                                consumption in large-scale scientific applications. However, uniformly low-precision
+                                                methods can suffer from numerical instability, especially in fundamental linear algebra
+                                                routines. Mixed-precision strategies therefore play an important role in balancing effi-
+                                                ciency, stability, and accuracy. In this paper, we focus on the block Householder QR
+                                                decomposition using the WY representation and study its behavior in reduced- and
+                                                mixed-precision settings. Starting from a uniform half-precision variant, we show that
+                                                performing norm computations with fp32 accumulation is necessary to avoid overflow
+                                                and underflow on large matrices. Based on this observation, we introduce mpWYQR,
+                                                a mixed-precision algorithm that increases the precision of only selected computations
+                                                and avoids most of the precision conversions required by the existing mixed-precision
+                                                blocked QR algorithm (mpBQR3) introduced in [L. M. Yang, A. Fox, and G. Sanders,
+                                                SIAM J. Sci. Comp., 43.3 (2021), pp. A1723–A1753]. Our analysis shows that mp-
+                                                WYQR accuracy is governed by low-precision unit roundoff, and that its error bound
+                                                exceeds that of mpBQR3 by only a constant factor, with identical heuristic bounds.
+                                                In experiments across a range of matrix sizes and condition numbers, we show that
+                                                mpWYQR retains mpBQR3 accuracy while running up to 18× faster and using less
+                                                memory. We also discuss the performance cost of computing inner products in higher
+                                                precision, and the library support needed for an efficient GPU implementation.
+
+                                                Keywords: mixed-precision, low precision, QR factorization, Householder
+
+                                                Mathematics subject classification: 15A69, 65G50, 65Y05, 65Y20
+
+                                                 Novelty statement: A mixed-precision Householder QR algorithm based on the
+                                                 WY representation, mpWYQR, is introduced, in which the precision of only selected
+                                                 computations is raised, and fewer precision conversions are required than in existing
+                                                 mixed-precision blocked QR algorithms. Its error bound differs from that of mpBQR3
+                                                 only by a constant factor, and it achieves comparable accuracy experimentally with
+                                                 speedups of up to 18×. These results are important for using low-precision hardware
+                                                 in QR-based solvers in high-performance computing.
+
+
+
+
+                                           Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).    2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                              2
+
+
+1 Introduction
+The QR decomposition is a fundamental and versatile tool in numerical linear algebra, with var-
+ious applications including least-squares problems, eigenvalue computations, and low-rank matrix
+approximations [11]. It is a key computational step in many scientific and engineering applications,
+where both accuracy and performance are critical. Among the various algorithms for computing
+the QR factorization, Householder QR [16] is widely used owing to its normwise backward stability,
+a desirable property in the presence of rounding errors. However, classical Householder QR can
+suffer from communication and synchronization bottlenecks on modern parallel architectures: the
+repeated global synchronizations entailed in the sequential construction of Householder reflectors
+limit its scalability, and the computational cost is cubic in the matrix dimension. As problem sizes
+continue to grow in modern scientific applications, performing QR factorization entirely in high
+precision becomes computationally expensive, motivating more efficient alternatives.
+   To address these limitations, several improvements have been proposed over the years. Bischof
+and Van Loan introduced the WY representation of Householder transformations, enabling the use
+of BLAS3-level operations and improving data locality [2]. Rotella and Zambettakis extended this
+idea through block Householder transformations, enabling more efficient parallel QR factorization
+[24]. Demmel et al. further developed communication-avoiding, parallel, and stable QR algo-
+rithms based on Householder reflections, reducing the communication overhead while preserving
+numerical stability [7]. More recently, Haidar et al. demonstrated the effectiveness of batched and
+GPU-resident Householder QR factorization, enabling high-performance computing on modern
+architectures [12].
+   With the emergence of low-precision arithmetic, particularly half-precision (binary16, referred
+to as fp16)[17], on modern hardware, both computational time and memory bandwidth require-
+ments can be significantly reduced. Using low precision uniformly throughout the QR factorization
+nevertheless introduces significant numerical challenges. In particular, computing Householder re-
+flectors in fp16 is prone to overflow and underflow when evaluating the 2-norm of a vector, due to
+the limited dynamic range of fp16. Even when the range issue is avoided, the loss of orthogonality
+(LOO) in the computed Q-factor is in general bounded by the unit roundoff of fp16, which is about
+4.8×10−4 , and achieving even this level of orthogonality reliably requires the use of higher precision
+in critical parts of the factorization. While this accuracy is insufficient for many numerical linear
+algebra applications, some application settings may accept a Q-factor with fp16-level LOO. For
+instance, in certain machine learning applications such as Gaussian process training, half-precision
+iterative solvers that maintain orthogonality only at the level of the working precision have been
+shown to perform well in practice [22]. Similarly, in randomized numerical linear algebra, where
+QR is applied to sketched matrices or used within randomized range-finding algorithms [13], the
+inherent randomness already introduces errors of a comparable or larger magnitude, making fp16
+arithmetic a reasonable choice. Furthermore, in signal processing applications such as adaptive
+beamforming [23] and wireless multiple-input multiple-output precoding [5], where the required
+application-level accuracy may tolerate reduced-precision arithmetic, a lower-precision QR factor-
+ization may be sufficient in practice.
+   Higham provided a rigorous rounding-error analysis of Householder QR in uniform precision,
+showing that, for A ∈ Rm×n , the worst-case backward error is of order mn times the working-
+precision unit roundoff [14]. Building on these analyses, recent advances have improved mixed-
+precision variants of Householder QR. Yang et al. proposed a mixed-precision block Householder
+QR algorithm (mpBQR3), which achieves improved performance by performing selected operations
+in lower precision while attaining an LOO bound of order 2ul + nuh , where ul and uh denote the
+lower- and higher-precision unit roundoffs, respectively [27]. More recently, Leng et al. developed a
+high-performance Householder QR factorization for NVIDIA GPUs that exploits Tensor Cores and
+reduced-precision arithmetic [20]. Connolly and Higham developed a probabilistic     √ rounding-error
+analysis for Householder QR that yields a probabilistic bound proportional to mnu with high
+probability under the assumptions that rounding errors are mean-independent and of mean zero
+[6]. A comprehensive survey of mixed-precision methods in numerical linear algebra, including
+orthogonalization and QR factorization, can be found in [15].
+   Beyond these direct use cases, low-precision QR factorization can also be desirable when a correc-
+tion step can recover lost accuracy. For example, in iterative refinement methods, a low-precision
+
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).       2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                                                 3
+
+
+QR factorization can be used to construct a preconditioner, with the accuracy subsequently im-
+proved through refinement iterations [4]. Similarly, in mixed-precision Jacobi SVD algorithms,
+a low-precision QR factorization serves as a preprocessing step, followed by reorthogonalization
+using working-precision QR factorization and one-sided Jacobi sweeps [10]. Furthermore, in the
+solution of Sylvester matrix equations [8] and the computation of the matrix square root [9], Schur-
+based initial approximations obtained from the low-precision QR-related kernels can be refined to
+working-precision accuracy. Finally, the QR-based CP-ALS algorithm may benefit from a stable
+QR factorization in half precision, given the satisfactory performance observed when switching the
+QR computation from double to single precision [28, Fig. 5].
+  In this work, we propose a new mixed-precision variant of block Householder QR factorization,
+mpWYQR, to maximize low-precision computation without compromising overall factorization
+quality. Identifying the components of the algorithm most critical to accuracy, we examine which
+parts of the classical block approach can be computed at lower precision—such as inner products—
+and use higher precision to preserve numerical stability.
+  The rest of the paper is organized as follows. We first provide background on floating-point
+arithmetic, rounding error analysis, and the block Householder QR decomposition with the WY
+representation. In Section 3, we introduce our reduced- and mixed-precision block Householder
+QR variants, and in Section 4, we present their error analysis. We then present the numerical
+experiments in Section 5 and conclude the paper in Section 6.
+
+
+2 Preliminaries
+This section introduces the concepts and methods necessary for the analysis and algorithms pre-
+sented in the rest of the paper. We first review the basic concepts of floating-point arithmetic and
+finite-precision error analysis, which are then generalized to facilitate our mixed-precision analy-
+sis. Next, we describe the Householder QR factorization and discuss how blocking and the WY
+representation have been employed to improve its performance in scientific computing. Finally,
+we review the mixed-precision block Householder QR algorithm mpBQR3 proposed in [27] and
+discuss the limitations that motivate the present work.
+
+2.1 Floating-point arithmetic and error analysis
+Floating-point operations satisfy the standard model [14, sect. 2.2]
+                                    fl(a ◦ b) = (a ◦ b)(1 + δ),                |δ| ≤ u,
+with u denoting the working precision of the operation; in this paper u = uh or uℓ and flh
+or fll , depending on the precision used, and we particularly focus on the precision combination
+(uh , uℓ ) = (fp32, fp16).
+  The standard product lemma [14, Lem. 3.1] expresses the accumulation of rounding errors in
+uniform precision as
+                            k
+                           Y                                         ku
+                              (1 + δi )ρi = 1 + θk , |θk | ≤ γk :=        ,
+                           i=1
+                                                                   1 − ku
+where |δi | ≤ u, ρi ∈ {−1, 1}, and ku < 1; see also [26, Chap. 1]. To distinguish the contributions of
+the two precisions and analyze rounding errors in mixed precision for mpWYQR later in Section 4,
+we extend this notation by defining, for nonnegative integers p, q,
+                       p
+                       Y                  q
+                                          Y
+         1 + θp,q :=       (1 + δih )ρi       (1 + δjℓ )τj ,   |δih | ≤ uh ,    |δjℓ | ≤ uℓ ,   ρi , τj ∈ {−1, 1}.
+                       i=1                j=1
+
+The notation satisfies
+                                                                                          θp,q
+           (1 + θp,q )(1 + θr,s ) = 1 + θp+r,q+s ,             (1 + θp,q )−1 = 1 −                      ′
+                                                                                                 = 1 + θp,q ,
+                                                                                        1 + θp,q
+        ′
+where θp,q denotes a possibly different quantity of the same form as θp,q . We omit the prime
+in subsequent calculations, in accordance with the convention that each occurrence may have a
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).                           2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                            4
+
+
+different value. With a = (1 − uh )p (1 − uℓ )q ∈ (0, 1], it follows that a ≤ 1 + θp,q ≤ a−1 . Since
+1 − a ≤ a−1 − 1, we obtain
+
+                        ηp,q := (1 − uh )−p (1 − uℓ )−q − 1,      |θp,q | ≤ ηp,q ,              (2.1)
+
+Thus ηp,q plays the same role for θp,q as γk does for θk . The bound (2.1) retains all orders of unit
+roundoff and holds under the assumption uh , uℓ < 1.
+  Define
+                                         µp,q := puh + quℓ .
+If µp,q < 1, Bernoulli’s inequality gives (1 − uh )p (1 − uℓ )q ≥ 1 − µp,q > 0. Taking reciprocals
+therefore yields
+                                                 µp,q
+                              |θp,q | ≤ ηp,q ≤          ,     µp,q < 1,
+                                               1 − µp,q
+where rightmost upper bound reduces to γp+q when uh = uℓ = u. Furthermore, (1 − u)−1 ≥ 1 + u
+implies ηp,q ≥ µp,q , so the preceding bound gives
+
+                                                   µ2p,q
+                             0 ≤ ηp,q − µp,q ≤            ,      µp,q < 1.
+                                                 1 − µp,q
+
+Consequently,
+                               ηp,q = µp,q + O(µ2p,q )   as    µp,q → 0.
+The first-order estimate is useful only when µp,q ≪ 1, just as the first-order approximation γk ≈ ku
+requires ku ≪ 1 in uniform precision. We will also use
+
+                                   (s)      ckus
+                                 γ
+                                 ek :=             ,      s ∈ {h, ℓ},
+                                          1 − ckus
+where c is the modest positive constant and ckus < 1.
+
+2.2 Block Householder QR with WY representation
+The classical Householder QR algorithm factorizes an m × n matrix A into an orthogonal matrix Q
+and an upper triangular matrix R by successively applying Householder reflections. At each step
+k, a Householder reflector Hk = I − τk vk vkT zeros out the subdiagonal entries of the k-th column
+of A, where vk is the Householder vector and τk is the corresponding scalar. The reflector is then
+applied to the remaining columns of the matrix. After n steps, the product Q = H1 H2 · · · Hn yields
+the orthogonal factor. While this approach is unconditionally backward stable, it relies heavily on
+BLAS2-level operations, which limits performance on modern architectures because of the large
+number of synchronizations and the inability to exploit cache efficiently.
+   The WY representation, introduced in [2], reformulates the product of k Householder reflectors
+as I + W Y T , where W and Y are m × k matrices. This representation allows the accumulated
+reflectors to be applied to a matrix block via (triangular) matrix-matrix products, namely TRMM
+and GEMM, rather than a sequence of BLAS2 operations. Since it involves more BLAS3 operations
+than the classical Householder QR approach, the WY representation is more advantageous for HPC
+applications.
+   To further improve performance, the algorithm is organized into blocks of size b. At a given
+block step, the next b columns form a panel. The panel factorization constructs the corresponding
+b Householder reflectors and accumulates them into a WY representation. These accumulated
+reflectors are then applied simultaneously to the remaining columns, called the trailing matrix.
+Compared with applying a single reflector at a time, the block formulation improves cache uti-
+lization by leveraging GEMM operations, providing better performance on large-scale problems.
+Algorithm 2.1 presents the pseudocode for the block Householder QR approach with a WY repre-
+sentation. For more detailed algorithm, see [11, Sec. 5].
+
+
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).     2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                         5
+
+
+  Algorithm 2.1: Block Householder QR with WY representation
+    Input: A ∈ Rm×n , m ≥ n, and block size b.
+    Output: R ∈ Rn×n and panel WY factors {(Wj , Yj )}sj=1 , where s = ⌈n/b⌉.
+  1 j ←0
+  2 for k = 1 : b : n do
+  3    j ←j+1
+  4    r ← min(b, n − k + 1)
+  5    ℓ←k+r−1
+  6    Factor the panel A[k : m, k : ℓ] by Householder QR, storing the Householder vectors
+         in V and the corresponding scalars in τ
+  7    Form the WY factors Wj and Yj from (V, τ ) so that the product of the panel
+         reflectors is I + Wj YjT
+  8    if ℓ < n then
+  9         C ← A[k : m, ℓ + 1 : n]
+ 10         A[k : m, ℓ + 1 : n] ← C + Yj (WjT C)
+
+ 11   R ← triu(A[1 : n, 1 : n])
+
+
+2.2.1 mpBQR3
+The mixed-precision blocked QR algorithm mpBQR3 introduced in [27, Alg. 7] is based on a blocked
+WY approach in which each panel is first cast into uh and then factorized by Householder QR
+to build the WY representation in precision uh . The resulting panel matrices, including the
+Householder basis and the WY factor, are subsequently cast back to uℓ so that the trailing matrix
+update can be performed by low-precision matrix–matrix operations with uh accumulation, as in
+Tensor Core-type block fused multiply–add operations [3]. This design exploits the high throughput
+of low-precision BLAS3 kernels while retaining uh for the lower-order operations inside the panel
+factorization. However, repeated cast-up and cast-down operations introduce additional expensive
+conversion overhead and low-precision perturbations, which cause the attainable accuracy to remain
+governed by uℓ , despite extensive use of uh inside each panel.
+
+
+3 New Reduced/Mixed Precision Variants
+Revising the strategy above, we first investigate whether Householder QR can run uniformly in uℓ
+without overflow or underflow while improving performance. We then introduce a mixed precision
+approach, mpWYQR, achieving O (uℓ ) accuracy in terms of residual and LOO, with substantially
+fewer uh inner products and less precision-conversion overhead.
+  Algorithm 2.1 is presented using the general WY representation introduced by Bischof and Van
+Loan [2]. In practice, a more storage-efficient compact WY representation is commonly used [25];
+with the sign convention adopted in our implementation, Y = V and W = Y T , so that only V
+and the small triangular factor T need to be stored. We retain the more general W, Y notation in
+Algorithm 2.1 to keep the presentation independent of this particular implementation.
+
+3.1 Reduced precision variant (rWYQR)
+A natural starting point for a low-precision block Householder QR algorithm is to adapt the
+existing LAPACK [1] QR routines, geqr2, geqrf, and geqrt(2,3), to operate in uℓ . However,
+a difficulty arises in the norm computation required for Householder reflector construction in
+line 6 of Algorithm 2.1. LAPACK evaluates the Euclidean norm using a carefully scaled nrm2
+implementation to reduce the risk of intermediate overflow and underflow. Nevertheless, when the
+entire computation is carried out in a low precision such as fp16, the limited dynamic range still
+poses a numerical bottleneck for the norm evaluation. This motivates a more careful treatment of
+norm computation in the uℓ setting.
+
+
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).   2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                              6
+
+                                                                                                     2
+   To compute ∥x∥2 , wepfirst evaluate the squared norm of the tail, s = xT2:n x2:n = ∥x2:n ∥2 ,
+and then form ∥x∥2√= x21 + s [11]. Thus, we avoid unnecessarily computing the intermediate
+quantity ∥x2:n ∥2 = s, saving one square-root operation and reducing the overflow and underflow
+risk. After implementing the revised approach, we first use uℓ throughout Algorithm 2.1, call it
+the rWYQR approach, and compare it with the geqrf routine in uℓ for fp16. Table 3.1 shows the
+effects of norm scaling on time, LOO, and residuals. The test matrices A ∈ Rm×n are generated
+with uniformly randomly distributed elements from the range [−1, 1]. All matrices are scaled from
+the right by the largest absolute value of each column to prevent overflow and/or underflow. We
+use a fixed block size of nb = 64 throughout all experiments. We compare the reduced-precision
+variant with the proposed modification on norm computation, rWYQR, against the LAPACK
+routine for block Householder QR factorization analogous to mpBQR3, geqrf, in terms of LOO,
+∥QT Q − I∥F , residual, ∥A − QR∥F , and runtime.
+   We observe that the residual and LOO are still very large, indicating that uniform fp16 arithmetic
+is insufficient for reliable factorization at these dimensions. However, norm scaling still yields
+more than a ×13 speedup for a 30000 × 128 matrix. When we increase the large dimension to
+40000 × 100, we still observe order 100 error even with norm scaling, while still achieving more
+than ×12 speedup. This result shows that with the introduced modification, reduced precision
+accelerates the computation of the Householder reflectors. However, while norm scaling is sufficient
+to prevent overflow, it is not sufficient to maintain full numerical accuracy to order uℓ .
+
+                     (m, n)      Method   ||A − QR||F     ||QT Q − I||F   Time (s)
+                                  geqrf   6.48926E-01     2.60498E-01      0.78886
+                  (30000, 128)
+                                 rWYQR    6.48438E-01     2.60498E-01     0.05832
+                                  geqrf   2.54883E+00     2.75781E+00      0.68615
+                  (40000, 100)
+                                 rWYQR    2.80078E+00     3.39062E+00     0.05654
+
+
+     Table 3.1: Performance and accuracy results for A ∈ R(m,n) for various (m, n) settings.
+
+   Motivated by the numerical experiments, we introduce a mixed-precision variant of the House-
+holder construction given in Algorithm 3.1. Since the two norm evaluations are the critical opera-
+tions in uℓ , we perform both in uh and use uℓ for the remaining operations. We choose the sign of
+the leading entry of the transformed vector according to the standard convention [14, eq. (19.1)].
+To show how the precision used for norm evaluations affects the accuracy of the algorithm, we run
+numerical experiments in two configurations. The first configuration is rWYQR, as explained above,
+where uℓ = uh . In the second configuration, denoted mpWYQR, we implement Algorithm 3.1 with
+uh < uℓ , corresponding to the mixed-precision implementation presented in Section 3.2.
+
+  Algorithm 3.1: Mixed-precision Householder reflector construction
+    Input: x ∈ Rm
+    Output: v ∈ Rm , β ∈ R
+  1 α = − sign(x1 ) · ∥x∥2                                  // norm in uh , result converted to uℓ
+  2 v = (x − αe1 )/ ∥x − αe1 ∥2                     // norm in uh , subtraction and division in uℓ
+             T
+  3 β = 2/(v v)                                                                              // uℓ
+
+
+
+   To investigate how the accuracy of the Householder reflector construction affects the overall QR
+factorization, we run experiments on square, dense random matrices of various sizes. Table 3.2
+shows relative errors in v and β, computed using fp16 for the low-precision operations, against
+vf p32 and βf p32 computed in fp32. Although mpBQR3 gives more accurate v and β in most cases,
+the overall factorization errors remain similar. For instance, while the reported relative errors in v
+for mpBQR3 and mpWYQR differ by 0.1135 for (m, n) = (4000, 4000), their LOO and QR errors
+differ by at most 2 × 10−4 , which is smaller than one fp16 unit roundoff, 4.88 × 10−4 . We anticipate
+that the reason for this behavior is that, during the calculation of β in line 3 of Algorithm 3.1,
+the inaccuracy from the computation of vk from the previous line can be subject to cancellation
+due to the inner product computation vkT vk . This shows that using high precision for every inner
+product, as in mpBQR3, is unnecessary; instead, one can use uh to compute the norm, which
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).      2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                                  7
+
+
+can significantly improve performance. The importance of using uh for norm computation is also
+evident in the difference between the results of rWYQR and mpWYQR. We see that rWYQR
+cannot recover inaccuracies in computing v and β, leading to highly inaccurate QR factors. The
+dashed entries in rWYQR show that the norm evaluations in uℓ can easily overflow for large
+problems.
+
+                                                               ∥vf p32 − v∥   ∥βf p32 − β∥
+       (m, n)       Method     ∥A − QR∥F       ∥QT Q − I∥F                                    Time (s)
+                                                                 ∥vf p32 ∥      ∥βf p32 ∥
+                     rWYQR     8.55713E-02     9.95483E-02    0.67257         0.03590          0.33285
+    (4000, 4000)    mpWYQR     5.99670E-03     7.92694E-03    0.63347         0.03217         0.31996
+                    mpBQR3     5.90515E-03     7.70950E-03    0.51997         0.02832          0.56634
+                     rWYQR     5.42969E-01     6.17676E-01    0.81345         0.02097          1.60879
+   (12000, 12000)   mpWYQR     5.65338E-03     7.54547E-03    0.67193         0.01851         1.50179
+                    mpBQR3     5.54276E-03     7.40814E-03    0.68853         0.01968          5.09183
+                     rWYQR     –               –              –               –                      –
+   (36000, 36000)   mpWYQR     3.51143E-03     5.52368E-03    0.72925         0.01332        30.14354
+                    mpBQR3     3.34358E-03     5.51224E-03    0.74434         0.01301         58.15787
+                     rWYQR     –               –              –               –                      –
+   (42000, 42000)   mpWYQR     3.00980E-03     5.22614E-03    0.73835         0.01162        57.78656
+                    mpBQR3     3.15475E-03     5.15747E-03    0.74534         0.01252         79.60925
+
+
+            Table 3.2: Performance and accuracy results for A ∈ Rm×n , where m = n.
+
+  The numerical experiments show that the uniform uℓ implementation achieves lower accuracy
+than O (ufp16 ), indicating that norm evaluations in uℓ introduce rounding errors that degrade the
+quality of the Householder reflectors.
+  Error analysis in Section 4 shows that computing the norm in uh rather than uℓ only decreases
+the constant in the error bound, while the structure of the heuristic error bound remains the same.
+This suggests the importance of using uh in the norm computation, especially in practice, as it
+stabilizes the computation without affecting the asymptotic accuracy of the algorithm.
+
+3.2 Mixed Precision variant (mpWYQR)
+Building on the reduced-precision algorithm introduced in the previous subsection, we now present
+the mixed-precision variant, which addresses the numerical instabilities observed when uniform low
+precision is used throughout the algorithm.
+   As discussed above, the two 2-norm evaluations in the Householder reflector construction are
+particularly sensitive in low precision. We therefore use uh for both norm evaluations. The
+remaining parts of the algorithm are carried out in uℓ , and the resulting LOO remains of order
+O (uℓ ).
+   Numerical experiments show that the Householder reflector I − βvv T determines accuracy. In
+particular, if any precision up is used to compute the Householder reflector, the accuracy of the
+resulting mixed-precision Householder QR with WY representation will be limited by the order
+O (up ). This motivates a careful precision assignment: the norm computation in the reflector
+construction uses a uh accumulator, the resulting scalar is converted to uℓ , and the remaining
+reflector quantities are formed and stored in uℓ . The more computationally intensive operations,
+such as the matrix–matrix multiplications in the WY representation update, are then carried out
+in uℓ .
+   The overhead of mpWYQR over a uniform low-precision WY Householder QR is limited to
+the two norm evaluations used to form each Householder reflector. For the jth reflector, with
+active vector length ℓj = m − j + 1, each ℓ2 -norm requires 2ℓj − 1 high-precision additions and
+multiplications and one square root, followed by one scalar conversion to uℓ . Since the conversions
+occur in registers, they introduce no additional
+                                        Pn         memory traffic or memory. Summed over all n
+reflectors, the high-precision work is 2 j=1 (2ℓj − 1) = 4mn − 2n2 flops plus 2n square roots and
+2n scalar conversions. This is lower order than the leading factorization cost F (m, n) = 2mn2 − 23 n3 .
+In the tall-skinny regime (m ≫ n), the relative high-precision work remains O(1/n).
+
+
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).          2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                                       8
+
+
+   We now compare the computational and communication costs of mpBQR3 and mpWYQR. Let
+b = nb be the block size, assume for simplicity that n = N b, and let mk = m − (k − 1)b be the
+active panel height at block step k. A key structural difference is that mpWYQR uses a geqrt-
+type blocked panel kernel in uℓ , whereas mpBQR3 uses a geqrf/HQR-type panel factorization
+and forms the WY representation in uh before casting it to uℓ . Both algorithms apply the block
+reflectors through WY updates; the main cost difference is therefore the precision used to generate
+the reflectors and WY factors.
+   In terms of computational cost, the panel QR and WY construction in mpBQR3 require O(mk b2 )
+                                                   PN
+high-precision flops at step k, for a total of O b2 k=1 mk = O(mnb) high-precision flops over-
+                                                            
+
+all. Its trailing updates contain F (m, n) + O(mnb) low-input block-FMA (bFMA) flops, whose
+accumulation is performed in uh . In contrast, mpWYQR restricts uh to norm computations, while
+the remaining, more computationally dominant operations are carried out in uℓ . Furthermore, the
+block structure of mpWYQR enables greater parallelization via batch computation. As a result,
+both algorithms have the same leading total flop count, but mpWYQR reduces the high-precision
+work from O(mnb) to O(mn).
+   mpWYQR also improves precision-conversion communication. Here we count only data move-
+ment caused by changing precision, since the ordinary blocked-QR traffic is common to both
+algorithms. In mpBQR3, casting each active panel up and the panelPN and WY factors back down
+requires a constant number of passes over mk b entries. Since b k=1 mk = mn − 21 n(n − b), the
+additional conversion traffic is O(mn) array entries; the constant depends on storage reuse. In
+mpWYQR, the high-precision norm accumulators and the two converted scalars per reflector re-
+main in registers, so no high-precision panel is materialized and the additional cost is only O(n)
+scalar register conversions, with no additional memory traffic. Overall, mpWYQR is cheaper in
+both computational and communication costs than mpBQR3; see Table 3.3.
+
+               Algorithm       uh cost          uℓ /bFMA cost             Conversion traffic
+               mpBQR3         O(mnb)      F (m, n) + O(mnb) bFMA         O(mn) array entries
+               mpWYQR        4mn − 2n2        F (m, n) + O(mnb)         0 array; O(n) register
+
+
+    Table 3.3: Cost comparison of mpBQR3 and mpWYQR, where F (m, n) = 2mn2 − 23 n3 .
+
+
+
+4 Error Analysis
+Let A ∈ Rm×n with m ≥ n. The Householder QR factorization triangularizes A by applying a
+sequence of Householder matrices. Given a nonzero vector v ∈ Rm , the Householder matrix (or
+Householder reflector) is of the form
+
+                                    H = I − βvv T ,       β = 2/v T v,                                     (4.1)
+
+which zeros out the elements of A by columns. The Householder matrices are never formed ex-
+plicitly in practice, because storage and computations are feasible by solely using the Householder
+vector v.
+   The following lemma bounds the forward errors in the Householder vector and scaling factor
+computed by Algorithm 3.1. Here and henceforth, computed quantities are denoted with a hat
+notation.
+Lemma 4.1. Let x ∈ Rm be nonzero, with sign(0) = 1, and define
+                                                                      z                 2
+            α = − sign(x1 ) ∥x∥2 ,        z = x − αe1 ,         v=        ,     β=             = 2.
+                                                                     ∥z∥2             vT v
+
+In floating-point arithmetic with uh and uℓ , the computed Householder vector vb and scaling factor
+βb produced by Algorithm 3.1 satisfy
+
+                            v − v| ≤ η2m+2,4 |v|,
+                           |b                         |βb − β| ≤ η2m+2,m+5 |β|.                            (4.2)
+
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).                 2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                                     9
+
+
+In particular,
+                                              v − v∥2 ≤ η2m+2,4 ∥v∥2 .
+                                             ∥b
+Consequently, when the corresponding µp,q are small, the first-order estimates are
+
+                       v − v∥2 ≤ (2m + 2)uh + 4uℓ + O(µ22m+2,4 ) ∥v∥2 ,
+                                                                    
+                      ∥b
+
+                        |βb − β| ≤ (2m + 2)uh + (m + 5)uℓ + O(µ22m+2,m+5 ) |β|.
+                                                                          
+
+Proof. For the input vector x, the standard inner-product error expansion [14, sect. 3.1, eq. (3.2)]
+and the nonnegativity of the summands give
+                                        2
+                  flh (xT x) = ξh ∥x∥2 ,          (1 − uh )m ≤ ξh ≤ (1 + uh )m ≤ (1 − uh )−m .           (4.3)
+
+Let rb(x) denote the norm of x evaluated by a high-precision dot product and square root, followed
+by conversion to low precision. Taking the square root in (4.3) and including its rounding and the
+conversion error gives
+
+                        a ∥x∥2 ≤ rb(x) ≤ a−1 ∥x∥2 ,              a := (1 − uh )m+1 (1 − uℓ ).            (4.4)
+
+     b = − sign(x1 )b
+Thus α                                 b/α ≤ a−1 . Since the sign choice gives |z1 | = |x1 | + |α| > 0
+                    r(x) satisfies a ≤ α
+and prevents cancellation, we also have a ≤ (x1 − α   b)/z1 ≤ a−1 . For the subsequent subtraction,
+we have
+                                           b)(1 + δzℓ ),
+                               zb1 = (x1 − α                |δzℓ | ≤ uℓ .
+It follows that
+                                                                                         x1 − α
+                         zb1 = gz1 ,        zbi = zi   (i > 1),         g = (1 + δzℓ )          .        (4.5)
+                                                                                              b
+                                                                                           z1
+Combining the preceding bounds yields
+
+                        b := a(1 − uℓ ) ≤ g ≤ a−1 (1 − uℓ )−1 = b−1 ,                b ∈ (0, 1].         (4.6)
+
+In particular, zb ̸= 0.
+  To analyze the normalization step, define q = zb/ ∥b    z ∥2 , the exact normalization of the computed
+vector, and t = ∥b   z ∥2 / ∥z∥2 . By (4.5), we have t2 = 1 + (g 2 − 1)v12 . Since ∥v∥2 = 1, we have
+0 ≤ v12 ≤ 1, and hence
+                                      min{1, g 2 } ≤ t2 ≤ max{1, g 2 }.
+Taking positive square roots shows that t lies between g and 1. Hence g/t lies between g and 1,
+while 1/t lies between g −1 and 1. For vi ̸= 0, combining this with (4.6) gives
+                                                   (
+                                 qi         z ∥2
+                                      zbi /∥b       g/t, i = 1,
+                             b≤     =            =              ≤ b−1 .                   (4.7)
+                                 vi   zi /∥z∥2      1/t, i > 1,
+
+Zero components of v remain zero in q. Repeating the norm analysis in (4.4) for zb ̸= 0 gives
+
+                                               z )/ ∥b
+                                       c := rb(b     z ∥2 ,        a ≤ c ≤ a−1 .                         (4.8)
+
+Then the low-precision divisions satisfy
+                                       zbi
+                             vbi =          (1 + δiℓ ) = c−1 qi (1 + δiℓ ),     |δiℓ | ≤ uℓ .            (4.9)
+                                     rb(bz)
+                                                           ℓ
+Collecting these errors in D = diag(1 + δ1ℓ , . . . , 1 + δm ) yields
+
+                                         vb = c−1 Dq,          |D − I| ≤ uℓ I.
+
+For vi ̸= 0, combining (4.7)–(4.9) and then using (4.6) gives
+
+                                                vbi   1 + δiℓ qi               −1
+                        b2 = ab(1 − uℓ ) ≤                                         = b−2 .
+                                                                  
+                                                    =            ≤ ab(1 − uℓ )
+                                                vi      c vi
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).               2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                                  10
+
+
+Since 1 − b2 ≤ b−2 − 1 and zero components are preserved,
+
+                                      v − v| ≤ (b−2 − 1)|v| = η2m+2,4 |v|,
+                                     |b
+
+where b2 = (1 − uh )2m+2 (1 − uℓ )4 .
+  For the final dot product, the low-precision analogue of (4.3) gives
+                                       2
+                     v T vb) = ξℓ ∥b
+                flℓ (b             v ∥2 ,        (1 − uℓ )m ≤ ξℓ ≤ (1 + uℓ )m ≤ (1 − uℓ )−m .         (4.10)
+
+Set s = ∥Dq∥2 . Since D is diagonal, |D − I| ≤ uℓ I implies ∥D − I∥2 ≤ uℓ . Together with ∥q∥2 = 1,
+the reverse triangle inequality therefore gives
+
+                                           |s − 1| ≤ ∥(D − I)q∥2 ≤ uℓ .
+
+Thus, using vb = c−1 Dq, we have
+                                                                           2
+                         1 − uℓ ≤ s ≤ 1 + uℓ ≤ (1 − uℓ )−1 ,            v ∥2 = c−2 s2 .
+                                                                       ∥b                             (4.11)
+
+The final low-precision division and β = 2 then give
+
+                                     2(1 + δβℓ )      (1 + δβℓ )c2
+                              βb =                = β              ,   |δβℓ | ≤ uℓ .                  (4.12)
+                                          v T vb)
+                                     flℓ (b              ξℓ s2
+
+Combining (4.8) and (4.10)–(4.12) gives
+
+                     βb
+              Lβ ≤      ≤ L−1
+                           β ,             Lβ := a2 (1 − uℓ )m+3 = (1 − uh )2m+2 (1 − uℓ )m+5 .
+                     β
+
+Since 0 < Lβ ≤ 1 and 1 − Lβ ≤ L−1
+                               β − 1, it follows that
+
+
+                                 |βb − β| ≤ (L−1
+                                              β − 1)|β| = η2m+2,m+5 |β|.
+
+Finally, taking Euclidean norms in the componentwise bound for vb and expanding ηp,q as in
+Section 2.1 gives the remaining statements.
+   Lemma 4.1 moves the dimension-dependent errors in the two norm evaluations to uh , while the
+low-precision term proportional to muℓ remains in the bound for β, b since the inner product vbT vb is
+still evaluated in uℓ . Next, we provide rounding error bounds for the application of a Householder
+matrix to a vector.
+Lemma 4.2. Let v, β define the exact Householder matrix P = I − βvv T ∈ Rm×m associated with
+a nonzero x as in Lemma 4.1, and let vb, βb be the computed quantities produced by Algorithm 3.1.
+Let b ∈ Rm , and consider the computed application
+
+                                                        v T b) ,
+                                                              
+                                     yb = flℓ b − βb vb(b
+
+where all arithmetic in the application is performed in uℓ . Then
+
+                                     yb = (P + ∆P )b,         ∥∆P ∥F ≤ εm ,                           (4.13)
+
+where the all-orders bound is
+
+                       εm := 2η0,m+1 + 4ηm+1,4 + η0,1 + 2(1 + η0,m+1 )η0,m+3 .                        (4.14)
+
+When µ4m+4,4m+25 is small, this gives the first-order estimate
+
+                         εm = (4m + 4)uh + (4m + 25)uℓ + O(µ24m+4,4m+25 ).                            (4.15)
+
+
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).             2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                             11
+
+                    bv vbT and separate the error in the stored reflector from the rounding error in
+Proof. Set Pe = I − βb
+its application as
+                                                           y − Peb).
+                                  yb − P b = (Pe − P )b + (b                                  (4.16)
+We first bound Pe − P using the quantities q, c, D, s from the proof of Lemma 4.1. Define
+
+                                               Dq               1 + δβℓ
+                                          p=      ,      λ=             .
+                                                s                 ξℓ
+
+Since s = ∥Dq∥2 > 0, we have ∥p∥2 = 1. By (4.10) and (4.12),
+
+                      (1 − uℓ )m+1 ≤ λ ≤ (1 − uℓ )−m−1 ,                |λ − 1| ≤ η0,m+1 .
+
+Moreover, vb = (s/c)p and βb = 2λc2 /s2 , so
+
+                                 bv vbT = 2λppT ,                   2
+                                 βb                         b ∥b
+                                                           |β| v ∥2 = 2|λ|.                      (4.17)
+
+  To compare p with v, first note the division-error bounds in (4.9) and the bounds on s in (4.11)
+give
+                                               dii
+                                  (1 − uℓ )2 ≤     ≤ (1 − uℓ )−2 ,
+                                                s
+where dii denote the diagonal entries of D. For vi ̸= 0, we have pi /vi = (dii /s)(qi /vi ). Combining
+this with (4.6) and (4.7) yields
+                                                      pi
+                      (1 − uh )m+1 (1 − uℓ )4 ≤          ≤ (1 − uh )−m−1 (1 − uℓ )−4 .
+                                                      vi
+Zero components of v remain zero in p, and hence
+
+                            |p − v| ≤ ηm+1,4 |v|,          ∥p − v∥2 ≤ ηm+1,4 .
+
+Using ∥p∥2 = ∥v∥2 = 1 and ppT − vv T = p(p − v)T + (p − v)v T , we obtain from (4.17)
+
+                        Pe − P       = 2 λppT − vv T       F
+                                                               ≤ 2|λ − 1| + 4 ∥p − v∥2
+                                 F
+                                     ≤ 2η0,m+1 + 4ηm+1,4 .                                       (4.18)
+
+  We now hold vb and βb fixed and analyze their low-precision application to b. For the dot product,
+we have
+                      d = vbT b,              v T b),
+                                    db = flℓ (b                         v |T |b|.
+                                                       |db − d| ≤ η0,m |b                     (4.19)
+In particular, |d|
+                b ≤ (1 + η0,m )|bv |T |b|. The standard componentwise error bounds for the two
+multiplications and the final subtraction [14, sect. 2.2] give
+
+                                 yb − (b − βb               b 0,3 |b
+                                              b ≤ uℓ |b| + |β|η
+                                           bv d)                   v | |d|.
+                                                                        b                        (4.20)
+
+Combining (4.19) and (4.20), and using
+
+                           η0,m + (1 + η0,m )η0,3 = η0,m+3 ,                uℓ ≤ η0,1 ,
+
+yields
+                                                                    v |T |b| .
+                                                                            
+                               y − Peb| ≤ η0,1 |b| + |β|η
+                              |b                               v | |b
+                                                      b 0,m+3 |b
+
+Taking Euclidean norms and applying the Cauchy–Schwarz inequality gives
+                                                          
+                                                   2
+                                             b ∥b
+                          yb − Peb ≤ η0,1 + |β| v ∥2 η0,m+3 ∥b∥2 .
+                                          2
+
+                  2
+            b ∥b
+By (4.17), |β| v ∥2 = 2|λ| ≤ 2(1 + η0,m+1 ), and therefore
+
+                           yb − Peb       ≤ (η0,1 + 2(1 + η0,m+1 )η0,m+3 ) ∥b∥2 .                (4.21)
+                                      2
+
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).        2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                                  12
+
+
+                                            y − P b∥2 ≤ εm ∥b∥2 , with εm defined in (4.14). For
+Combining (4.16), (4.18), and (4.21) gives ∥b
+b ̸= 0, set
+                                               y − P b)bT
+                                              (b
+                                      ∆P =           2    .
+                                                 ∥b∥2
+Then ∆P b = yb − P b. The identity uv T F = ∥u∥2 ∥v∥2 , together with the preceding estimate,
+gives the required Frobenius-norm bound and proves (4.13). For b = 0, the computed result is zero
+and we take ∆P = 0. Finally, when µ4m+4,4m+25 ≪ 1, expanding the ηp,q terms in (4.14), as in
+Section 2.1, gives (4.15).
+  Next we derive columnwise error bounds for applying a sequence of Householder transformations
+to a matrix. These bounds describe the reflector-level sequential application; we discuss additional
+errors from forming and applying a WY representation below.
+Lemma 4.3. Let A ∈ Rm×n and consider r Householder transformations
+
+                                   Pk = I − βk vk vkT ,        k = 1, . . . , r,
+
+whose computed reflector quantities are produced by Algorithm 3.1. Let QT = Pr Pr−1 · · · P1 . Then
+the computed result satisfies
+                                      br+1 = QT (A + ∆A),
+                                      A
+with the all-orders columnwise and normwise bounds
+
+              ∥∆aj ∥2 ≤ (1 + εm )r − 1 ∥aj ∥2 ,  ∥∆A∥F ≤ (1 + εm )r − 1 ∥A∥F .
+                                                                      
+                                                                                                      (4.22)
+
+If rµ4m+4,4m+25 is small, the corresponding first-order estimate is
+
+             ∥∆aj ∥2 ≤ r (4m + 4)uh + (4m + 25)uℓ + O(r2 µ24m+4,4m+25 ) ∥aj ∥2 ,
+                                                                      
+
+and the same factor bounds ∥∆A∥F / ∥A∥F .
+Proof. For each column aj , Lemma 4.2 gives
+             (r+1)
+           aj
+           b         = (Pr + ∆Pr,j ) · · · (P1 + ∆P1,j )aj ,       ∥∆Pk,j ∥2 ≤ ∥∆Pk,j ∥F ≤ εm .
+
+Since every Pk is orthogonal,
+
+                     ∥(Pr + ∆Pr,j ) · · · (P1 + ∆P1,j ) − Pr · · · P1 ∥2 ≤ (1 + εm )r − 1.
+                     (r+1)
+Setting ∆aj = Qb  aj      − aj proves the columnwise bound. Summing the squared columnwise
+bounds gives the Frobenius-norm bound. The first-order estimate follows from (4.15) and the
+expansion of (1 + εm )r .
+  For the active column x used to construct a reflector, we have P x = αe1 , and the stored
+                            α − α| ≤ ηm+1,1 ∥x∥2 ≤ εm ∥x∥2 . Thus Lemma 4.3 yields the following
+               b satisfies |b
+diagonal entry α
+QR backward-error result by the standard argument [14, Thm. 19.4].
+
+Theorem 4.4. Let R   b ∈ Rm×n be the computed upper trapezoidal QR factor of A ∈ Rm×n obtained
+from the Householder reflector constructions and sequential applications analyzed above. Then
+there exists an orthogonal Q ∈ Rm×m such that
+
+                                               A + ∆A = QR,
+                                                         b
+
+where
+                          ∥∆aj ∥2 ≤ (1 + εm )n − 1 ∥aj ∥2 ,
+                                                  
+                                                                         j = 1, . . . , n.            (4.23)
+If nµ4m+4,4m+25 is small, the first-order estimate is
+
+             ∥∆aj ∥2 ≤ n (4m + 4)uh + (4m + 25)uℓ + O(n2 µ24m+4,4m+25 ) ∥aj ∥2 .
+                                                                      
+
+
+The matrix Q is given explicitly by Q = (Pn Pn−1 · · · P1 )T , where Pk is the exact Householder
+matrix associated with the kth active column.
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).             2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                                       13
+
+
+  Finally, we present results concerning the error in the computed Q, the factorization residual,
+and the loss of orthogonality.
+Theorem 4.5. Under the assumptions of Theorem 4.4, let Q     b T be the result of applying the same
+computed reflector quantities to Im in the order used to form QT , and set Qb = (Q b T )T . Then
+                                                               √
+                                                                   m (1 + εm )n − 1 .
+                                                                                   
+                                               b−Q
+                                               Q          ≤                                                (4.24)
+                                                      F
+
+Moreover,
+                                                                  √
+                                              ≤ (1 + εm )n − 1 1 + m(1 + εm )n ∥A∥F ,
+                                                                             
+                           A−Q
+                             bRb                                                                           (4.25)
+                                         F
+and                                              √                                   2
+                       bT Q                   ≤ 2 m (1 + εm )n − 1 + m (1 + εm )n − 1 .
+                                                                  
+                       Q  b−I                                                                              (4.26)
+                                          F
+If nµ4m+4,4m+25 is small, the respective first-order estimates are
+                                  √                                 √
+                               ≤ n m (4m + 4)uh + (4m + 25)uℓ + O(n2 m µ24m+4,4m+25 ),
+                                                             
+                 b−Q
+                 Q
+                           F
+
+                           √                                               √
+                               m) (4m + 4)uh + (4m + 25)uℓ ∥A∥F + O n2 (1 + m)µ24m+4,4m+25 ∥A∥F ,
+                                                                                         
+ A−Q
+   bRb           ≤ n(1 +
+             F
+and                                    √
+                 bT Q              ≤ 2n m (4m + 4)uh + (4m + 25)uℓ + O(mn2 µ24m+4,4m+25 ).
+                                                                  
+                 Q  b−I
+                               F
+The orthogonal matrix Q is the one in Theorem 4.4.
+Proof. Applying Lemma 4.3 to Im and transposing the result gives (4.24). Let
+
+                                                    b − A,
+                                              ∆A = QR                     b − Q.
+                                                                        E=Q
+
+By Theorem 4.4 and (4.24),
+
+                                              ∥∆A∥F ≤ (1 + εm )n − 1 ∥A∥F ,
+                                                                    
+
+                                     √
+                                         m (1 + εm )n − 1 ,                      ≤ (1 + εm )n ∥A∥F .
+                                                         
+                      ∥E∥F ≤                                             R
+                                                                         b
+                                                                             F
+Therefore,
+                                          A−Q
+                                            bRb           ≤ ∥∆A∥F + ∥E∥F R
+                                                                         b                  ,
+                                                     F                                  F
+
+which gives (4.25). Finally,
+                                                 b − I = QT E + E T Q + E T E,
+                                              bT Q
+                                              Q
+so
+                                               bT Q
+                                                  b−I                               2
+                                               Q               ≤ 2 ∥E∥F + ∥E∥F ,
+                                                           F
+
+which proves (4.26). Expanding the all-orders bounds gives the stated first-order estimates.
+  Note that the mixed-precision bounds in Theorems 4.4 and 4.5 have the same qualitative form
+as the standard uniform-precision error bounds [14, sect. 19.3]. Our results essentially reduce
+these bounds by a constant factor via performing the norm evaluation in the Householder matrix
+construction at uh . Since our approach differs from the standard construction of the Householder
+vector and scaling factor only in the norm evaluation, the above conclusion also applies when the
+WY representation [2], or its more storage-efficient compact WY representation [25], is used in
+the assembly and application of the Householder matrices [14, sect. 19.5]. Additional rounding
+errors incurred in forming and applying the WY representation must be accounted for by the
+corresponding matrix–matrix error analysis.
+  Connolly and Higham [6, Thm. 4.4 and eq. (4.20)] show that the dimension dependence in the
+standard deterministic Householder QR bounds can be substantially reduced under a probabilistic
+model in which rounding errors are mean independent and have mean zero, together with suitable
+probabilistic bounds for applying a sequence of Householder matrices to a vector. In uniform
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).                  2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                             14
+
+                                                         √
+precision, the worst-case mnu dependence is replaced by mnu, up to constants and powers of the
+probability parameter λ [6, eq. (4.17)]. An analogous probabilistic loss-of-orthogonality result also
+holds [6, Thm. 4.5]. Applying the same reasoning to the present mixed-precision analysis suggests
+that the deterministic first-order term
+                                                               
+                                    n (4m + 4)uh + (4m + 25)uℓ
+                                                    √
+may be replaced, schematically, by terms of order mn(uh + uℓ ). A rigorous probabilistic result
+for the present precision assignment would require a separate analysis, but this viewpoint helps
+explain why the deterministic bounds can be much more pessimistic than the observed residuals
+and loss of orthogonality.
+  In comparison, the mixed-precision analysis of Yang, Fox, and Sanders [27, Alg. 7 and eqs. (4.26)–
+(4.27)] studies a different precision assignment. In mpBQR3, each panel is cast to uh , the panel
+QR factorization and WY representation are formed in uh , and the WY factors are cast back
+to uℓ so that the trailing updates can use low-precision matrix products with higher-precision
+accumulation. If r is the block size and N = n/r is the number of column blocks, their error
+bound for the computed thin orthogonal factor has the leading form
+                                                        √       (ℓ)   (h)
+                                                                          
+                                b mpBQR3 − Q
+                                Q                   ≲         eN + ne
+                                                            n γ     γm      .
+                                                F
+
+        (ℓ)            (h)
+                     em ≈ Cmuh , the low-precision contribution comes mainly from block-level
+      eN ≈ CN uℓ and γ
+Since γ
+cast-down errors, while the panel factorization contributes through the high-precision term.
+   Our mpWYQR variant uses uℓ more aggressively: only the two norm evaluations in the reflector
+construction are carried out in uh , while the remaining reflector construction, reflector application,
+and WY-style updates are governed by uℓ . Consequently, the deterministic bounds in Theorems 4.4
+and 4.5 do not predict high-precision accuracy; they predict uℓ -level accuracy with the norm
+computations protected from overflow, underflow, and large accumulation errors that can occur
+in a fully low-precision reflector construction. The comparison therefore highlights a trade-off.
+mpBQR3 obtains a sharper high-precision panel term by doing substantially more panel work
+and conversion in uh , whereas mpWYQR keeps the high-precision work to the lower-order norm
+evaluations and aims for a cheaper factorization whose attainable accuracy is still expected to be
+of order uℓ .
+
+
+5 Numerical Experiments
+The primary goals of our implementation are to leverage existing LAPACK and BLAS routines,
+minimize hardware-specific dependencies to enable a native CPU implementation, and achieve
+performance improvements in large-scale experiments. However, several challenges arise in practice.
+Standard LAPACK and BLAS libraries do not provide routines for lower-precision arithmetic;
+mixed-precision routines are largely limited to GPU libraries, and memory bandwidth can become
+a performance bottleneck.
+  To overcome these challenges, we build on the work of Köhler and Benner [18], which provides
+implementations of fp16 BLAS3 operations as well as mixed-precision LAPACK routines sup-
+porting fp16-fp32 precision combination. These routines form the foundation for the mpWYQR
+implementation.
+  The implementation is carried out using Intel Math Kernel Library (MKL), which provides
+native support for fp16 GEMM operations, and is executed on an Intel Xeon Platinum Emerald
+Rapids Series CPU, which natively supports fp16 arithmetic. This setup lets us evaluate the
+proposed algorithm on a standard CPU architecture without relying on GPU-specific libraries,
+making the implementation more broadly accessible. The code for generating the results in this
+section is available at [19].
+
+5.1 Random well-scaled matrices
+We first test mpWYQR on well-scaled random matrices of various sizes to examine accuracy and
+performance behavior. We generate the test matrices A ∈ Rm×n with uniformly random elements
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).       2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                                                15
+
+
+in [−1, 1]. All matrices are scaled from the right to prevent overflow and/or underflow. A fixed block
+size of nb = 64 is used throughout all experiments, and the precision pair (uℓ , uh ) = (fp16, fp32) is
+used. We ran each experiment 5 times and report the average results throughout this section.
+   We compare the proposed algorithm against sgeqrt, which is the standard block Householder QR
+factorization in fp32, rWYQR, and mpBQR3 in terms of LOO, ∥QT Q − I∥F , residual, ∥A − QR∥F ,
+and runtime.
+   Table 5.1 shows experiments on square random matrices with sizes ranging from m = n = 1000
+to 45000. For small matrices (m = n ≤ 2000), we observe that sgeqrt or mpBQR3 can outperform
+mpWYQR with higher accuracy. However, as the size increases, mpWYQR starts to outperform
+the other variants, achieving more than 2.4× speedup over sgeqrt and more than 3× speedup over
+mpBQR3. As a trade-off, mpWYQR provides less accurate results than sgeqrt, as expected. This
+error difference follows from the error analysis as well: mpWYQR guarantees an error up to O (uℓ ),
+whereas sgeqrt error is bounded by O (uh ) = O (uf p32 ) ≈ 10−7 . Compared with mpBQR2, mp-
+WYQR yields slightly less accurate results, again as expected. However this difference is between
+3.36 × 10−4 and 2.29 × 10−5 , which can be neglected considering that both algorithms are using
+fp16 as the working precision and unit roundoff of fp16 is 4.88 × 10−4 . Comparing rWYQR with
+mpWYQR shows the importance of using a high-precision accumulator when computing the norm.
+Both errors are higher in rWYQR than in mpWYQR. Another important issue is the performance
+of rWYQR. Although rWYQR uses uniform fp16 and mpWYQR uses fp32 elements, mpWYQR
+still slightly outperforms rWYQR. This behavior is related to the compiler and hardware proper-
+ties. Even though rWYQR uses fp16 BLAS routines, the compiler is still underdeveloped for native
+fp16 operations. The hardware (CPU in this case) supports only basic operations (+, −, ×, \), and,
+unfortunately, performs advanced operations in fp32. These limitations show the importance of
+mixed precision and can also motivate hardware and compiler development for lower precisions.
+We expect performance to improve for rWYQR when GPUs with Tensor Cores are used. However,
+one should note that the error is still expected to be worse than mpWYQR. The dashed lines in
+rWYQR show algorithm failure due to fp16 overflow.
+
+  Method                  (1000, 1000)    (2000, 2000)    (4000, 4000)   (10000, 10000)   (26000, 26000)   (45000, 45000)
+           ∥A − QR∥F     7.92003E-07     9.82351E-07     1.27310E-06     1.86841E-06      3.42155E-06      5.54632E-06
+  sgeqrt   ∥QT Q − I∥F   1.02469E-06     1.25968E-06     1.59754E-06     2.32236E-06      4.17879E-06      6.72147E-06
+             Time (s)         0.19498        0.16725          0.35354         2.34586         24.34429         134.03649
+           ∥A − QR∥F      1.70898E-02     3.21960E-02     8.55713E-02      3.93311E-01               —                —
+ rWYQR     ∥QT Q − I∥F    2.04315E-02     3.78113E-02     9.95483E-02      4.41895E-01               —                —
+             Time (s)         0.22967         0.22002         0.33285          1.24347               —                —
+           ∥A − QR∥F      5.87082E-03     5.98907E-03     5.99670E-03      5.83267E-03      4.18854E-03      2.92206E-03
+ mpWYQR    ∥QT Q − I∥F    7.68280E-03     7.94220E-03     7.92694E-03      7.79343E-03      6.08826E-03      5.12695E-03
+             Time (s)         0.11587         0.20817        0.31996          1.17185          9.98710         72.41314
+           ∥A − QR∥F      5.53513E-03     5.84412E-03     5.90515E-03      5.70679E-03      4.31061E-03      2.96021E-03
+ mpBQR3    ∥QT Q − I∥F    7.08008E-03     7.59888E-03     7.70950E-03      7.72095E-03      6.06537E-03      5.05066E-03
+             Time (s)        0.07670          0.21081         0.56634          3.59873         28.64521         92.30898
+
+
+            Table 5.1: Performance and accuracy results for A ∈ Rm×n , where m = n.
+
+  Now, we perform the same comparison using random tall-skinny matrices. Table 5.2 shows that
+the behavior of all routines using fp16 changes with tall-skinny matrices. Now, when m ≤ 10000
+or m ≥ 330000, sgeqrt outperforms the other routines. This is because the MKL fp16 GEMM
+routine is optimized only for square matrices. Therefore, using fp16 does not provide the expected
+performance benefit. We observe that sgeqrt can be more than 1.5× faster than mpWYQR,
+especially when m is small. As m increases, the speedup drops to around 1.06×. In contrast,
+when 10000 < m < 330000, mpWYQR achieves more than 5.8× speedup over sgeqrt. The
+comparison between mpBQR3 and mpWYQR, however, remains similar to the square matrices
+case. mpWYQR outperforms mpBQR3 for all experiments, achieving up to 9× speedup with at
+most 1.67 × 10−5 difference in accuracy. Last but not least, we observe the effect of fp32 norm
+computation even for m = 40000, when rWYQR fails due to overflow and mpWYQR continues.
+
+
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).                        2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                                              16
+
+
+  Method                   (10000, 128)    (20000, 128)    (40000, 128)   (100000, 128)   (320000, 128)   (330000, 128)
+            ∥A − QR∥F     2.76481E-07     2.98540E-07     3.59624E-07     5.89988E-07     1.89635E-06     1.96205E-06
+  sgeqrt    ∥QT Q − I∥F   1.76102E-07     2.01938E-07     2.43083E-07     4.36624E-07     1.35620E-06     1.39062E-06
+              Time (s)        0.04000          0.09250         0.08043         0.25604         0.19918        0.14789
+            ∥A − QR∥F      6.62231E-02     2.82715E-01               –               –               –               –
+ rWYQR      ∥QT Q − I∥F    4.08630E-02     1.14807E-01               –               –               –               –
+              Time (s)         0.06461         0.02027               –               –               –               –
+            ∥A − QR∥F      1.10340E-03     8.78811E-04     7.93457E-04     7.59125E-04     7.36237E-04     6.69003E-04
+ mpWYQR     ∥QT Q − I∥F    1.82986E-04     1.45435E-04     9.25660E-05     7.43270E-05     5.67436E-05     7.03335E-05
+              Time (s)         0.06049        0.01582         0.02771         0.05797         0.16621          0.15726
+            ∥A − QR∥F      9.64642E-04     7.63416E-04     6.63757E-04     6.51836E-04     6.09398E-04     6.52313E-04
+ mpBQR3     ∥QT Q − I∥F    1.90377E-04     1.46985E-04     8.95858E-05     7.54595E-05     5.94854E-05     7.33137E-05
+              Time (s)         0.06201         0.14174         0.17388         0.44792         0.82904         0.79343
+
+
+
+           Table 5.2: Performance and accuracy results for A ∈ Rm×n with m > n = 128.
+
+
+5.2 Special block matrix classes
+We now run several numerical experiments to compare the performance and accuracy of the four
+routines using three matrix classes available in the BlockStab library [21]: glued, monomial, and
+piled. Each matrix class is created using dimensional inputs m, p, s, where m denotes the number
+of rows, p denotes the number of block vectors, and s denotes the number of columns in each block
+vector. We set m = 100, p = 10, and s = 10 for glued matrices; m = 1200, p = 120, s = 2 : 2 : 12
+for monomial matrices; and m = 1000 : 1000 : 10000, p = 10, s = 10 for piled matrices. We ran
+each experiment 5 times and present the average results in Figures 5.1–5.3.
+   We observe that mpWYQR and mpBQR3 have similar LOO, with mpWYQR yielding slightly
+worse LOO, especially when m is small. However, this difference appears only in the fourth
+significant digit and is therefore not significant. The relative error behaves similarly, especially
+as the condition number increases, but as with the LOO, the difference is negligible. In contrast,
+mpWYQR is up to 18× faster than mpBQR3 (Figure 5.2). Across all the figures, mpWYQR
+performs best when m is moderately small (around 3000), regardless of the condition number, and
+relatively worse when m is even smaller.
+   As expected, sgeqrt yields the best LOO and relative error for the glued matrices in Figure 5.1.
+Although we cannot explain the scattered high-error yellow boxes in these two maps, the absolute
+differences are less than 10−6 and can be ignored. We also point out the effect of fp16 on timing
+by comparing the maps of rWYQR and mpWYQR. This effect becomes more visible as the system
+grows moderately large. In particular, when m ≥ 8000, comparing the map of mpBQR3 with those
+of rWYQR and mpWYQR shows the impact of using fp16 in inner products.
+   Figure 5.2 most clearly shows why computing norms in fp32 matters. Once the system is
+sufficiently large, rWYQR fails to compute the QR decomposition due to overflow or underflow,
+which appears as white boxes in the map. In contrast, mpWYQR succeeds even when m is very
+large and yields LOO and relative error similar to those of mpBQR3. This figure also shows the
+largest performance difference between mpBQR3 and mpWYQR, which occurs when the system
+is very large and s is sufficiently small.
+   Figure 5.3 also shows a significant performance gain for mpWYQR over mpBQR3, with negligible
+changes in LOO and relative error. These results are consistent with our theory, which shows that
+the error bounds of mpBQR3 and mpWYQR differ only by a constant. However, since both
+algorithms heuristically have the same error bound and the differences in the results are negligible,
+we argue that our theory provides a worst-case bound, and that the constant difference does not
+appear in practice.
+
+
+6 Conclusion
+In this paper, we introduced a mixed-precision block Householder QR algorithm with WY repre-
+sentation, mpWYQR, and compared it with mpBQR3 introduced in [27]. We also compared it
+with the uniform fp16 variant of mpWYQR, namely rWYQR, to show the importance of using
+
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).                      2026-10-30
+    P. Benner, M. Köhler, X. Liu, E. Oktay                                                                                                                                       17
+
+
+
+
+                                          T
+                 Loss of Orthogonality ||Q √Q−I||
+                                             m
+                                                 F
+                                                                                 QR Factorization Error ||A−QR||
+                                                                                                           ||A||F
+                                                                                                                  F
+                                                                                                                                                       Runtime [s]
+
+    10,000                                               10,000                                                           10,000
+     9,000                                            4 · 9,000
+                                                          10−7                                                         5 · 9,000
+                                                                                                                           10−6
+                                                                                                                           8,000                                               6 · 10−2
+     8,000                                                8,000
+     7,000                                                7,000                                                            10−6
+                                                                                                                       4 · 7,000
+     6,000                                                6,000                                                            6,000
+                                                      3 · 10−7
+
+
+
+
+                                                                                                                      m
+                                                     m
+m
+
+
+
+
+     5,000                                                5,000                                                            10−6
+                                                                                                                       3 · 5,000                                               4 · 10−2
+     4,000                                                4,000                                                            4,000
+     3,000                                                3,000                                                            10−6
+                                                                                                                       2 · 3,000
+                                                      2 · 10−7
+     2,000                                                2,000                                                           2,000                                                2 · 10−2
+                                                                                                                       1 · 10−6
+     1,000                                                1,000                                                           1,000
+             1   2   4   5    6 8 9 10 11 12 14 15                   1           2   4   5    6 8 9 10 11 12 14 15                  1      2   4   5    6 8 9 10 11 12 14 15
+                             c : κ(A) ≈ 10c                                                  c : κ(A) ≈ 10c                                            c : κ(A) ≈ 10c
+
+
+    10,000                                              · 10−2
+                                                      8 10,000                                                            10,000
+     9,000                                                9,000                                                           9,000                                                1 · 10−2
+                                                                                                                       5 · 10−1
+     8,000                                               8,000                                                            8,000
+                                                      6 · 10−2
+     7,000                                               7,000                                                            10−1
+                                                                                                                       4 ·7,000
+
+
+
+
+                                                                                                                                                                                          Runtime [s]
+                                                                                                                                                                               8 · 10−3
+                                                                   ||QT Q−I||F
+
+
+
+
+                                                                                                                                   ||A−QR||F
+     6,000                                                6,000                                                           6,000
+
+
+
+
+                                                                                                                                      ||A||F
+                                                                         m
+
+
+
+
+                                                                                                                      m
+                                                     m
+m
+
+
+
+
+                                                                                                                          10−1
+                                                                                                                       3 ·5,000
+                                                                       √
+
+
+
+
+     5,000                                                10−2
+                                                      4 · 5,000
+     4,000                                                4,000                                                           4,000                                                6 · 10−3
+                                                                                                                       2 · 10−1
+     3,000                                               3,000                                                            3,000
+                                                      2 · 10−2
+     2,000                                               2,000                                                         1 ·2,000
+                                                                                                                          10−1                                                 4 · 10−3
+     1,000                                                1,000                                                           1,000
+             1   2   4   5    6 8 9 10 11 12 14 15                   1           2   4   5    6 8 9 10 11 12 14 15                  1      2   4   5    6 8 9 10 11 12 14 15
+                             c : κ(A) ≈ 10c                                                  c : κ(A) ≈ 10c                                            c : κ(A) ≈ 10c
+
+
+                                                                                                                          10,000
+    10,000                                              10,000
+                                                     1.4 · 10−3                                                            9,000                                               8 · 10−3
+     9,000                                                9,000
+                                                                                                                            10−3
+                                                                                                                      3.5 ·8,000
+     8,000                                           1.2 · 8,000
+                                                           10−3
+                                                                                                                           7,000
+
+
+
+
+                                                                                                                                                                                          Runtime [s]
+     7,000                                                 7,000
+                                                     1 · 10−3
+                                                                   ||QT Q−I||F
+
+
+
+
+                                                                                                                                   ||A−QR||F
+
+
+
+
+     6,000                                                 6,000                                                           6,000
+                                                                                                                      3 · 10 −3
+                                                                                                                                                                               6 · 10−3
+                                                                                                                                      ||A||F
+                                                                                                                      m
+                                                                         m
+m
+
+
+
+
+                                                     m
+
+
+
+
+                                                                                                                           5,000
+                                                                       √
+
+
+
+
+     5,000                                                  −4
+                                                     8 · 105,000
+     4,000                                                4,000                                                            4,000
+                                                     6 · 10−4                                                         2.5 · 10−3
+     3,000                                                3,000                                                            3,000                                               4 · 10−3
+     2,000                                                  −4
+                                                     4 · 102,000                                                           2,000
+                                                                                                                             −3
+     1,000                                                1,000                                                       2 · 10
+                                                                                                                           1,000
+                                                     2 · 10−4
+             1   2   4   5    6 8 9 10 11 12 14 15                   1           2   4   5    6 8 9 10 11 12 14 15                  1      2   4   5    6 8 9 10 11 12 14 15
+                             c : κ(A) ≈ 10c                                                  c : κ(A) ≈ 10c                                            c : κ(A) ≈ 10c
+
+
+    10,000                                              · 10−4
+                                                      8 10,000                                                            10,000
+                                                                                                                                                                               6 · 10−2
+     9,000                                                9,000                                                       2.2 ·9,000
+                                                                                                                            10−3
+     8,000                                                                                                                 8,000
+                                                          8,000
+                                                                                                                      2 · 10 −3                                                5 · 10−2
+     7,000                                                10−4
+                                                      6 · 7,000                                                            7,000
+                                                                                                                                                                                          Runtime [s]
+                                                                   ||QT Q−I||F
+
+
+
+
+                                                                                                                                   ||A−QR||F
+
+
+
+
+     6,000                                                6,000                                                       1.8 ·6,000
+                                                                                                                            10−3                                               4 · 10−2
+                                                                         m
+
+
+
+
+                                                                                                                                      ||A||F
+                                                                                                                      m
+m
+
+
+
+
+                                                     m
+
+
+
+
+                                                                       √
+
+
+
+
+     5,000                                                5,000                                                            5,000
+                                                                                                                      1.6 · 10−3                                               3 · 10−2
+     4,000                                                10−4
+                                                      4 · 4,000                                                            4,000
+     3,000                                                3,000                                                       1.4 ·3,000
+                                                                                                                            10−3
+                                                                                                                                                                               2 · 10−2
+     2,000                                                2,000                                                            2,000
+                                                                                                                      1.2 · 10−3
+     1,000                                                10−4
+                                                      2 · 1,000                                                            1,000
+                                                                                                                                                                               1 · 10−2
+             1   2   4   5    6 8 9 10 11 12 14 15                   1           2   4   5    6 8 9 10 11 12 14 15                  1      2   4   5    6 8 9 10 11 12 14 15
+                             c : κ(A) ≈ 10c                                                  c : κ(A) ≈ 10c                                            c : κ(A) ≈ 10c
+
+
+
+    Figure 5.1: Loss of orthogonality (left), relative QR factorization error (middle), and runtime
+                (right) for glued matrices with varying condition number and number of rows m. From
+                top to bottom, the rows correspond to sgeqrt, rWYQR, mpWYQR, and mpBQR3.
+
+
+
+
+    Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).                                                                                2026-10-30
+    P. Benner, M. Köhler, X. Liu, E. Oktay                                                                                                                                            18
+
+
+
+
+                     Loss of Orthogonality                                         QR Factorization Error ||A−QR||
+                                                                                                             ||A||F
+                                                                                                                    F
+                                                                                                                                                          Runtime [s]
+    33,600                                               33,600                                                                  33,600
+    30,000                                               · 10−6
+                                                       1 30,000                                                                  30,000
+                                                                                                                                                                                   2 · 100
+    26,400                                              26,400                                                                 26,400
+                                                       9 · 10−7                                                               6 · 10−6
+    22,800                                              22,800                                                                 22,800
+                                                                                                                                                                                   1.5 · 100
+
+
+
+
+                                                                     ||QT Q−I||F
+    19,200                                             8 19,200
+                                                         · 10−7                                                                  19,200
+
+
+
+
+                                                                           m
+
+
+
+
+                                                                                                                             m
+m
+
+
+
+
+                                                       m
+
+
+
+
+                                                                         √
+    15,600                                               15,600                                                                 · 10−6
+                                                                                                                              4 15,600
+                                                                                                                                                                                   1 · 100
+    12,000                                               · 10−7
+                                                       7 12,000                                                                  12,000
+     8,400                                                 8,400                                                                 8,400
+                                                           10−7
+                                                       6 · 4,800                                                              2 · 10−6                                             5 · 10−1
+     4,800                                                                                                                       4,800
+     1,200                                                  1,200                                                                 1,200
+             2   4         6       8         10   12                   2               4       6       8       10       12                 2          4    6       8    10   12
+                               s                                                                   s                                                           s
+
+
+    33,600                                                 33,600                                                               33,600
+    30,000                                                 30,000                                                             1.2 · 101
+                                                                                                                                30,000
+    26,400                                                 26,400
+                                                                                                                              1 ·26,400
+                                                                                                                                  101                                             2 · 10−1
+    22,800                                                 1 · 101
+                                                           22,800                                                                22,800
+                                                                     ||QT Q−I||F
+
+
+
+
+                                                                                                                                                                                               Runtime [s]
+                                                                                                                              8 · 100
+
+
+
+
+                                                                                                                                          ||A−QR||F
+    19,200                                                 19,200                                                                19,200
+                                                                           m
+
+
+
+
+                                                                                                                                             ||A||F
+m
+
+
+
+
+                                                                                                                                                                                  1.5 · 10−1
+                                                       m
+
+
+
+
+                                                                         √
+
+
+
+
+                                                                                                                             m
+    15,600                                                 15,600                                                                 100
+                                                                                                                              6 ·15,600
+    12,000                                                   · 100
+                                                           512,000                                                              12,000
+                                                                                                                              4 · 100
+     8,400                                                  8,400                                                                 8,400                                           1 · 10−1
+                                                                                                                                     0
+     4,800                                                  4,800                                                             2 · 10
+                                                                                                                                  4,800
+     1,200                                                  1,200                                                                 1,200
+             2   4         6       8         10   12                   2               4       6       8       10       12                 2          4   6        8    10   12
+                               s                                                                   s                                                           s
+
+
+    33,600                                                                                                                      33,600
+                                                           33,600                                                                                                                 2 · 10−1
+    30,000                                                                                                                      · 10−3
+                                                                                                                             6.530,000
+                                                           30,000
+    26,400                                                                                                                       26,400
+                                                       6 26,400
+                                                         · 10−3
+                                                                                                                             6 · 10−3
+    22,800                                                 22,800                                                                22,800                                           1.5 · 10−1
+
+
+
+
+                                                                                                                                                                                               Runtime [s]
+                                                                     ||QT Q−I||F
+
+
+
+
+                                                                                                                                          ||A−QR||F
+
+
+
+
+    19,200                                               19,200                                                              5.519,200
+                                                                                                                                · 10−3
+                                                                           m
+
+
+
+
+                                                                                                                                             ||A||F
+m
+
+
+
+
+                                                                                                                             m
+                                                       m
+
+
+
+
+                                                         · 10−3
+                                                                         √
+
+
+
+
+    15,600                                             4 15,600                                                                 15,600
+                                                                                                                                    −3
+    12,000                                                 12,000                                                            5 · 10
+                                                                                                                                 12,000                                           1 · 10−1
+     8,400                                                 8,400                                                                  8,400
+                                                       2 · 10−3                                                              4.5 · 10−3
+     4,800                                                 4,800                                                                  4,800
+     1,200                                                  1,200                                                                 1,200                                           5 · 10−2
+             2   4         6       8         10   12                   2               4       6       8      10        12                 2          4   6        8    10   12
+                               s                                                                   s                                                           s
+
+
+    33,600                                                                                                                       33,600
+                                                           33,600
+    30,000                                                                                                                       30,000                                            2.5 · 100
+                                                         30,000
+                                                       6 · 10−3                                                              5 · 10−3
+    26,400                                               26,400                                                                  26,400
+    22,800                                                                                                                       22,800                                            2 · 100
+                                                           22,800
+                                                                                                                                                                                               Runtime [s]
+                                                                     ||QT Q−I||F
+
+
+
+
+                                                                                                                                          ||A−QR||F
+
+
+
+
+    19,200                                                                                                                      19,200
+                                                       4 19,200
+                                                         · 10−3                                                                                                                    1.5 · 100
+                                                                           m
+
+
+
+
+                                                                                                                                             ||A||F
+                                                                                                                             m
+m
+
+
+
+
+                                                                                                                             4.5 · 10−3
+                                                       m
+
+
+
+
+                                                                         √
+
+
+
+
+    15,600                                               15,600                                                                 15,600
+    12,000                                                 12,000                                                                12,000                                            1 · 100
+     8,400                                             2 · 8,400
+                                                           10−3                                                                   8,400
+                                                                                                                             4 · 10−3                                              5 · 10−1
+     4,800                                                  4,800                                                                 4,800
+     1,200                                                  1,200                                                                 1,200
+             2   4         6       8         10   12                   2               4       6       8      10        12                 2          4    6       8    10   12
+                               s                                                                   s                                                           s
+
+
+
+    Figure 5.2: Loss of orthogonality (left), relative QR factorization error (middle), and runtime
+                (right) for monomial matrices with varying block size s and number of rows m. From
+                top to bottom, the rows correspond to sgeqrt, rWYQR, mpWYQR, and mpBQR3.
+                The white areas appear when the result is NaN or Infinity.
+
+
+
+
+    Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).                                                                                    2026-10-30
+    P. Benner, M. Köhler, X. Liu, E. Oktay                                                                                                                                         19
+
+
+
+
+                                                                                   QR Factorization Error ||A−QR||  F
+                                                                                                                                                          Runtime [s]
+                         Loss of Orthogonality                                                               ||A||F
+
+                                                                                                                        3 · 10−6
+    10,000                                                10,000                                                            10,000
+     9,000                                                9,000                                                               9,000
+                                                      4 · 10−7                                                          2.5 · 10−6                                               5 · 10−2
+     8,000                                                8,000                                                               8,000
+     7,000                                                 7,000                                                             7,000
+                                                                                                                        2 · 10−6                                                 4 · 10−2
+
+
+                                                                    ||QT Q−I||F
+     6,000                                                6,000                                                              6,000
+                                                      3 · 10−7
+
+
+                                                                          m
+                                                     m
+
+
+
+
+                                                                                                                        m
+m
+
+
+
+
+                                                                        √
+     5,000                                                5,000                                                               5,000
+                                                                                                                        1.5 · 10−6                                               3 · 10−2
+     4,000                                                 4,000                                                              4,000
+     3,000                                                3,000                                                              3,000
+                                                      2 · 10−7                                                          1 · 10−6
+     2,000                                                2,000                                                              2,000                                               2 · 10−2
+     1,000                                                 1,000                                                             1,000
+                                                                                                                        5 · 10−7
+             2   3   4   5     6 7 8 9 10 11 12 13                     2           3   4   5    6 7 8 9 10 11 12 13                    2      3   4   5    6 7 8 9 10 11 12 13
+                              c : κ(A) ≈ 10c                                                   c : κ(A) ≈ 10c                                             c : κ(A) ≈ 10c
+
+
+                                                          10,000                                                           · 10−1
+                                                                                                                         6 10,000
+    10,000                                               8 · 10−2
+                                                            9,000
+     9,000                                                                                                                   9,000
+     8,000
+                                                           8,000
+                                                                                                                             8,000
+                                                             10−2
+                                                         6 ·7,000                                                                                                                8 · 10−3
+     7,000                                                                                                               4 · 7,000
+                                                                                                                             10−1
+
+
+
+
+                                                                                                                                                                                            Runtime [s]
+                                                                                                                                      ||A−QR||F
+                                                                     ||QT Q−I||F
+
+
+
+
+     6,000                                                 6,000
+
+
+
+
+                                                                                                                                         ||A||F
+                                                                                                                             6,000
+                                                     m
+
+
+
+
+                                                                           m
+m
+
+
+
+
+                                                                                                                        m
+                                                            5,000
+                                                                         √
+
+
+
+
+     5,000                                               4 · 10−2                                                            5,000
+                                                                                                                                                                                 6 · 10−3
+     4,000                                                  4,000                                                            4,000
+                                                                                                                         2 · 10−1
+     3,000                                                  3,000                                                            3,000
+                                                             10−2
+                                                         2 ·2,000
+     2,000                                                                                                                   2,000                                               4 · 10−3
+     1,000                                                 1,000                                                             1,000
+             2   3   4    5    6 7 8 9 10 11 12 13                     2           3   4   5    6 7 8 9 10 11 12 13                    2      3   4   5    6 7 8 9 10 11 12 13
+                              c : κ(A) ≈ 10c                                                   c : κ(A) ≈ 10c                                             c : κ(A) ≈ 10c
+
+
+                                                        10,000                                                              10,000
+    10,000
+                                                           10−3
+                                                     1.5 ·9,000
+     9,000                                                                                                                   9,000
+                                                                                                                                                                                 8 · 10−3
+     8,000                                                 8,000                                                              10−3
+                                                                                                                        3.5 · 8,000
+
+     7,000                                                 7,000                                                             7,000
+
+
+
+
+                                                                                                                                                                                            Runtime [s]
+                                                                                                                                      ||A−QR||F
+                                                                     ||QT Q−I||F
+
+
+
+
+     6,000                                           1 · 106,000
+                                                            −3                                                               6,000
+                                                                                                                                         ||A||F
+
+
+
+
+                                                                                                                                                                                 6 · 10−3
+                                                     m
+
+
+
+
+                                                                                                                        m
+                                                                           m
+m
+
+
+
+
+                                                           5,000                                                               −3
+                                                                                                                        3 · 105,000
+                                                                         √
+
+
+
+
+     5,000
+     4,000                                                 4,000                                                             4,000
+     3,000                                                3,000                                                              3,000
+                                                     5 · 10−4                                                                                                                    4 · 10−3
+     2,000                                                2,000                                                         2.5 · 2,000
+                                                                                                                              10−3
+     1,000                                                 1,000                                                              1,000
+             2   3   4   5     6 7 8 9 10 11 12 13                     2           3   4   5    6 7 8 9 10 11 12 13                    2      3   4   5    6 7 8 9 10 11 12 13
+                              c : κ(A) ≈ 10c                                                   c : κ(A) ≈ 10c                                             c : κ(A) ≈ 10c
+
+
+    10,000                                                10,000                                                            10,000
+                                                                                                                               −3
+     9,000                                                 9,000                                                        2 · 109,000
+     8,000                                                  8,000                                                            8,000                                               6 · 10−2
+     7,000                                                  10−4
+                                                         6 ·7,000                                                             10−3
+                                                                                                                        1.8 · 7,000
+                                                                                                                                                                                            Runtime [s]
+                                                                     ||QT Q−I||F
+
+
+
+
+                                                                                                                                      ||A−QR||F
+
+
+
+
+     6,000                                                 6,000                                                             6,000
+                                                                                                                                         ||A||F
+                                                                           m
+                                                     m
+m
+
+
+
+
+                                                                                                                        m
+
+
+
+
+                                                                                                                                                                                 4 · 10−2
+                                                                         √
+
+
+
+
+     5,000                                                 5,000                                                             5,000
+                                                                                                                        1.6 · 10−3
+     4,000                                                    −4
+                                                           4,000
+                                                         4 · 10                                                              4,000
+     3,000                                                 3,000                                                             3,000
+     2,000                                                 2,000                                                        1.4 · 10−3                                               2 · 10−2
+                                                                                                                             2,000
+     1,000                                               2 ·1,000
+                                                            10−4                                                             1,000
+             2   3   4    5    6 7 8 9 10 11 12 13                     2           3   4   5    6 7 8 9 10 11 12 13                    2      3   4   5    6 7 8 9 10 11 12 13
+                              c : κ(A) ≈ 10c                                                   c : κ(A) ≈ 10c                                             c : κ(A) ≈ 10c
+
+
+
+    Figure 5.3: Loss of orthogonality (left), relative QR factorization error (middle), and runtime
+                (right) for piled matrices with varying condition number and number of rows m. From
+                top to bottom, the rows correspond to sgeqrt, rWYQR, mpWYQR, and mpBQR3.
+
+
+
+
+    Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).                                                                                 2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                            20
+
+
+fp32 accumulators in norm computations rather than using fp16 throughout the entire algorithm.
+In addition, we included sgeqrt as a control to show timing changes and compared it with the
+other algorithms. In all cases, mpBQR3 and mpWYQR behave similarly in terms of accuracy,
+while mpWYQR can provide significant speedup.
+   The accuracy of mpWYQR still depends on ul , while the algorithm has fewer performance
+restrictions since it requires fewer precision conversions and performs more inner products in fp16,
+which increases the error bound by a constant. However, we showed that this constant does not
+significantly affect the relative error and loss of orthogonality compared with mpBQR3 in the
+numerical experiments, since both algorithms share the same heuristic bounds.
+   Our numerical experiments show that, on CPUs, the performance of our variants is currently
+limited by library support, since only GEMM is natively supported in fp16. With broader fp16
+support in numerical libraries, our variants and fp16 algorithms in general can achieve better perfor-
+mance on CPUs. As future work, we plan to develop a GPU implementation of mpWYQR, which
+we anticipate will achieve comparable, if not better, performance while maintaining comparable
+accuracy.
+
+
+Acknowledgments
+Anthropic was used to structure the first draft of Sections 1-3. These sections were reviewed by all
+authors and substantially changed. No new ideas were contributed by Claude, and it was not used
+to generate or suggest a literature review or any references. All ideas in this paper belong to the
+authors, and we take full responsibility for the content. E.O. is funded by the German Research
+Foundation (DFG) through the research training group 2297 “MathCoRe”, Magdeburg.
+
+
+References
+ [1] E. Anderson, Z. Bai, C. Bischof, J. Demmel, J. Dongarra, J. Du Croz, A. Greenbaum, S. Ham-
+     marling, A. McKenney, and D. Sorensen. LAPACK Users’ Guide. SIAM, Philadelphia, PA,
+     third edition, 1999.
+
+ [2] C. Bischof and C. Van Loan. The W Y representation for products of Householder matrices.
+     SIAM J. Sci. Statist. Comput., 8(1):S2–S13, 1987. doi:10.1137/0908009.
+ [3] P. Blanchard, N. J. Higham, F. Lopez, T. Mary, and S. Pranesh. Mixed precision block fused
+     multiply-add: Error analysis and application to GPU tensor cores. SIAM J. Sci. Comput.,
+     42(3):C124–C141, 2020. doi:10.1137/19M1289546.
+
+ [4] E. Carson, N. J. Higham, and S. Pranesh. Three-precision GMRES-based iterative refinement
+     for least squares problems. SIAM J. Sci. Comput., 42(6):A4063–A4083, 2020. doi:10.1137/
+     20M1316822.
+ [5] K.-T. Chen, Y.-T. Hwang, and Y.-C. Liao. VLSI design of a high throughput hybrid precoding
+     processor for wireless MIMO systems. IEEE Access, 7:85925–85936, 2019. doi:10.1109/
+     ACCESS.2019.2923251.
+ [6] M. P. Connolly and N. J. Higham. Probabilistic rounding error analysis of Householder QR
+     factorization. SIAM J. Matrix Anal. Appl., 44(3):1146–1163, 2023. doi:10.1137/22M1514817.
+ [7] J. Demmel, L. Grigori, M. Hoemmen, and J. Langou. Communication-optimal parallel and
+     sequential QR and LU factorizations. SIAM J. Sci. Comput., 34(1):A206–A239, 2012. doi:
+     10.1137/080731992.
+ [8] A. Dmytryshyn, M. Fasi, N. J. Higham, and X. Liu. Mixed-precision algorithms for solving
+     the Sylvester matrix equation. arXiv:2503.03456, 2025. doi:10.48550/arXiv.2503.03456.
+ [9] B. Gao, D. Kressner, and M. Shao. A mixed precision algorithm for the matrix square root.
+     arXiv:2607.12430, 2026. doi:10.48550/arXiv.2607.12430.
+
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).      2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                         21
+
+
+[10] W. Gao, Y. Ma, and M. Shao. A mixed precision jacobi SVD algorithm. ACM Trans. Math.
+     Software, 51(1):1–33, 2025. doi:10.1145/3721124.
+
+[11] G. H. Golub and C. F. Van Loan. Matrix Computations. Johns Hopkins Studies in the
+     Mathematical Sciences. Johns Hopkins University Press, Baltimore, fourth edition, 2013.
+[12] A. Haidar, T. T. Dong, S. Tomov, P. Luszczek, and J. Dongarra. A framework for batched
+     and GPU-resident factorization algorithms applied to block Householder transformations. In
+     International Conference on High Performance Computing, pages 31–47. Springer, 2015.
+
+[13] N. Halko, P.-G. Martinsson, and J. A. Tropp. Finding structure with randomness: Probabilis-
+     tic algorithms for constructing approximate matrix decompositions. SIAM Review, 53(2):217–
+     288, 2011. doi:10.1137/090771806.
+[14] N. J. Higham. Accuracy and Stability of Numerical Algorithms. Applied Mathematics. SIAM
+     Publications, Philadelphia, second edition, 2002. doi:10.1137/1.9780898718027.
+[15] N. J. Higham and T. Mary. Mixed precision algorithms in numerical linear algebra. Acta
+     Numerica, 31:347–414, 2022. doi:10.1017/s0962492922000022.
+[16] A. S. Householder. Unitary triangularization of a nonsymmetric matrix. Journal of the ACM,
+     5(4):339–342, 1958.
+
+[17] IEEE Standard for Floating-Point Arithmetic, IEEE Std 754-2019 (Revision of IEEE 754-
+     2008). The Institute of Electrical and Electronics Engineers, New York, USA, 2019. doi:
+     10.1109/IEEESTD.2019.8766229.
+[18] M. Köhler and P. Benner. Low precision Fortran – enabling low precision floating point
+     arithmetic in modern Fortran. arXiv:2606.16709, 2026. doi:10.48550/arXiv.2606.16709.
+[19] M. Köhler, E. Oktay, X. Liu, and P. Benner. Low precision Fortran implementation of reduced
+     and mixed-precision block Householder QR factorization, Oct. 2026. doi:10.5281/zenodo.
+     23555819.
+[20] Y. Leng, G. Zou, H. Wang, P. Wu, and S. Zhang. High performance householder QR fac-
+     torization on emerging GPU architectures using tensor cores. IEEE Trans. Parallel Distrib.
+     Syst., 36(3):422–436, 2025. doi:10.1109/TPDS.2024.3522776.
+[21] K. Lund, E. Oktay, E. Carson, and Y. Ma. BlockStab, 2024. URL: https://github.com/
+     katlund/BlockStab.
+
+[22] W. J. Maddox, A. Potapcynski, and A. G. Wilson. Low-precision arithmetic for fast Gaussian
+     processes. In Uncertainty in Artificial Intelligence, pages 1306–1316. PMLR, 2022.
+[23] D. Rabinkin, W. Song, M. Vai, and H. Nguyen. Adaptive array beamforming with fixed-point
+     arithmetic matrix inversion using Givens rotations. In Advanced Signal Processing Algorithms,
+     Architectures, and Implementations XI, volume 4474 of Proceedings of SPIE, 2001. doi:
+     10.1117/12.448661.
+[24] F. Rotella and I. Zambettakis. Block Householder transformation for parallel QR factorization.
+     Appl. Math. Lett., 12(4):29–34, 1999.
+[25] R. Schreiber and C. Van Loan. A Storage-Efficient W Y Representation for Products of
+     Householder Transformations. SIAM J. Sci. Statist. Comput., 10(1):53–57, 1989. doi:10.
+     1137/0910005.
+[26] J. H. Wilkinson. Rounding Errors in Algebraic Processes. SIAM, second edition, 2023. doi:
+     10.1137/1.9781611977523.
+[27] L. M. Yang, A. Fox, and G. Sanders. Rounding error analysis of mixed precision block
+     Householder QR algorithms. SIAM J. Sci. Comput., 43(3):A1723–A1753, 2021. doi:10.
+     1137/19M1296367.
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).   2026-10-30
+P. Benner, M. Köhler, X. Liu, E. Oktay                                                        22
+
+
+[28] A. Zhang, B. D. Verma, J. Van Lent, and G. Ballard. Efficient CP rounding using alternating
+     least squares with QR decomposition. SIAM J. Matrix Anal. Appl., 47(2):544–563, 2026.
+     doi:10.1137/25M1742333.
+
+
+
+
+Preprint (Max Planck Institute for Dynamics of Complex Technical Systems, Magdeburg).   2026-10-30
+

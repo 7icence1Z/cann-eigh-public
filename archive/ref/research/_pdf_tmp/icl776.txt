@@ -1,0 +1,734 @@
+Divide and Conquer Symmetric Tridiagonal Eigensolver for Multicore Architectures
+
+
+                             Grégoire Pichon∗ , Azzam Haidar† , Mathieu Faverge∗ , Jakub Kurzak†
+                                 ∗ Bordeaux INP, Inria Bordeaux - Sud-Ouest, Talence, France
+                                               † Innovative Computing Laboratory
+                                          The University of Tennessee, Knoxville, USA
+
+
+   Abstract—Computing eigenpairs of a symmetric matrix is            implementations.
+a problem arising in many industrial applications, including            The symmetric eigenproblem is a problem arising in
+quantum physics and finite-elements computation for automo-          many applications, such as quantum physics, chemistry and
+biles. A classical approach is to reduce the matrix to tridiagonal
+form before computing eigenpairs of the tridiagonal matrix.          statistics. A standard approach for computing eigenpairs is
+Then, a back-transformation allows one to obtain the final           first to reduce the matrix to a tridiagonal form T :
+solution. Parallelism issues of the reduction stage have already
+been tackled in different shared-memory libraries. In this                                   A = QT QT                         (1)
+article, we focus on solving the tridiagonal eigenproblem, and
+we describe a novel implementation of the Divide and Conquer         where A is the considered dense n-by-n original matrix and
+algorithm. The algorithm is expressed as a sequential task-flow,     Q an orthogonal matrix. Then, a tridiagonal eigensolver is
+scheduled in an out-of-order fashion by a dynamic runtime            used to compute eigenpairs of the tridiagonal matrix.
+which allows the programmer to play with tasks granularity.
+The resulting implementation is between two and five times                                   T = V ΛV T                        (2)
+faster than the equivalent routine from the I NTEL MKL
+library, and outperforms the best MRRR implementation for            where V is the matrix of orthogonal eigenvectors, and Λ
+many matrices.                                                       the diagonal matrix encoding the eigenvalues. Finally, the
+   Keywords-Eigensolver, multicore, task-based programming,          resulting eigenvectors are updated according to the original
+P LASMA, LAPACK                                                      matrix:
+                                                                                         A = (QV )Λ(QV )T                     (3)
+                      I. I NTRODUCTION
+                                                                        The P LASMA project [1], [2] started a few years ago to
+   With the recent emergence of architectures with many              revisit well-known algorithms of the LAPACK library, and
+cores, algorithms have to be re-designed to take advantage           to adapt their implementations to current multicore systems.
+of the new hardware solutions. The level of parallelism to           P LASMA algorithms follow a task-flow model, which allows
+express becomes so significant that, according to Amdahl’s           the programmer to utilize a huge level of parallelism through
+law, some algorithms see their performance decrease dra-             a fine task granularity. The symmetric eigenproblem has
+matically due to the cost of their sequential portion. In            already been studied in P LASMA, with the implementation of
+addition, the fork/join model has reached its limits due to          a new routine to compute the tridiagonal reduction [3]. The
+the cost of synchronizations on a number of resources that           back-transformation relies on matrix products and is already
+keep increasing. Recently, many runtimes have emerged to             efficient on recent architectures. However, the solution of
+limit and find solutions to this problem. The task-based             the tridiagonal eigenproblem is computed using LAPACK
+approach is a way to avoid many of those barriers as they            routines, and only exploits parallelism through level 3 BLAS
+can be expressed as local barriers, concerning a smaller             operations if correctly linked with a multi-threaded imple-
+number of tasks. A runtime schedules tasks on the multiple           mentation such as the I NTEL MKL or the AMD ACML
+computational units available according to their dependency          libraries. Thus, we would like to propose a new tridiagonal
+analysis. Thus, the sequential part of the original algorithm        eigensolver, based on a task-flow programming model, on
+can sometimes be computed alongside other tasks. Further-            top of the internal Q UARK runtime.
+more, using tile algorithms allows us to take advantage of              Regarding this problem, four algorithms are available: QR
+data locality by pipelining operations that exploit the same         iterations, Bisection and Inverse Iteration (BI), Divide and
+data. A contiguous memory can be divided up in the tile              Conquer (D&C), and Multiple Relatively Robust Represen-
+distribution in such a way that it provides a good task              tations (MRRR). The first two, QR and BI, are presented
+granularity depending on the architecture. Combining both            in [4], but a performance comparison made by Demmel et
+approaches expresses more parallelism, and exploits current          al. [5] compared LAPACK algorithms and concluded that
+architectures as much as possible. Here, we focus on the             D&C and MRRR are the fastest available solvers. However,
+symmetric eigenproblem for a multicore system, to see how            while D&C requires a larger extra workspace, MRRR is
+such a task-based tile algorithm can outperform existing             less accurate. Accuracy is a fundamental parameter, because
+the tridiagonal eigensolver is known to be the part of the       distribute the computation among all the available nodes.
+overall symmetric eigensolver where accuracy can be lost.        In addition, the merge steps present much more parallelism
+D&C is more robust than MRRR, which can fail to provide          than the LAPACK version, where only the updating process
+an accurate solution in some cases. In theory, MRRR is           performs BLAS 3 operations. Both LAPACK and S CA LA-
+a Θ(n2 ) algorithm, whereas D&C is between Θ(n2 ) and            PACK implementations are included in the I NTEL MKL
+Θ(n3 ), depending on the matrix properties. In many real-        library [13].
+life applications, D&C is often less than cubic while MRRR
+seems to be slower than expected due to the number of
+                                                                    MRRR, designed by Dhillon [14], has also been studied
+floating divisions and the cost of the iterative process.
+                                                                 for multicore architectures. The objective of MRRR is to
+The main asset of MRRR is that a subset computation is
+                                                                 find a suitable standard symmetric indefinite decomposition
+possible, reducing the complexity to Θ(nk) for computing
+                                                                 LDLT of the tridiagonal matrix, such as a small change in
+k eigenpairs. Such an option was not included within the
+                                                                 L causes a small change in D. Such a representation allows
+classical D&C implementations, or it only reduced the cost
+                                                                 for computing eigenvectors with a relatively high accuracy.
+of the updating phase of the last step of the algorithm [6].
+                                                                 On the other hand, it requires well separated eigenvalues. A
+Considering the fact that accuracy and robustness are impor-
+                                                                 representation divides the eigenvalues spectrum into subsets
+tant parameters, the objective of this paper is to introduce a
+                                                                 of close eigenvalues. Then, a new representation L0 D0 L0T =
+new task-based Divide and Conquer algorithm for computing
+                                                                 LDLT − σId is computed with σ chosen in order to
+all eigenpairs of a symmetric tridiagonal matrix.
+                                                                 break existing clusters. This process is repeated until each
+   The rest of the paper is organized as follows. We present
+                                                                 cluster contains only one eigenvalue. Then, eigenvectors
+the sequential algorithm in Section III, followed by the
+                                                                 can be computed. With such an approach, a good level
+parallelization strategy in Section IV. Then, Section V
+                                                                 of parallelism is expressed: an eigenvector computation is
+describes the testing environment with a set of matrices
+                                                                 independent from the rest. However, the LAPACK version
+presenting different properties, and analyzes our results in
+                                                                 does not rely on level 3 BLAS operations, so it is more
+comparison with existing concurrents. Finally, Section VI
+                                                                 difficult to exploit parallelism. S CA LAPACK provides a
+concludes with some prospects of the current work.
+                                                                 parallel implementation for distributed architectures, but the
+                    II. R ELATED W ORK                           available routine in the API is for the complete symmet-
+                                                                 ric eigenproblem. The fastest implementation for shared-
+   As we mentioned in Section I, four algorithms are avail-
+                                                                 memory systems was developed by the Aachen Institute for
+able in LAPACK [7] to solve the tridiagonal eigenproblem.
+                                                                 Advanced Study in Computational Engineering Science in
+In this part, we will focus only on D&C and MRRR, the
+                                                                 MR3 -SMP [15]. The algorithm is expressed like a flow of
+fastest available solvers. However, different approaches can
+                                                                 sequential tasks and relies on P OSIX threads. Their internal
+be used to solve the complete symmetric eigenproblem.
+                                                                 runtime can schedule tasks statically or dynamically. Their
+The Jacobi eigenvalue algorithm [4] is an iterative process
+                                                                 experiments showed how well it outperforms the original
+to compute eigenpairs of a real symmetric matrix, but
+                                                                 MRRR algorithm with naive fork-join parallelization. They
+it is not that efficient. Recently, the QDWH (QR-based
+                                                                 also explain why the implementation is scalable, and how it
+dynamically weighted Halley) algorithm was developed by
+                                                                 exploits as much parallelism as possible. In addition, com-
+Nakatsukasa [8], and provides a fast solution to the full
+                                                                 putational timing shows that MR3 -SMP is often better than
+problem. Another approach is to reduce the matrix to band
+                                                                 the D&C from the I NTEL MKL library. It confirms that, as
+form (not especially tridiagonal form) before using a band
+                                                                 in many cases, the task-based approach is better suited than
+eigensolver. It has been investigated in the past, but here we
+                                                                 the fork/join model provided by the I NTEL MKL library for
+will focus more precisely on the tridiagonal eigensolver.
+                                                                 modern architectures. As Demmel et al. showed that D&C
+   The Divide and Conquer algorithm is included in both
+                                                                 and MRRR are comparable in terms of performance for a
+LAPACK and S CA LAPACK [9], and – to our knowledge –
+                                                                 sequential run, it motivates our development of a task-based
+no faster implementation is available for multicore architec-
+                                                                 D&C to see how well this approach can challenge MR3 -
+tures. The LAPACK version [10] is sequential, and exploits
+                                                                 SMP.
+parallelism through level 3 BLAS operations. During the
+merge process, the main cost lies on two matrix products,
+and parallelizing those operations provides a good speedup          A heterogeneous approach of D&C algorithm for the
+with respect to the sequential execution. The first parallel     Singular Value Decomposition (SVD) problem has also been
+implementation was proposed in [11] to exploit the idea          studied in [16]. The algorithm is close to the one used for
+of partitioning the original problem. S CA LAPACK [12]           the eigenproblem, and both the secular equation and the
+expands the previous implementation for distributed ar-          GEMMs are computed on GPUs. The speedup with respect
+chitectures. Contrary to LAPACK where subproblems are            to the I NTEL MKL library is interesting, but we cannot
+sequential, the S CA LAPACK implementation allows us to          exploit those improvements in our task-based approach.
+               III. T HE SEQUENTIAL ALGORITHM                                for all i the eigenvalues/vectors of R are the zeros of w(λ),
+                                                                             where
+   A symmetric tridiagonal eigensolver computes the spec-                                                       n
+tral decomposition of a tridiagonal matrix T such that:                                                       X      ζi2
+                                                                                                w(λ) ≡ 1 + β                           (7)
+                                                                                                                  d −λ
+                                                                                                               i=1 i
+                  T = V ΛV T with V V T = I                           (4)
+
+where V are the eigenvectors, and Λ the eigenvalues. The                     where di are the components of D after solving each
+original Divide and Conquer algorithm was designed by                        independent subproblem. Equation 7 is known as the secular
+Cuppen [17] and later [18] proposed a stable version of                      equation. Note that when the di are equal (meaning that
+this algorithm. This algorithm has been implemented by                       D has multiple eigenvalues) or when ζi = 0 or |ζi | = 1
+the state-of-art LAPACK and S CA LAPACK packages. We                         the problem is deflated meaning that some of its final
+follow the same strategy in our design. The D&C approach                     eigenpairs (λ, v) are directly known without the need of
+can then be expressed in three phases:                                       any computation. As a result, the deflation process prevents
+                                                                             the computation of eigenpairs (λ, v) of the merged system
+   • Partitioning the tridiagonal matrix T into p subproblems
+                                                                             R, which is acceptable to be eigenpairs of the father node
+      in a recursive manner forming a tree.
+                                                                             (here in this example, it is T ). Therefore, it reduces both
+   • The subproblems at the leaf of the tree are considered to
+                                                                             the number of secular equations and the size of the matrix
+      be simple or small eigenvalue problems. Each of these
+                                                                             product with Ṽ .
+      problems may be considered as an independent problem
+      without any data dependencies with the other leaves                       Finally, let us outline a detailed description of the merging
+      of the tree and solved by the classical QR iterations                  phase. It proceeds in seven steps:
+      technique which provides an accurate solution.                           • finding the deflation;
+   • Merge the subproblems which are defined by a rank-                        • permuting the vectors Ṽ in a way to have two sets
+      one modification of a tridiagonal matrix, and proceed                      (non-deflated and deflated vectors);
+      to the next level of the tree in a bottom-up fashion as                  • solving the secular equations of the non-deflated portion
+      shown in Figure 1.                                                         (compute the updated eigenvalues Λ and the compo-
+Thus, the main computational part of the D&C algorithm is                        nents of the updated eigenvectors X);
+the merging process. In order to describe the merging phase                    • compute a stabilization value for each eigenvector ac-
+
+and for the sake of simplicity, we define p = 2, but it is                       cording to Gu technique [18];
+easy to generalize for any p < n, with n being the matrix                      • permute back the deflated eigenvectors;
+
+size. Partitioning the problem with p = 2 gives:                               • compute the eigenvectors X of the updated system R;
+                                                                               • update the eigenvectors of the father system V = Ṽ ×
+                                                                           X.
+          T1    0                 1   1               T1   0
+T =                      +β                   =                     + βuuT      The D&C approach is sequentially one of the fastest meth-
+           0    T2                1   1                0   T2
+                                                                      (5)    ods currently available if all eigenvalues and eigenvectors
+                                                                             are to be computed [21]. It also has attractive parallelization
+where T 1 and T 2 are the two tridiagonal submatrices,                       properties as shown in [12].
+with the first and the last element modified by subtracting
+β respectively, u is a vector where ui = 1 only when
+i = n1 or i = n2 . Suppose that the solution of the
+eigenproblem of T1 and T2 are given by T 1 = V 1D1V 1T
+and T 2 = V 2D2V 2T . Thus, the merge phase consists of
+solving the system:
+
+                     T = Ṽ (D + βzz T )Ṽ T                          (6)
+
+where Ṽ = diag(V 1, V 2) and z = Ṽ T u. This system is
+solved by two steps, first we find the spectral decomposition
+of R = D + βzz T = XΛX T (which is called “rank-
+one modification”) and then we explicitly construct the
+eigenvectors V of T by performing a matrix product of the                                      Figure 1.   D&C merging tree
+updated eigenvectors X with the previous computed one’s
+(the eigenvectors Ṽ of the two sons) such as V = Ṽ × X.                       Given n the size of the problem and k the number of
+Golub [19], [20] has shown that if the di are distinct and the               non-deflated eigenvalues, the cost of the different steps of
+ζi (the components of z) are different from zero (ζi 6= 0)                   the merging phase are listed in Table III.
+                     Operation                        Cost
+      Compute the number of deflated eigenvalues      Θ(n)
+                                                                  in the divide and conquer process, and allows us to directly
+            Permute eigenvectors (copy)              Θ(n2 )       call LAPACK internal subroutines such as LAED4 for
+             Solve the secular equation              Θ(k2 )       computing the solution of the secular equation on each
+            Compute stabilization values             Θ(k2 )       eigenvector. In contrast to the classical algorithm, the data
+          Permute eigenvectors (copy-back)         Θ(n(n − k))
+           Compute eigenvectors X of R               Θ(k2 )       dependencies tracking of the task flow implementation is
+          Compute eigenvectors V = Ṽ X              Θ(nk2 )      not as straightforward and requires more attention because
+                               Table I                            of the dynamic computation of the number of the non-
+                  C OST OF THE MERGE OPERATIONS                   deflated eigenvalues. Note that the required workspace of
+                                                                  the algorithm depends on this computed deflation value and
+                                                                  thus workspace sizes become dynamic if one wants to keep
+  In the worst case, when no eigenvalue is deflated, the
+                                                                  the extra space as low as possible. To overcome the dynamic
+overall complexity can be expressed by:
+                                                                  output result, we decided to keep the same sequential task
+                                  log(n)
+      n      n            X n3       4n3                          flow style which looks simple. However, in this case tasks
+  3
+ n +2( )3 +4( )3 +· · · =       2i
+                                   =     +Θ(n2 ). (8)             related to the deflated and the non-deflated eigenvalues are
+      2      4            i=0
+                              2       3
+                                                                  submitted. This creates extra tasks without computational
+   We can observe that the overall complexity is dominated        work. The overhead is considered marginal compared to the
+by the cost of the last merge which is about (n3 ) operations.    computational cost of other tasks. As a result, the generated
+                                         3
+The two penultimate merges require n4 operations and the          task graph (DAG) is matrix independent: there will be as
+                                       3
+rest of the algorithm only requires n12 operations. Consid-       many tasks for a matrix with a lot of deflation as for a
+ering this result, computing both independent subproblems         matrix without deflation.
+and merging steps in parallel seems to be important. It is        Algorithm 1 Merge step
+worth noting that the greater the amount of deflations, the          Compute deflation( V )                           . Deflate
+lesser the number of required operations, which leads to             for each eigenvectors panel p do
+better performance. The amount of deflations depends on                  PermuteV( Vp , Vd ) . Permute and compress storage
+the eigenvalue distribution as well as the structure of the              LAED4( Vp )              . Solve the secular equation
+eigenvectors. In practice, most of the application matrices              ComputeLocalW( Vp , Wp )            . Local reduction
+arising from engineering areas provide a reasonable amount           end for
+of deflations, and so the D&C algorithm runs at less than            ReduceW( V , W )                                 . Reduce
+O(n2.4 ) instead of O(n3 ).                                          for each eigenvectors panel p do
+                                                                         CopyBackDeflated( Vp , Vd )
+              IV. PARALLELIZATION STRATEGY
+                                                                         ComputeVect( Vp , W ) . Stabilize new eigenvectors
+   P LASMA expresses algorithms as a sequential task flow.               UpdateVect( Vp , Vd )           . Update eigenvectors
+Dependencies between tasks are described through a set of            end for
+qualifiers: INPUT, OUTPUT, and INOUT, which define the
+access type to the data. A master thread submits those tasks         Most of the steps of the merging phase described in
+to the dynamic runtime Q UARK [22]. This later analyzes the       Section III can be redesigned in a parallel fashion by
+qualifiers to generate dependencies between tasks, and then       splitting the operations over a subset of eigenvectors, i.e.,
+schedule them in an out-of-order fashion over the working         panel of the matrix V . The parallel algorithm is described
+threads when their dependencies are satisfied. Algorithms         in Algorithm 1 and is composed of eight tasks:
+exploiting this approach usually splits the work by (square or       • Compute deflation: find if there is a possible deflation,
+rectangular) tiles covering the matrix. The tiling allows the           and generate the permutation to rearrange the eigenval-
+users to tune the execution from a few large efficient kernels          ues/eigenvectors in four groups: non-deflated of the first
+to numerous smaller kernels that provide more parallelism               subproblem V 1, the correlated eigenvectors between
+and better scalability. The data is often distributed following         V 1 and V 2, non-deflated of the second subproblem V 2,
+the same cutting to improve data locality of the kernels.               and the deflated eigenvalues. It returns the number of
+   Since computation of each eigenvector relies mostly on               non deflated eigenvalues.
+the secular equation (which computes the components vi               • PermuteV: Rearrange a set of vectors from V , to a
+of the eigenvector) followed by the stabilization step which            workspace in a compressed form: do not store the zeros
+will also operates on the vector by itself, we decided to               below V1, and above V2 from equation (6). Deflated
+implement the D&C algorithm using a panel distribution                  vectors are sorted at the end of this buffer.
+of the tasks, thus keeping the LAPACK column major                   • LAED4: Solves the secular equation on each non-
+layout (rectangular tiles fashion). Operations on matrices are          deflated eigenvalue computing the new eigenvalue λ of
+divided as a set of operations on eigenvectors panels. This             the rank-one modification problem R, and generating
+greatly simplifies the management of the task dependencies              the components of the new eigenvector. Every task is
+    a panel and thus works on a set of nb vectors.                 the kernel itself (the computing kernel might have different
+  • ComputeLocalW: The stabilization step described in             behavior depending on small and large nb). Dependencies
+    Section III is split over two tasks. First is the parallel     between the merging phases need to be handled correctly
+    set of ComputeLocalW tasks which are independent               to allow independent subproblems to be solved in parallel.
+    for every panel, and then the ReduceW task perform a           Since the tree is traversed in bottom-up fashion, different
+    reduction to generate the stabilization vector W . Hence,      merging process of the same level of the tree are always
+    the ComputeLocalW task consists of computing the               independent and thus can be solved in parallel. Moreover,
+    local contribution Wp to the stabilization vector W .          we can state that the merging process between two different
+  • ReduceW: Computes the stabilization vector W of all            level of the tree are independent if and only if they do
+    the panels.                                                    not belong to the same branch of the tree. Figure 2 shows
+  • CopyBackDeflated: Copies back the deflated vectors to
+    the end of father eigenvector matrix V . At this level,
+                                                                                                                      Scale T
+    when the previous steps finished, we know all the
+    permutation and sizes of deflation, so we can perform                                                           Partitioning
+
+    this copy back to allow using the workspace used for
+    storing it in the next steps.                                                         STEDC             STEDC               STEDC             STEDC
+
+
+
+  • ComputeVect: Stabilizes and compute the new non-
+                                                                                          Compute deflation                             Compute deflation
+
+    deflated eigenvectors X. Thanks to the W vector.
+  • UpdateVect: Updates the non-deflated eigenvectors X                             Permute V1            LAED4                      Permute V2             LAED4
+
+
+    by performing the matrix product V = Ṽ ×X described
+                                                                                                   ComputeLocalW                                    ComputeLocalW
+    in equation (6).
+                                                                                                    ReduceW                                          ReduceW
+
+   As shown in Algorithm 1, only two kernels remain
+sequential and create a join operation: the Compute deflation                            CopyBackDeflated                                 CopyBackDeflated
+
+
+
+and the ReduceW. However, these kernels are very fast (they                                ComputeVect                                       ComputeVect
+
+constitute less than 1% of the overall computational time),
+and they are local to each merging phase. Therefore, two                           UpdateVect            UpdateVect                 UpdateVect              UpdateVect
+
+
+independent merging phase have two independent Compute
+                                                                                                              Compute deflation
+deflation and ReduceW kernels that can run in parallel. This
+is not the case in the fork/join model provided by MKL LA-                          Permute V˜            LAED4              LAED4                Permute V˜
+
+
+PACK implementation that uses the multi-threaded BLAS
+                                                                                             ComputeLocalW                  ComputeLocalW
+library. A deep analysis of the task-flow model let us observe
+that some tasks have a dependency on every panel of the                                                             ReduceW
+
+matrix resulting in about Θ(n) data tracking complexity.
+In order to minimize the amount of dependencies being                                            CopyBackDeflated                      CopyBackDeflated
+
+
+tracked, we developed the GATHERV qualifier for the                                                ComputeVect                           ComputeVect
+Q UARK runtime. Therefore, all tasks have a constant number
+of dependencies. Those working on a panel have an extra                             UpdateVect            UpdateVect                UpdateVect              UpdateVect
+
+
+dependency on the full matrix with the GATHERV flag,
+                                                                                                                       Scale back
+while the join task (Compute deflation and ReduceW) has a
+single INOUT dependency on the full matrix. All tasks with
+the GATHERV flag can be scheduled concurrently since the
+                                                                   Figure 2. DAG of the D&C tridiagonal eigensolver for a matrix of size
+developer guarantees they work on independent data, and            1000, with a minimal partition size of 300, and a panel size of 500
+the join task waits for them to be completed before being
+scheduled. Then, it is possible to describe work similar to a      the task Direct Acyclic Graph (DAG) and its dependencies
+fork-join model on each subproblem with a constant number          obtained for a problem of size 1000, recursively partitioned
+of dependencies per task. This lowers the complexity of            down to achieve subproblem at the bottom of the tree of
+the dependency tracking algorithm. Furthermore, the task           size less than or equal to 300 (minimal partition size is
+parallelism and granularity of this technique is controlled        300). They will results in four subproblems of size 250
+by the panel size nb which is a parameter that is defined          each. We defined the panel size nb = 500 meaning that
+by the problem size but also can be chosen by the user.            our tasks are splited by panel of 500 columns. The first
+As usual, nb has to be tunned to take advantage of criteria        two nodes of the DAG are the tasks which prepare (scale if
+such as the number of cores (which define the amount of            necessary the tridiagonal matrix T ) and split the problem,
+parallelism required to fulfill the cores) and the efficiency of   then we can observe two sub-DAG (highlighted by the
+                                                                                     UpdateVect              ComputeVect
+rectangular border) corresponding to the two independent                               LAED4                ComputeLocalW
+merging process; followed by the sub-DAG at the bottom                             SortEigenvectors            STEDC
+that correspond to the final merge process. And finally if                             LASET               Compute deflation
+the original matrix T was scaled we need to apply the                                 PermuteV             CopyBackDeflated
+scale back. At the beginning, four independent eigenproblem                                 Table II
+are solved sequentially using the kernel STEDC. Then              C OLOR CODE OF THE KERNELS IN THE DAG AND EXECUTION TRACES
+the runtime will schedule in parallel the two independent
+merging process of a same level without coordinating the
+                                                                  of 4 with respect to the sequential implementation. In
+progress of each merge. Figure 2 allows us to explain the
+                                                                  Figure 3(a) we can easily determine the level of the tree
+importance of the parallelization we propose. Despite that
+                                                                  as well as each of the merging process. The evaluation of
+the D&C algorithm exhibit tree parallelism, our proposition
+                                                                  this trace in particular, the black color which corresponds
+of breaking the panel into chunks of sizes nb, will create
+                                                                  to the idle time, make us notice that there is more room
+extra tasks producing more parallelism that we can exploit
+                                                                  for improvements. Solving the secular equation (LAED4
+either at the bottom or at the top of the DAG. Every level
+                                                                  blue) represents around half of the execution time. It is
+of the DAG consists of tasks that can run in parallel. For
+example, in Figure 2, for the first two merges, the fifth level
+of the DAG, assuming there is no deflation, each LAED4
+has a size of 500 (it corresponds to the merging process of
+the two sons of size 250 each). Since our panel nb = 500
+we end up having one LAED4 task for merging son1 and
+son2, and another parallel LAED4 task for merging son3
+and son4 while if we change our nb to be 100 we can
+create 10 tasks. Note that we can observe in Figure 2 that
+the permute task can run in parallel with the LAED4 task
+while in Algorithm 1 they are sequential. We analyzed the                            (a) Multi-threaded vectors’ update
+algorithm and found that we can also create extra parallel
+task by requiring extra workspace. For that we integrated a
+user option that allows the algorithm to use extra workspace
+and thus can create more parallel tasks. For example, the
+permutation can be executed in parallel with the LAED4
+if there is extra workspace. Similarly, the CopyBack can
+be executed in parallel with the ComputeVect if this extra
+workspace is allowed. In practice, the effect of this option
+can be seen on a machine with large number of cores where
+we need to exhibit parallelism as much as possible.
+   The execution traces of Figure 3, illustrates the different                       (b) Multi-threaded merge operation
+level of parallelization exploited to achieve efficient compu-
+tation on multi-core and to avoid idle states. Those traces
+were obtained on a dual I NTEL octo-core machine. The
+matrix used is of type 4 as described in Table III, and of size
+10000×10000. We choose this type to illustrate the case with
+few deflated vectors implying expensive merge operations.
+The kernel’s color and name are listed in Table II. Two
+additional tasks are present: LASET which initializes the
+workspace to identity matrix, and SortEigenvectors which
+sorts the eigenvectors by ascending order of the eigenvalues.
+                                                                           (c) Exploiting the independence between subproblems
+
+   The sequential execution, which takes 18sec, shows that        Figure 3. Comparison of the execution traces on a type 4 matrix, with
+most of the time is spent on matrix products (UpdateVect).        few deflated vectors, when adding optimizations on a 16 core architecture
+For this case, it represents around 90% of the overall            then natural to parallelize this operation, as well as the
+time. The first idea is then to parallelize these operations      computation of the eigenvectors (purple). The result of
+(GEMM). The trace is illustrated in Figure 3(a) and provide       this optimization is illustrated in Figure 3(b). It provide a
+a makespan of only 4.3sec. This is similar to the I NTEL          speedup of a factor of two (1.8sec) on this 16 cores machine.
+MKL implementation on this architecture with a speedup            Note that if the machine has more cores, we can expect
+higher speedup factor. The assessment of the trace shows that               we used the MR3 -SMP 1.2 built with the same GCC.
+the last merging process at the top of the tree is the most                 The testing environment follows [5], [23], and is inspired
+time consuming (which confirm our complexity analysis)                      from [24]. It uses a large spectrum of tridiagonal matrices
+and could provide enough work for all the threads. However,                 in double precision described in table III with varying sizes
+some cores are still stalling during the small merges carried               from 2500 to 25000. In our testing environment, the k
+out at the bottom of the tree. Since these subproblems                      parameter is arbitrarily set to 1.0e6, and ulp is the relative
+are independent, they can be solved in parallel to exploit                  unit-in-the-place, computed by the LAPACK subroutine
+the available resources. This last improvement removes the                  dlamch for precision.
+synchronization barriers between the level of the tree, and re-                  Type                       Description
+                                                                                                                   1
+duces the idle time at the beginning of the trace. For instance,                  1                  λ1 = 1, λi = k  , i = 2..n
+                                                                                                                              1
+                                                                                  2                λi = 1, i = 1..n − 1, λn = k
+the two penultimate merges, previously computed one after                                                          i−1
+                                                                                                               −
+the other, as shown in Figure 3(b), are now computed in                           3                   λi = k       n−1 , i = 1..n
+
+parallel (Figure 3(c)). This provides a final improvement on                      4                         i−1
+                                                                                                 λi = 1 − ( n−1       1
+                                                                                                                )(1 − k ), i = 1..n
+the algorithm makespan, and a final speedup of twelve on                          5       n random numbers with log(i) uniformly distributed
+this problem. These traces showed an example for a matrix                         6                       n random numbers
+without a lot of deflation. Since D&C behavior is matrix-                         7             λi = ulp ∗ i, i = 1..n − 1, λn = 1
+                                                                                                                   p
+dependent, we illustrated in Figure 4 the execution trace with                    8     λ1 = ulp, λi = 1 + i ×         ulp, i = 2..n − 1, λn = 2
+a matrix of type 5 (see table III) of size 10000 × 10000.                         9          λ1 = 1, λi = λi−1 + 100 ∗ ulp, i = 2..n
+As opposed to the previous example (type 4), this test case                       10                   (1,2,1) tridiagonal matrix
+
+generates close to 100% of deflation. One can expect that                         11                       Wilkinson matrix
+                                                                                  12                       Clement matrix
+the merging process is now summarized by the permutation
+                                                                                  13                       Legendre matrix
+kernels which mean that the computational bound operations
+                                                                                  14                       Laguerre matrix
+(UpdateVect kernel), are mainly replaced by vector copies
+                                                                                  15                        Hermite matrix
+(Permute) which are memory bound. Despite this constraint,
+                                                                                                          Table III
+one can observe, a good level of parallelism and small idle                               D ESCRIPTION OF THE TEST MATRICES
+times with our proposed implementation. Note that due to
+the characteristics of the operations, the speedup expected                    For scalability and comparison with respect to the I NTEL
+will not be as high as the previous case.                                   MKL library implementation, we used matrices of type 2,
+                                                                            3, and 4, because they present different properties, with
+                                                                            about 20%, 50% and 100% of deflation respectively. Our
+                                                                            experiments showed that the proposed set of experiments
+                                                                            are representatives for the matrices presented in Table III.
+                                                                            Figure 5 presents the scalability of our implementation from
+                                                                            1 to 16 threads. Small amount of deflation cases showed up
+                                                                            to 12× speedup using the 16 threads. This behavior is similar
+                                                                            to the one illustrated in Section IV for the execution traces.
+                                                                            When the deflation ratio is high, the speedup decreases and
+Figure 4. Execution trace on a type 5 matrix, with almost 100% deflation,   highlights the transition from a compute bound to a memory
+on a 16 core architecture                                                   bound algorithm. For memory bound operations (Permute
+                                                                            kernel) the speedup can be determined by the bandwidth.
+     V. P ERFORMANCE AND N UMERICAL ACCURACY                                We can easily see that 4 threads are able to saturate the
+                   E VALUATION                                              bandwidth of the first socket and thus the speedup stagnate
+  Experiments were performed on a machine with 2 I N -                      around 4 till we start using the second socket (>8 threads).
+TEL X EON E5-2650v2 CPUs running at 2.6GHz (16 cores                        Figure 6 presents the speedup of our algorithm with respect
+total) and 64GB of memory. P LASMA was built using                          to the I NTEL MKL implementation. When the deflation
+GCC 4.4.7, and linked with the sequential I NTEL MKL                        level is large, our algorithm takes advantage of the par-
+11.2.0 and the HWL OC library. Experiments involving                        allelization of the subproblems and the secular equation.
+P LASMA were run with 16 threads bound to a dedicated                       As a consequence, it is four to six times faster. When the
+core. Experiments with LAPACK and S CA LAPACK were                          deflation level is small, and when the machine has small
+using the I NTEL implementation, with 16 threads and                        number of cores, the cost of the algorithm is mainly bound
+16 MPI processes respectively. Except for S CA LAPACK,                      by the cost of GEMM operations. Thus, one can expect that
+numactl --interleave=all was used to dispatch the                           the model based on multi-threaded BLAS (the LAPACK
+data in shared memory which will let the multi-thread MKL                   routines in the I NTEL MKL library) will marginally decrease
+library performing better. For the comparison with MRRR,                    the speedup for large matrices size from around 1.8× to
+                                                                                                             ing the tridiagonal eigensolver. In P LASMA, we use
+                              16
+                                             type2: ~100% deflation                                          numactl --interleave=all to distribute the data
+                              14             type3: ~50% deflation                                           among different NUMA nodes. However, with this approach
+                                             type4: ~20% deflation
+                              12                                                                             the data is not as close to the compute node as in S CA LA-
+                                                                                                             PACK. On the other side, S CA LAPACK prevents direct
+                              10
+                                                                                                             access to the data and data copies are required for exchanges
+        Speedup
+
+
+
+
+                                   8                                                                         between NUMA nodes. The speedup is then not as good as
+                                   6
+                                                                                                             the one shown above, but remains around two for matrices
+                                                                                                             with more than 20% of deflation. I also reaches four for test
+                                   4                                                                         cases with almost 100% deflation.
+                                   2
+
+                                   00        2      4       6      8        10       12      14         16                                                                          type1
+                                                            Number of threads                                                                                                       type2
+                                                                                                                                                                                    type3
+                                                                                                                                                                                    type4
+Figure 5.                              Scalability of the D&C algorithm on type 2, 3 and 4 matrices                                    10                                           type5
+
+
+
+
+                                                                                                                  time_MR3 / time_DC
+                                   8
+                                                                                                                                                                                    type6
+                                                                               type2: ~100% deflation                                                                               type7
+                                                                               type3: ~50% deflation                                                                                type8
+                                   7                                                                                                                                                type9
+                                                                               type4: ~20% deflation
+                                                                                                                                        2                                           type10
+                                   6                                                                                                                                                type11
+                                                                                                                                                                                    type12
+          time_MKL / time_Plasma
+
+
+
+
+                                                                                                                                        1
+                                   5                                                                                                                                                type13
+                                                                                                                                                                                    type14
+                                   4                                                                                                   0.5                                          type15
+                                   3                                                                                                     0   5000   10000   15000 20000     25000
+                                                                                                                                                              Matrix size
+                                   2
+                                                                                                             Figure 8. Timing of the MR3 -SMP implementation versus P LASMA D&C
+                                   1
+
+                                            5000        10000          15000        20000         25000         The comparison with MRRR is more complex than the
+                                                                Matrix size
+                                                                                                             comparison with other D&C eigensolvers. Indeed, D&C is
+Figure 6. Speedup of D&C algorithm with respect to the I NTEL MKL
+                                                                                                             efficient when eigenvalues are clustered, whereas MRRR is
+LAPACK implementation                                                                                        fast when the eigenvalues are well separated. The D&C
+                                                                                                             requires larger workspace, but its accuracy is better. All
+1.6×.                                                                                                        those parameters suggest that choosing one eigensolver is
+                                   8
+                                                                               type2: ~100% deflation        problem-dependent. As reported in Figure 8, the timing
+                                   7                                           type3: ~50% deflation         comparison with respect to MR3 -SMP is matrix-dependent.
+                                                                               type4: ~20% deflation
+                                                                                                             Both implementations are always faster than the correspond-
+                                   6
+                                                                                                             ing I NTEL MKL implementations, with the same accuracy.
+          time_MKL / time_Plasma
+
+
+
+
+                                   5                                                                         The slower MR3 -SMP is, the faster D&C becomes, and,
+                                   4                                                                         conversely, as stated by the theory. For most of the test cases,
+                                                                                                             our new algorithm is faster than MR3 -SMP and can be up
+                                   3
+                                                                                                             to 25× faster except for rare cases where it can be at max
+                                   2                                                                         1.8× slower. Considering the improvement with respect to
+                                   1
+                                                                                                             existing D&C implementations, those results are interesting,
+                                                                                                             because a larger set of matrices become faster to solve
+                                            5000        10000          15000        20000         25000
+                                                                Matrix size                                  using D&C than using MRRR. On an application where
+                                                                                                             performance is the main asset, we can suppose that using
+Figure 7. Speedup of D&C algorithm with respect to the I NTEL MKL                                            D&C or MRRR will depend on the matrix used. However,
+S CA LAPACK implementation
+                                                                                                             the main asset of D&C is the accuracy provided, and it is
+  Figure 7 presents the speedup with respect to the I N -                                                    better than the obtained accuracy with MRRR on both the
+TEL MKL S CA LAPACK implementation. Contrary to LA-                                                          orthogonality of the eigenvectors and the reduction of the
+PACK, S CA LAPACK already solves independent sub-                                                            tridiagonal matrix. In theory, for a matrix of size n and  √ a
+problems in parallel. Furthermore, the programming mod-                                                      machine precision of , D&C achieves errors of size n,
+els are different. As S CA LAPACK is developed for                                                           whereas MRRR error is in O(n).
+distributed architectures, the memory is naturally dis-                                                         Figures 9(a) and 9(b) present the eigenvectors orthogo-
+tributed among the different NUMA nodes before call-                                                         nality, and the reduction of the tridiagonal matrix preci-
+                    10-12                                                                      101
+                               MR3-SMP                                                                   MR3-SMP
+                    10-13      PLASMA D&C                                                                PLASMA D&C
+
+                    10-14
+                                                                                               100
+                    10-15
+    Orthogonality
+
+
+
+
+                                                                                    Time (s)
+                    10-16
+
+                    10-17
+                                                                                               10-1
+                         -18
+                    10
+
+                    10-19
+
+                    10-20 0     5000     10000         15000   20000   25000                   10-2 0   1000     2000   3000    4000 5000    6000     7000   8000
+                                                 Matrix size                                                                   Matrix size
+                                                         ||I−QQT ||
+                                  (a) Orthogonality:         N                                                 Figure 10.      Application matrices
+
+                    10-13                                                      the MR3 -SMP and the P LASMA D&C algorithm on a set of
+                               MR3-SMP                                         application matrices from the LAPACK stetester 1 and
+                               PLASMA D&C
+                    10-14                                                      described in [23]. Our D&C implementation outperforms
+                                                                               MR3 -SMP on almost all cases while providing a better
+                    10-15                                                      accuracy. However, those matrices are small and it is hard
+                                                                               to conclude anything about scalability and efficiency.
+     Reduction
+
+
+
+
+                    10-16
+                                                                                                                   VI. C ONCLUSION
+                    10-17
+                                                                                  We presented a new Divide and Conquer implementation,
+                    10-18                                                      exploiting parallelism through a task-flow model. Accord-
+                                                                               ing to the experiments we conducted, our implementa-
+                    10-19 0     5000     10000         15000   20000   25000   tion outperforms existing D&C implementations with the
+                                                 Matrix size
+                                                                               same accuracy. The task-based approach, using the runtime
+                                                      ||T −QΣQT ||
+                                  (b) Reduction:         ||T ||×N
+                                                                               Q UARK to schedule tasks, provides good performance, as
+                                                                               seen previously with the implementation of the reduction
+Figure 9. Stability of both MR3 -SMP and P LASMA D&C on the full set           to tridiagonal form. In addition, performance experiments
+of matrices with different sizes
+                                                                               showed that the implementation is competitive with the
+                                                                               best MRRR implementation on shared-memory architec-
+sion, respectively. Results shows that the precision of our                    tures. Considering the assets and the drawbacks of both
+implementation is comparable to that of D&C LAPACK,                            algorithms, and the fact that the problem is mainly matrix-
+and MR3 -SMP achieves the same results as MRRR LA-                             dependent, choosing one eigensolver depends on the ap-
+PACK. As predicted by the theory, D&C implementations                          plication. The extra amount of memory required by D&C
+are always more accurate than MRRR’s, with a difference                        could be problematic, but the robustness of the algorithm
+between one and two digits in our experiments in favor of                      ensures that we obtain an accurate solution. In addition, our
+D&C. In addition, the worst accuracy case for MR3 -SMP is                      algorithm presents a speedup on matrices extracted from
+the fastest run: when MR3 -SMP is faster than P LASMA, the                     real-life applications. Those matrices are well-known, and
+achieved accuracy is often less than the machine precision.                    we suppose they represent a good set to demonstrate the
+MRRR can achieve good accuracy, because all eigenvalues                        benefit of our new Divide and Conquer implementation.
+are computed before the eigenvectors. This provides addi-                         Our main improvement was to express more parallelism
+tional information on the matrix properties to stabilize the                   during the merge step where the quadratic operations be-
+process. As the tridiagonal eigensolver is the critical part of                come costly as long as the cubic operations are well paral-
+the complete symmetric eigensolver in terms of accuracy,                       lelized. A recent study by Li [25] showed that the matrix
+our results (always close to the machine precision) are                        products could be improved with the use of hierarchical
+interesting, because they are as accurate as the corresponding                 matrices, reducing the cubic part with the same accuracy.
+reduction stage, and they show that multiple threads do not                    Combining both solutions should provide a fast and accurate
+degrade the results. Previous implementations exhibit the                      solution, while reducing the memory space required.
+same accuracy, but the set of matrices where D&C outper-
+formed MRRR was smaller. Figure 10 shows the timing of                           1 http://crd-legacy.lbl.gov/∼osni/Codes/stetester/DATA
+   For future work, we plan to study the implementation                [10] J. D. Rutter, “A serial implementation of cuppen’s divide and
+for both heterogeneous and distributed architectures, in the               conquer algorithm for the symmetric eigenvalue problem,”
+MAGMA and DPLASMA libraries. As the Singular Value                         LAPACK Working Note, Tech. Rep. 69, Mar. 1994. [Online].
+                                                                           Available: http://www.netlib.org/lapack/lawnspdf/lawn69.pdf
+Decomposition (SVD) follows the same scheme as the
+symmetric eigenproblem, by reducing the initial matrix to              [11] J. Dongarra and D. C. Sorensen, “A fully parallel algorithm
+bidiagonal form and using a Divide and Conquer algorithm                   for the symmetric eigenvalue problem.” in PPSC, C. W. Gear
+as bidiagonal solver, it is also a good candidate for applying             and R. G. Voigt, Eds. SIAM, pp. 139–154.
+the ideas in this paper to the bidiagonal solver.
+                                                                       [12] F. Tisseur and J. Dongarra, “Parallelizing the divide and
+                                                                           conquer algorithm for the symmetric tridiagonal eigenvalue
+                     ACKNOWLEDGMENTS                                       problem on distributed memory architectures,” SIAM J. SCI.
+                                                                           COMPUT, vol. 20, pp. 2223–2236, 1998.
+  This material is based upon work supported by the Inria
+associate team MORSE and by the National Science Foun-                 [13] Intel, “Math kernel library,” https://software.intel.com/.
+dation under Grant No. ACI-1339822 and the Department
+of Energy.                                                             [14] I. S. Dhillon, “A new O(n2 ) algorithm for the
+                                                                           symmetric tridiagonal eigenvalue/eigenvector problem,”
+                          R EFERENCES                                      Ph.D. dissertation, EECS Department, University of
+                                                                           California, Berkeley, Oct 1997. [Online]. Available:
+[1] J. Dongarra, J. Kurzak, J. Langou, J. Langou, H. Ltaief,               http://www.eecs.berkeley.edu/Pubs/TechRpts/1997/5888.html
+    P. Luszczek, A. YarKhan, W. Alvaro, M. Faverge, A. Haidar,
+    J. Hoffman, E. Agullo, A. Buttari, and B. Hadri, “Plasma           [15] M. Petschow and P. Bientinesi, “MR3 -SMP: A symmetric
+    users’ guide: Parallel linear algebra software for multicore           tridiagonal eigensolver for multi-core architectures,” Parallel
+    architectures,” 2010.                                                  Computing, vol. 37, no. 12, 2011.
+
+[2] J. Kurzak, P. Luszczek, A. YarKhan, M. Faverge, J. Langou,         [16] D. Liu, R. Li, D. J. Lilja, and W. Xiao, “A divide-and-
+    H. Bouwmeester, and J. Dongarra, “Multithreading in the                conquer approach for solving singular value decomposition
+    plasma library,” 2013.                                                 on a heterogeneous system,” in Proceedings of the ACM
+                                                                           International Conference on Computing Frontiers, ser. CF ’13.
+                                                                           New York, NY, USA: ACM, 2013, pp. 36:1–36:10. [Online].
+[3] A. Haidar, H. Ltaief, and J. Dongarra, “Parallel reduction to          Available: http://doi.acm.org/10.1145/2482767.2482813
+    condensed forms for symmetric eigenvalue problems using ag-
+    gregated fine-grained and memory-aware kernels,” in Proceed-       [17] J. J. M. Cuppen, “A divide and conquer method for the
+    ings of 2011 International Conference for High Performance             symmetric tridiagonal eigenproblem,” vol. 36, no. 2, pp. 177–
+    Computing, Networking, Storage and Analysis, ser. SC ’11.              195, Apr. 1981.
+    New York, NY, USA: ACM, pp. 8:1–8:11.
+                                                                       [18] M. Gu and S. C. Eisenstat, “A divide-and-conquer algorithm
+[4] J. W. Demmel, Applied Numerical Linear Algebra. Philadel-              for the symmetric tridiagonal eigenproblem,” SIAM J. Matrix
+    phia, PA, USA: Society for Industrial and Applied Mathemat-            Anal. Appl., vol. 16, no. 1, pp. 172–191, Jan. 1995.
+    ics, 1997.
+                                                                       [19] G. H. Golub, “Some modified matrix eigenvalue problems,”
+[5] J. Demmel, O. Marques, B. N. Parlett, and C. Vomel,                    SIAM Review, vol. 15, no. 2, pp. 318–334, Apr. 1973.
+    “Performance and accuracy of lapack’s symmetric tridiagonal
+    eigensolvers.” SIAM J. Scientific Computing, vol. 30, no. 3,       [20] P. Arbenz and G. H. Golub, “On the spectral decomposition
+    pp. 1508–1526, 2008. [Online]. Available: http://dblp.uni-trier.       of hermitian matrices modified by low rank perturbations,”
+    de/db/journals/siamsc/siamsc30.html#DemmelMPV08                        SIAM J. Matrix Anal. Appl., vol. 9, no. 1, pp. 40–58, 1988.
+
+[6] T. Auckenthaler, V. Blum, H. J. Bungartz, T. Huckle, R. Jo-        [21] J. W. Demmel, Applied Numerical Linear Algebra.
+    hanni, L. Krämer, B. Lang, H. Lederer, and P. R. Willems, “Par-       Philadelphia, PA, USA: Society for Industrial and Applied
+    allel solution of partial symmetric eigenvalue problems from           Mathematics, 1997.
+    electronic structure calculations,” Parallel Comput., vol. 37,
+    no. 12, pp. 783–794, Dec. 2011.                                    [22] A. YarKhan, J. Kurzak, and J. Dongarra, “Quark users’ guide:
+                                                                           Queueing and runtime for kernels,” Innovative Computing
+[7] E. Anderson, Z. Bai, C. Bischof, L. S. Blackford, J. W.                Laboratory, University of Tennessee, Tech. Rep., 2011.
+    Demmel, J. J. Dongarra, J. Du Croz, A. Greenbaum, S. Ham-
+    marling, A. McKenney, and D. Sorensen, LAPACK Users’               [23] J. W. Demmel, O. A. Marques, B. N. Parlett, and
+    Guide. Philadelphia, PA: SIAM, 1992.                                   C. Vomel, “A testing infrastructure for LAPACK’s symmetric
+                                                                           eigensolvers,” LAPACK Working Note, Tech. Rep. 182, 2007.
+[8] Y. Nakatsukasa and N. J. Higham, “Stable and efficient spectral
+    divide and conquer algorithms for the symmetric eigenvalue         [24] A. Haidar, H. Ltaief, and J. Dongarra, “Toward a high
+    decomposition and the svd,” SIAM J. Scientific Computing, pp.          performance tile divide and conquer algorithm for the dense
+    –1–1, 2013.                                                            symmetric eigenvalue problem,” SIAM J. Scientific Computing,
+                                                                           pp. –1–1, 2012.
+[9] L. S. Blackford, J. Choi, A. Cleary, E. D’Azevedo, J. Demmel,
+    I. Dhillon, J. J. Dongarra, S. Hammarling, G. Henry, A. Petitet,   [25] S. Li, M. Gu, L. Cheng, X. Chi, and M. Sun, “An
+    K. Stanley, D. Walker, and R. C. Whaley, ScaLAPACK Users’              accelerated divide-and-conquer algorithm for the bidiagonal
+    Guide. Philadelphia, PA: SIAM, 1997.                                   SVD problem,” vol. 35, no. 3, pp. 1038–1057, 2014.
+

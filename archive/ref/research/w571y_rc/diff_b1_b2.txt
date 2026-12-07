@@ -1,0 +1,217 @@
+--- pkgB1
++++ pkgB2
+@@ -3191,47 +3191,40 @@
+             AscendC::Duplicate(SmU[tCoef + j * span], static_cast<uint32_t>(4 * j), np);
+         }
+     }
+ 
+     const bool fastCoef = ((span % 8) == 0) && (span <= 64);
+ 
+-    if (span <= 16) {
+-    if (fastCoef) {
++    // [w649-B2] 原代码是 `if (span <= 16) {…} else {…}` 两臂，两臂的循环体逐字相同，
++    //   只有 buildTab8 一项门控差异（span <= 16 臂根本不看 buildTab8）：
++    //     span <= 16 -> fastCoef
++    //     span >  16 -> fastCoef && buildTab8
++    //   ⇒ 合成一个条件 `fastCoef && (span <= 16 || buildTab8)`，对任意 (span, buildTab8)
++    //   与原两臂逐分支等价（span<=16 时布尔式化简为 fastCoef；span>16 时化简为 fastCoef&&buildTab8）。
++    //   循环体只留一份：执行的语句序列、顺序、repeat、元素数一条不变。
++    if (fastCoef && ((span <= 16) || buildTab8)) {
+         for (int64_t j = 0; j < mr; ++j) {
+             AscendC::Duplicate(SmU[tCoef8 + j * 8], static_cast<uint32_t>(4 * j), 8u);
+         }
+     }
+-    } else {
+-    if (fastCoef && buildTab8) {
+-        for (int64_t j = 0; j < mr; ++j) {
+-            AscendC::Duplicate(SmU[tCoef8 + j * 8], static_cast<uint32_t>(4 * j), 8u);
+-        }
+-    }
+-    }
+ 
+     SetFlag<HardEvent::S_V>(ev);
+     WaitFlag<HardEvent::S_V>(ev);
+ 
+-    if (span <= 16) {
+-
+-    for (int64_t d = 1; d < mr; d <<= 1) {
+-        int64_t m2 = mr - d;
+-        if (m2 > d) { m2 = d; }
+-        AscendC::Gather(Sm[tRep + d * span], Sm[tRep], SmU[tRep], 0u,
+-                        static_cast<uint32_t>(m2 * span));
+-    }
+-    } else {
+-    if (needRep && !(k621Rep && (span == 16))) {
+-
+-    for (int64_t d = 1; d < mr; d <<= 1) {
+-        int64_t m2 = mr - d;
+-        if (m2 > d) { m2 = d; }
+-        AscendC::Gather(Sm[tRep + d * span], Sm[tRep], SmU[tRep], 0u,
+-                        static_cast<uint32_t>(m2 * span));
+-    }
+-    }
++    // [w649-B2] 同理合并倍增表的第二臂：
++    //     span <= 16 -> 无条件建
++    //     span >  16 -> needRep && !(k621Rep && (span == 16))，而 span > 16 ⇒ span != 16
++    //                   ⇒ 化简为 needRep
++    //   ⇒ 合并为 `(span <= 16) || needRep`，对任意 (span, needRep, k621Rep) 逐分支等价。
++    if ((span <= 16) || needRep) {
++        for (int64_t d = 1; d < mr; d <<= 1) {
++            int64_t m2 = mr - d;
++            if (m2 > d) { m2 = d; }
++            AscendC::Gather(Sm[tRep + d * span], Sm[tRep], SmU[tRep], 0u,
++                            static_cast<uint32_t>(m2 * span));
++        }
+     }
+ }
+ 
+ __aicore__ inline void M1DRowUpd(LocalTensor<float>& obj,
+                                  LocalTensor<float>& Sm, LocalTensor<uint32_t>& SmU,
+                                  int64_t dstBase, int64_t dstStride,
+@@ -3460,120 +3453,71 @@
+         AscendC::Adds(lP, lP, pg, np);
+         AscendC::Div(av[i * vst], lOne, lP, np);
+         if (i + 1 < n) { AscendC::Muls(TZn[i * vst], av[i * vst], -e0[i] * sc, np); }
+         AscendC::Muls(bn[i * vst], av[i * vst], -e0[i - 1] * sc, np);
+     }
+ 
++    // [w649-B2] 归一化那一段原来也是 `if (n <= 16) {…} else {…}` 把同一段复制成两臂
++    //   （外加 else 臂里一条 `k621Rep && (n <= 16)` 的死臂）。把「选哪一臂」提成两个
++    //   与迭代轮次无关的标量，循环体只留 3 份互不相同的：
++    //     原 n<=16 且 pad==vst          -> normRow
++    //     原 n<=16 且 pad!=vst          -> normRep（原样无条件走 rep Mul）
++    //     原 n>16  且 pad==vst 且 n!=64 -> normRow
++    //     原 n>16  且其余               -> (n>0 && n<=255 && np<=64) ? normRep : 逐行
++    //   ⇒ normRow = (pad==vst) && (n<=16 || n!=64)
++    //     normRep = (n<=16) || (n>0 && n<=255 && np<=64)
++    //   对任意 (n, pad, vst, mr) 选臂结果与原代码逐分支相同（纯标量，不涉及任何浮点采样）。
++    const bool normRow = (pad == vst) && ((n <= 16) || (n != 64));
++    const bool normRep = (n <= 16) || ((n > 0) && (n <= 255) && (np <= 64u));
++
+     for (int64_t it = 0; it < kInvitIter; ++it) {
+ 
+         AscendC::Mul(Vp, Vp, av, static_cast<uint32_t>(n * vst));
+         for (int64_t i = 1; i < n; ++i) {
+             AscendC::MulAddDst(Vp[i * vst], bn[i * vst], Vp[(i - 1) * vst], np);
+         }
+-        if (n <= 16) {
+-
++        // [w649-B2] 原代码是三层臂：
++        //     if (n <= 16) { <var_all 的范数体> }
++        //     else { if (k621Norm && (n <= 16) && (mr >= n)) { <折树体> } else { <var_all 的范数体，逐字相同> } }
++        //   (i) 折树臂位于 `n > 16` 的 else 里却要求 `n <= 16` ⇒ **对任何 n 都不可达**
++        //       （不依赖 k621Norm 的取值），删它不改变任何 n 的任何输出；
++        //   (ii) 另一臂的循环体与 n <= 16 臂逐字相同 ⇒ 也删掉。
++        //   ⇒ 只留 var_all 的那一份，采样顺序原样不动：
++        //      Mul(lT) → i = n-2 .. 0 的 (MulAddDst 回代, MulAddDst 累加) → Sqrt。
+         AscendC::Mul(lT, Vp[(n - 1) * vst], Vp[(n - 1) * vst], np);
+         for (int64_t i = n - 2; i >= 0; --i) {
+             AscendC::MulAddDst(Vp[i * vst], TZn[i * vst], Vp[(i + 1) * vst], np);
+             AscendC::MulAddDst(lT, Vp[i * vst], Vp[i * vst], np);
+         }
+         AscendC::Sqrt(lN, lT, np);
+-        } else {
+-
+-        if (k621Norm && (n <= 16) && (mr >= n)) {
+-
+-            for (int64_t i = n - 2; i >= 0; --i) {
+-                AscendC::MulAddDst(Vp[i * vst], TZn[i * vst], Vp[(i + 1) * vst], np);
+-            }
+-            int64_t m = n;
+-            AscendC::Mul(Sm[tVecBuf], Vp, Vp, static_cast<uint32_t>(n * vst));
+-            while (m > 1) {
+-                const int64_t hf = m / 2;
+-                AscendC::Add(Sm[tVecBuf], Sm[tVecBuf], Sm[tVecBuf + hf * vst],
+-                             static_cast<uint32_t>(hf * vst));
+-                if ((m & 1) != 0) {
+-                    AscendC::Add(Sm[tVecBuf], Sm[tVecBuf], Sm[tVecBuf + (m - 1) * vst], np);
+-                }
+-                m = hf;
+-            }
+-            AscendC::Sqrt(lN, Sm[tVecBuf], np);
+-        } else {
+-
+-            AscendC::Mul(lT, Vp[(n - 1) * vst], Vp[(n - 1) * vst], np);
+-            for (int64_t i = n - 2; i >= 0; --i) {
+-                AscendC::MulAddDst(Vp[i * vst], TZn[i * vst], Vp[(i + 1) * vst], np);
+-                AscendC::MulAddDst(lT, Vp[i * vst], Vp[i * vst], np);
+-            }
+-            AscendC::Sqrt(lN, lT, np);
+-        }
+-        }
+         AscendC::Max(lN, lN, lLo, np);
+         AscendC::Div(lN, lOne, lN, np);
+ 
+-        if (n <= 16) {
+-        if (pad == vst) {
++        if (normRow) {
+             for (int64_t r0 = 0; r0 < n; r0 += mr) {
+                 int64_t rl = n - r0;
+                 if (rl > mr) { rl = mr; }
+                 AscendC::Gather(Sm[tVecBuf], lN, SmU[tRep], 0u,
+                                 static_cast<uint32_t>(rl * vst));
+                 AscendC::Mul(Vp[r0 * vst], Vp[r0 * vst], Sm[tVecBuf],
+                              static_cast<uint32_t>(rl * vst));
+             }
+-        } else {
+-
++        } else if (normRep) {
+             AscendC::BinaryRepeatParams rN;
+             rN.dstBlkStride  = 1;
+             rN.src0BlkStride = 1;
+             rN.src1BlkStride = 1;
+             rN.dstRepStride  = static_cast<uint8_t>(vst / 8);
+             rN.src0RepStride = static_cast<uint8_t>(vst / 8);
+             rN.src1RepStride = 0;
+             AscendC::Mul(Vp, Vp, lN, static_cast<uint64_t>(np),
+                          static_cast<uint8_t>(n), rN);
+-        }
+         } else {
+-        if ((pad == vst) && (n != 64)) {
+-            if (k621Rep && (n <= 16)) {
+-
+-                AscendC::BinaryRepeatParams rN;
+-                rN.dstBlkStride  = 1;
+-                rN.src0BlkStride = 1;
+-                rN.src1BlkStride = 1;
+-                rN.dstRepStride  = static_cast<uint8_t>(vst / 8);
+-                rN.src0RepStride = static_cast<uint8_t>(vst / 8);
+-                rN.src1RepStride = 0;
+-                AscendC::Mul(Vp, Vp, lN, np, static_cast<uint8_t>(n), rN);
+-            } else {
+-                for (int64_t r0 = 0; r0 < n; r0 += mr) {
+-                    int64_t rl = n - r0;
+-                    if (rl > mr) { rl = mr; }
+-                    AscendC::Gather(Sm[tVecBuf], lN, SmU[tRep], 0u,
+-                                    static_cast<uint32_t>(rl * vst));
+-                    AscendC::Mul(Vp[r0 * vst], Vp[r0 * vst], Sm[tVecBuf],
+-                                 static_cast<uint32_t>(rl * vst));
+-                }
+-            }
+-        } else {
+-
+-            if ((n > 0) && (n <= 255) && (np <= 64u)) {
+-                AscendC::BinaryRepeatParams rM;
+-                rM.dstBlkStride  = 1;
+-                rM.src0BlkStride = 1;
+-                rM.src1BlkStride = 1;
+-                rM.dstRepStride  = static_cast<uint8_t>(vst / 8);
+-                rM.src0RepStride = static_cast<uint8_t>(vst / 8);
+-                rM.src1RepStride = 0;
+-                AscendC::Mul(Vp, Vp, lN, static_cast<uint64_t>(np),
+-                             static_cast<uint8_t>(n), rM);
+-            } else {
+-                for (int64_t i = 0; i < n; ++i) {
+-                    AscendC::Mul(Vp[i * vst], Vp[i * vst], lN, np);
+-                }
+-            }
+-        }
++            for (int64_t i = 0; i < n; ++i) {
++                AscendC::Mul(Vp[i * vst], Vp[i * vst], lN, np);
++            }
+         }
+     }
+ }
+ 
+ __aicore__ inline bool M1DALineInvitOrth(LocalTensor<float>& Sm, LocalTensor<uint32_t>& SmU,
+                                          LocalTensor<float>& Vp,

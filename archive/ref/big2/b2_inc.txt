@@ -1,0 +1,291 @@
+// ===== [W570-B2] 无屏障常驻 UB 主路径 begin =====
+// 每 block 独占 wv 个特征向量列（c0u..c0u+wv），零 CrossCore 同步、零 GM 往返。
+// 门槛（见 EighB2Ok）：8 <= n <= 200、n % 8 == 0、stride == n、uplo 两种都支持。
+// 算法：Householder 三对角化（矩阵常驻 UB，反射子就地存入列下方）
+//       -> Sturm 二分求 λ（lane = 一个特征值）-> 位移反迭代 + Rayleigh 商
+//       -> 逐列回代反射子 -> 一次 DataCopyPad 写出。
+// 对齐铁律：向量指令基址必须 8 float 对齐；反射子支撑起点 j+1 用「向下对齐 + 就地清零
+//   死区头部」处理，于是所有向量切片基址都是 8 的倍数，且不需要任何补边标量。
+__aicore__ inline int64_t B2A8(int64_t v) { return (v + 7) / 8 * 8; }
+__aicore__ inline int64_t B2AD(int64_t v) { return v & ~((int64_t)7); }
+
+// UB 预算（float 个数）
+__aicore__ inline int64_t B2Floats(int64_t n, int64_t w) {
+    return n * n + 4 * n + n * B2A8(w) + 3 * n + 2048;
+}
+
+// 每 block 负责的特征向量列宽（8 的倍数）
+__aicore__ inline int64_t B2W(int64_t n, int64_t nSlice) {
+    if (nSlice < 1) return B2A8(n);
+    const int64_t want = (n + nSlice - 1) / nSlice;
+    int64_t wv = B2A8(want);
+    if (wv > n) wv = B2A8(n);
+    return wv;
+}
+
+__aicore__ inline void B2Run(LocalTensor<float>& Sm, LocalTensor<uint32_t>& SmU,
+                             LocalTensor<uint8_t>& SmB, const GlobalTensor<float>& gA,
+                             GlobalTensor<float>& gW, GlobalTensor<float>& gV,
+                             int64_t n, uint32_t uplo, int64_t c0u, int64_t wv) {
+    const int64_t wp = B2A8(wv);
+    const int64_t oM = 0;                       // n*n  列主矩阵（第 j 列 = [j*n, j*n+n)）
+    const int64_t oD = n * n;                   // n    d
+    const int64_t oE = oD + n;                  // n    e（三对角化后复用为 tau）
+    const int64_t oV = oE + n;                  // n    全长反射子 v
+    const int64_t oP = oV + n;                  // n    p
+    const int64_t oZ = oP + n;                  // n*wp Z（行主：行 i 占 wp 个 lane）
+    const int64_t oT = oZ + n * wp;
+    const int64_t oW1 = oT;
+    const int64_t oW2 = oT + n;
+    const int64_t oW3 = oT + 2 * n;
+    const int64_t oIDX = oT + 3 * n;            // 64 (u32)  Gather 字节偏移表
+    const int64_t oTILE = oIDX + 64;
+    const int64_t oTILET = oTILE + 64;
+    const int64_t oMASK = oTILET + 64;          // 8 字节三角掩码
+    const int64_t oTRIDX = oMASK + 8;
+    const int64_t oBIS = oTRIDX + 64;           // 16 个 64 lane 向量
+    const int64_t oMSK2 = oBIS + 1024;          // 8 字节
+    const int64_t oRST = oMSK2 + 8;             // 64  ReduceSum 暂存
+    const int64_t oPIV = oRST + 64;             // wp*wp 前 wp 行 pivot
+
+    LocalTensor<float> M = Sm[oM];
+    LocalTensor<float> DD = Sm[oD];
+    LocalTensor<float> EE = Sm[oE];
+    LocalTensor<float> VB = Sm[oV];
+    LocalTensor<float> PB = Sm[oP];
+    LocalTensor<float> Z = Sm[oZ];
+    LocalTensor<float> W1 = Sm[oW1];
+    LocalTensor<float> W2 = Sm[oW2];
+    LocalTensor<float> W3 = Sm[oW3];
+    LocalTensor<uint32_t> IDX = SmU[oIDX];
+    LocalTensor<float> TILE = Sm[oTILE];
+    LocalTensor<float> TILET = Sm[oTILET];
+    LocalTensor<uint8_t> MASK = SmB[4 * oMASK];
+    LocalTensor<uint8_t> MSK2 = SmB[4 * oMSK2];
+    LocalTensor<float> RST = Sm[oRST];
+    LocalTensor<float> LAM = Sm[oBIS + 0];
+    LocalTensor<float> sLO = Sm[oBIS + 64];
+    LocalTensor<float> sHI = Sm[oBIS + 128];
+    LocalTensor<float> sMID = Sm[oBIS + 192];
+    LocalTensor<float> sCNT = Sm[oBIS + 256];
+    LocalTensor<float> sIDX = Sm[oBIS + 320];
+    LocalTensor<float> sG = Sm[oBIS + 384];
+    LocalTensor<float> sA1 = Sm[oBIS + 448];
+    LocalTensor<float> sA2 = Sm[oBIS + 512];
+    LocalTensor<float> sA3 = Sm[oBIS + 576];
+    LocalTensor<float> sA4 = Sm[oBIS + 640];
+    LocalTensor<float> sSIG = Sm[oBIS + 704];
+    LocalTensor<float> sONE = Sm[oBIS + 768];
+    LocalTensor<float> sZER = Sm[oBIS + 832];
+    LocalTensor<float> sT1 = Sm[oBIS + 896];
+    LocalTensor<float> sT2 = Sm[oBIS + 960];
+
+    const int64_t na = B2A8(n);
+
+    // ---- 0) 常量表 ----
+    for (int64_t k = 0; k < 8; ++k) { MASK.SetValue(k, (uint8_t)0); MSK2.SetValue(k, (uint8_t)0); }
+    for (int64_t k = 0; k < 64; ++k) {
+        const int64_t a = k % 8, b = k / 8;         // 块内行偏移 a、列偏移 b、k = b*8+a
+        SmU.SetValue(oTRIDX + k, (uint32_t)(4 * (oTILE + a * 8 + b)));
+        const bool ok = (uplo == 0) ? (a >= b) : (a <= b);
+        if (ok) MASK.SetValue(k >> 3, (uint8_t)(MASK.GetValue(k >> 3) | (uint8_t)(1u << (k & 7))));
+    }
+    Duplicate(sONE, 1.0f, 64);
+    Duplicate(sZER, 0.0f, 64);
+
+    // ---- 1) 载入 + 转置 + 三角镜像（只读输入的有效三角块，一次读两块写） ----
+    const int64_t nt8 = n / 8;
+    for (int64_t J = 0; J < nt8; ++J) {
+        for (int64_t I = J; I < nt8; ++I) {
+            const int64_t pR = (uplo == 0) ? I : J;
+            const int64_t pC = (uplo == 0) ? J : I;
+            DataCopyExtParams cpin(8, 32u, (uint32_t)((n - 8) * 4), 0u, 0u);
+            DataCopyPad(TILE, gA[(uint32_t)(pR * 8 * n + pC * 8)], cpin,
+                        AscendC::DataCopyPadExtParams<float>());
+            Gather(TILET, Sm, SmU[oTRIDX], 0u, 64);
+            LocalTensor<float> dstA = (uplo == 0) ? TILET : TILE;   // 列主块 (I,J)
+            LocalTensor<float> dstB = (uplo == 0) ? TILE : TILET;   // 列主块 (J,I)
+            if (I == J) {
+                Select(TILET, MASK, TILET, TILE,
+                       AscendC::SELMODE::VSEL_TENSOR_TENSOR_MODE, 64);
+                dstA = TILET;
+            }
+            for (int64_t b = 0; b < 8; ++b) Adds(M[(J * 8 + b) * n + I * 8], dstA[b * 8], 0.0f, 8);
+            if (I != J) {
+                for (int64_t a = 0; a < 8; ++a) Adds(M[(I * 8 + a) * n + J * 8], dstB[a * 8], 0.0f, 8);
+            }
+        }
+    }
+
+    // ---- 2) Householder 三对角化 ----
+    Duplicate(DD, 0.0f, (uint32_t)na);
+    Duplicate(EE, 0.0f, (uint32_t)na);
+    for (int64_t j = 0; j + 1 < n; ++j) {
+        const int64_t a0 = B2AD(j + 1);
+        const int64_t ntl = n - a0;
+        const float djj = M.GetValue(j * n + j);
+        for (int64_t i = a0; i < j + 1; ++i) M.SetValue(j * n + i, 0.0f);
+        Mul(W2, M[j * n + a0], M[j * n + a0], (uint32_t)ntl);
+        ReduceSum(sT1, W2, RST, (int32_t)ntl);
+        const float nrm2 = sT1.GetValue(0);
+        const float x0 = M.GetValue(j * n + j + 1);
+        float beta = 0.0f, sc = 0.0f;
+        if (nrm2 > 0.0f) {
+            const float bm = sqrtf(nrm2);
+            beta = (x0 >= 0.0f) ? (-bm) : bm;
+            const float den = x0 - beta;
+            if (den != 0.0f) sc = 1.0f / den;
+            else beta = 0.0f;
+        }
+        DD.SetValue(j, djj);
+        EE.SetValue(j, beta);
+        Muls(VB, M[j * n + a0], sc, (uint32_t)ntl);
+        VB.SetValue(j + 1 - a0, 1.0f);
+        Adds(M[j * n + a0], VB, 0.0f, (uint32_t)ntl);
+        // p = A22 * v（只用 [a0,n) 切片；头部落死区）
+        Duplicate(PB[a0], 0.0f, (uint32_t)ntl);
+        for (int64_t c = j + 1; c < n; ++c) {
+            const float vc = VB.GetValue(c - a0);
+            if (vc != 0.0f) Axpy(PB[a0], M[c * n + a0], vc, (uint32_t)ntl);
+        }
+        // A22 -= v p^T + p v^T
+        for (int64_t c = j + 1; c < n; ++c) {
+            const float pc = PB.GetValue(c);
+            const float vc = VB.GetValue(c - a0);
+            if (pc != 0.0f) Axpy(M[c * n + a0], VB[a0], -pc, (uint32_t)ntl);
+            if (vc != 0.0f) Axpy(M[c * n + a0], PB[a0], -vc, (uint32_t)ntl);
+        }
+    }
+    DD.SetValue(n - 1, M.GetValue((n - 1) * n + n - 1));
+
+    // ---- 3) 特征值：Sturm 二分（lane = 目标上标 c0u+lane） ----
+    Mul(W2, DD, DD, (uint32_t)na);
+    ReduceSum(sT1, W2, RST, (int32_t)na);
+    const float sdg = sT1.GetValue(0);
+    Mul(W2, EE, EE, (uint32_t)na);
+    ReduceSum(sT1, W2, RST, (int32_t)na);
+    const float seg = sT1.GetValue(0);
+    float srad = sqrtf(sdg + 2.0f * seg);
+    if (!(srad > 0.0f)) srad = 1.0f;
+    for (int64_t c = 0; c < wp; ++c) {
+        const int64_t m = c0u + c;
+        sIDX.SetValue(c, (float)((m < n) ? m : (n - 1)));
+        sLO.SetValue(c, -srad);
+        sHI.SetValue(c, srad);
+        sSIG.SetValue(c, 0.0f);
+        LAM.SetValue(c, 0.0f);
+    }
+    for (int64_t it = 0; it < 15; ++it) {
+        Add(sMID, sLO, sHI, 64);
+        Muls(sMID, sMID, 0.5f, 64);
+        Duplicate(sCNT, 0.0f, 64);
+        for (int64_t i = 0; i < n; ++i) {
+            Adds(sA1, sMID, -DD.GetValue(i), 64);          // sigma - d_i
+            if (i == 0) {
+                Adds(sG, sA1, 0.0f, 64);
+            } else {
+                const float ee = EE.GetValue(i - 1);
+                Adds(sA2, sG, 1e-20f, 64);
+                Duplicate(sA3, ee * ee, 64);
+                Div(sA4, sA3, sA2, 64);
+                Add(sG, sA1, sA4, 64);
+            }
+            Compare(MSK2, sG, sZER, AscendC::CMPMODE::GT, 64);
+            Select(sA3, MSK2, sONE, sZER, AscendC::SELMODE::VSEL_TENSOR_TENSOR_MODE, 64);
+            Add(sCNT, sCNT, sA3, 64);
+        }
+        Compare(MSK2, sCNT, sIDX, AscendC::CMPMODE::GT, 64);
+        Select(sHI, MSK2, sMID, sHI, AscendC::SELMODE::VSEL_TENSOR_TENSOR_MODE, 64);
+        Select(sLO, MSK2, sLO, sMID, AscendC::SELMODE::VSEL_TENSOR_TENSOR_MODE, 64);
+    }
+    Add(LAM, sLO, sHI, 64);
+    Muls(LAM, LAM, 0.5f, 64);
+
+    // ---- 4) 位移反迭代（2 轮）+ Rayleigh 商 ----
+    for (int64_t c = 0; c < wp; ++c) {
+        const float lam = LAM.GetValue(c);
+        const float absl = (lam < 0.0f) ? -lam : lam;
+        sSIG.SetValue(c, lam + (1.0f + absl) * 1e-5f);
+    }
+    for (int64_t i = 0; i < n; ++i) Duplicate(Z[i * wp], 1.0f + 0.001f * (float)i, (uint32_t)wp);
+    for (int64_t iter = 0; iter < 2; ++iter) {
+        for (int64_t i = 0; i < n; ++i) {
+            Adds(sA1, sSIG, -DD.GetValue(i), 64);
+            if (i == 0) {
+                Adds(sG, sA1, 0.0f, 64);
+            } else {
+                const float ee = EE.GetValue(i - 1);
+                Adds(sA2, sG, 1e-20f, 64);
+                Duplicate(sA3, ee * ee, 64);
+                Div(sA4, sA3, sA2, 64);
+                Add(sG, sA1, sA4, 64);
+            }
+            const int64_t pv = (i >= wp) ? (oM + i * n) : (oPIV + i * wp);
+            Muls(Sm[pv], sG, -1.0f, (uint32_t)wp);          // piv_i = -G_i
+            if (i == 0) {
+                Div(Z[0], Z[0], Sm[pv], (uint32_t)wp);
+            } else {
+                Axpy(Z[i * wp], Z[(i - 1) * wp], -EE.GetValue(i - 1), (uint32_t)wp);
+                Div(Z[i * wp], Z[i * wp], Sm[pv], (uint32_t)wp);
+            }
+        }
+        for (int64_t i = n - 2; i >= 0; --i) {
+            const int64_t pv = (i >= wp) ? (oM + i * n) : (oPIV + i * wp);
+            Duplicate(sT1, EE.GetValue(i), 64);
+            Div(sT2, sT1, Sm[pv], 64);                      // e_i / piv_i
+            Mul(sT1, sT2, Z[(i + 1) * wp], (uint32_t)wp);
+            Sub(Z[i * wp], Z[i * wp], sT1, (uint32_t)wp);
+        }
+    }
+    Duplicate(sA1, 0.0f, 64);
+    Duplicate(sA2, 0.0f, 64);
+    Duplicate(sA3, 0.0f, 64);
+    for (int64_t i = 0; i < n; ++i) {
+        Mul(sT1, Z[i * wp], Z[i * wp], (uint32_t)wp);
+        Axpy(sA1, sT1, DD.GetValue(i), (uint32_t)wp);
+        Add(sA3, sA3, sT1, (uint32_t)wp);
+        if (i > 0) {
+            Mul(sT2, Z[i * wp], Z[(i - 1) * wp], (uint32_t)wp);
+            Axpy(sA2, sT2, EE.GetValue(i - 1), (uint32_t)wp);
+        }
+    }
+    Div(sT2, sA1, sA3, 64);                                 // 先算 A/S
+    Add(sT1, sA2, sA2, 64);
+    Div(sT1, sT1, sA3, 64);                                 // 2B/S
+    Add(LAM, sT1, sT2, 64);                                 // Rayleigh 商
+    Sqrt(sT2, sA3, 64);
+    Div(sA3, sONE, sT2, 64);
+    for (int64_t i = 0; i < n; ++i) Mul(Z[i * wp], Z[i * wp], sA3, (uint32_t)wp);
+
+    // ---- 5) 回代：逆序应用反射子（逐列；反射子用矩阵里的对齐切片，tau 预算） ----
+    for (int64_t j = 0; j + 1 < n; ++j) {
+        const int64_t a0 = B2AD(j + 1);
+        const int64_t ntl = n - a0;
+        Mul(W2, M[j * n + a0], M[j * n + a0], (uint32_t)ntl);
+        ReduceSum(sT1, W2, RST, (int32_t)ntl);
+        const float nn = sT1.GetValue(0);
+        EE.SetValue(j, (nn > 0.0f) ? (2.0f / nn) : 0.0f);
+    }
+    for (int64_t c = 0; c < wp; ++c) {
+        ArithProgression(IDX, (uint32_t)(4 * (oZ + c)), (uint32_t)(4 * wp), (int32_t)na);
+        Gather(W1, Sm, IDX, 0u, (uint32_t)na);             // W1 = 第 c 条特征向量
+        for (int64_t j = n - 2; j >= 0; --j) {
+            const int64_t a0 = B2AD(j + 1);
+            const int64_t ntl = n - a0;
+            Mul(W3, M[j * n + a0], W1[a0], (uint32_t)ntl);
+            ReduceSum(sT1, W3, RST, (int32_t)ntl);
+            const float tt = -EE.GetValue(j) * sT1.GetValue(0);
+            Axpy(W1[a0], M[j * n + a0], tt, (uint32_t)ntl);
+        }
+        for (int64_t i = 0; i < n; ++i) Z.SetValue(i * wp + c, W1.GetValue(i));
+    }
+
+    // ---- 6) 写出 ----
+    for (int64_t c = 0; c < wv; ++c) W1.SetValue(c, LAM.GetValue(c));
+    DataCopyExtParams cpw(1, (uint32_t)(wv * 4), 0u, 0u, 0u);
+    DataCopyPad(gW[c0u], W1, cpw);
+    DataCopyExtParams cpv((uint16_t)n, (uint32_t)(wv * 4),
+                          (uint32_t)((wp - wv) * 4 / 32), (uint32_t)((n - wv) * 4), 0u);
+    DataCopyPad(gV[c0u], Z, cpv);
+}
+// ===== [W570-B2] end =====

@@ -1,0 +1,172 @@
+{
+ "_id": "6ab0f969b0477ec41e31c112",
+ "ID": 2133,
+ "contest_id": "6aa3bb4f2d3dd2c5aeab7eef",
+ "user_id": "6a915aaf98561350244a424d",
+ "name": "treelinemindistance",
+ "canonical_name": "treelinemindistance",
+ "version_no": 1,
+ "version_label": "v1",
+ "title": "最小安全距离计算算子 TreeLineMinDistance",
+ "desc": "## 算子说明\r\n\r\n### 算子功能\r\n\r\nTreeLineMinDistance 是面向输电通道智能巡检场景的自定义计算算子。算子接收一组树障三维点和一组输电导线三维线段，对每个树障点计算其到当前批次中**全部导线线段的最小欧氏距离**，并返回距离最近的线段索引。\r\n\r\n对于批次 b 中的树障点 P 和线段 j（起点 A、终点 C），点到**有限线段**的最小距离定义为：\r\n\r\n```text\r\nAC = C - A,  AP = P - A,  L = AC · AC\r\n\r\n若 L > 0（普通线段）：\r\n    t  = (AP · AC) / L\r\n    t' = min(1, max(0, t))        # 投影系数截断到 [0, 1]\r\n    Q  = A + t' · AC              # 线段上的最近点\r\n    d(P, S_j) = ||P - Q||_2\r\n\r\n若 L = 0（零长度线段，A 与 C 完全相等）：\r\n    d(P, S_j) = ||P - A||_2       # 线段退化为三维点\r\n```\r\n\r\n- 当 `0 ≤ t ≤ 1` 时，最近点在线段内部；当 `t < 0` 时最近点为起点 A；当 `t > 1` 时最近点为终点 C。本题计算的是点到**有限线段**的距离，不是点到无限延长直线的距离。\r\n- 对每个树障点在线段维做归约：\r\n\r\n```text\r\nmin_distance[b, i]        = min_{0 <= j < M} d(P[b,i], S[b,j])\r\nnearest_segment_idx[b,i]  = argmin_{0 <= j < M} d(P[b,i], S[b,j])\r\n```\r\n\r\n- **平局规则**：当多条线段与树障点的距离完全相同时，必须返回其中**索引最小**的线段。例如 d(P, S2) = d(P, S5) = 1.5 时，`nearest_segment_idx` 必须输出 2。\r\n- 当树障点位于某条线段上时，最小距离为 0，索引同样按最小索引优先规则确定。\r\n\r\n算子不负责树木识别、导线识别、点云分割、导线拟合及风险等级判定，只完成上述距离计算与最近线段索引归约。\r\n\r\n### 输入输出规格\r\n\r\n| 张量 | 方向 | 形状 | 数据类型 | 含义 |\r\n|------|------|------|----------|------|\r\n| tree_points | 输入 | [B, N, 3] | float32 / float16 | 树障点三维坐标 (x, y, z) |\r\n| line_segments | 输入 | [B, M, 2, 3] | float32 / float16 | 导线线段，`[b,m,0,:]` 为起点、`[b,m,1,:]` 为终点 |\r\n| min_distance | 输出 | [B, N] | 与输入相同 | 每个树障点到全部线段的最小欧氏距离 |\r\n| nearest_segment_idx | 输出 | [B, N] | int32 | 最近线段索引，取值范围 [0, M-1] |\r\n\r\n维度含义与范围：\r\n\r\n- B：批次大小，B ∈ [1, 8]；N：每批树障点数，N ∈ [1, 16384]；M：每批线段数，M ∈ [1, 1024]。B、N、M 均必须大于 0，不支持零元素张量。\r\n- 坐标最后一维固定为 3，对应 x、y、z。\r\n- 两个输入的批次维 B 必须一致，**不支持广播**。\r\n- 两个输入必须使用相同数据类型；仅支持 float16 和 float32。\r\n- 输入坐标建议范围 [-1000.0, 1000.0]，必须为有限实数，不支持 NaN、+Inf、-Inf。\r\n- 输入输出均为连续存储的 ND 张量，不要求支持非连续 Tensor、负 stride、转置视图或任意 stride 布局。\r\n- N 和 M **均可能不是 32 的整数倍**（典型值：N = 3、19、33、127、1003、4097；M = 7、19、31、33、129、513），实现不得假定任何维度或分块满足 32 字节对齐，尾块无效数据不得影响结果。\r\n\r\n### 属性参数\r\n\r\n无属性参数（attr_desc 为空）。\r\n\r\n### 功能示例\r\n\r\n**示例 1：投影落在线段端点外侧**\r\n\r\n```text\r\nB=1, N=3, M=1\r\ntree_points   = [(-3,4,0), (5,0,0), (13,-4,0)]\r\nline_segments = [((0,0,0), (10,0,0))]\r\n\r\nP0=(-3,4,0)：t=-0.3 < 0，最近点为起点 (0,0,0)，d = 5\r\nP1=(5,0,0) ：t=0.5，最近点 (5,0,0) 在线段上，d = 0\r\nP2=(13,-4,0)：t=1.3 > 1，最近点为终点 (10,0,0)，d = 5\r\n\r\nmin_distance        = [5.0, 0.0, 5.0]\r\nnearest_segment_idx = [0, 0, 0]\r\n```\r\n\r\n**示例 2：两条线段距离相同，返回最小索引**\r\n\r\n```text\r\nB=1, N=1, M=2，P = (0,0,0)\r\nS0 = ((1,1,0), (2,1,0))   -> 最近点 (1,1,0)，d = sqrt(2) ≈ 1.41421\r\nS1 = ((1,-1,0), (2,-1,0)) -> 最近点 (1,-1,0)，d = sqrt(2) ≈ 1.41421\r\n\r\nmin_distance        = [1.41421]\r\nnearest_segment_idx = [0]      # 距离相同，取索引 0 而非 1\r\n```\r\n\r\n**示例 3：零长度线段**\r\n\r\n```text\r\nB=1, N=1, M=2，P = (0,0,0)\r\nS0 = ((3,4,0), (3,4,0))   # 零长度线段（退化为点），d = 5\r\nS1 = ((0,6,0), (0,7,0))   # t < 0，最近点 (0,6,0)，d = 6\r\n\r\nmin_distance        = [5.0]\r\nnearest_segment_idx = [0]\r\n```\r\n\r\n### 精度要求\r\n\r\n```text\r\n|actual - expected| <= atol + rtol * |expected|\r\n```\r\n\r\n| 数据类型 | rtol | atol | 索引要求 |\r\n|----------|------|------|----------|\r\n| float32 | 1e-4 | 1e-4 | 完全一致 |\r\n| float16 | 1e-3 | 1e-3 | 完全一致 |\r\n\r\n- 距离结果逐元素全部满足误差要求，不允许只比较平均误差。\r\n- `nearest_segment_idx` 为 int32，必须逐元素精确匹配。\r\n- 相同距离测试使用严格对称的几何数据；普通测试会避免第一小与第二小距离过于接近。\r\n\r\n### 任务要求\r\n\r\n1. **功能正确性**：正确处理单批次/多批次、单点/单线段、大规模点线组合、投影在线段内部或端点、投影落在线段两侧、零长度线段、多条线段距离相同、float16/float32 以及非 32 整倍数尾块等全部场景。\r\n2. **float16 中间计算**：输入为 float16 时，坐标差值、向量点积、平方和、除法、投影系数、Clamp、距离比较、Min/ArgMin 及平方根计算均必须使用 float32（或等效高精度）完成，最终距离再转回 float16 输出；最近线段索引也必须基于高精度中间距离确定。\r\n3. **零长度线段**：不得执行除以 L = 0 的运算，不得产生除零、NaN 或 Inf；是否为零长度以量化后的实际值为准，不使用模糊阈值。\r\n4. **输出语义**：可以先比较距离平方完成 Min/ArgMin（argmin d 等价于 argmin d²），但最终 `min_distance` 必须输出实际欧氏距离，不得输出距离平方；平方根次数应尽量少。\r\n5. **内存与越界**：不得发生输入输出越界读写；尾块/填充数据不得产生虚假的最小距离。**不建议**生成完整的 (B, N, M) 或 (B, N, M, 3) 距离矩阵后再统一归约，该方式会带来过高的 Global Memory 与 UB 压力。\r\n6. **性能优化**：在保证正确性和精度的前提下，充分利用昇腾 NPU 硬件特性，包括向量化计算、合理 Tiling、多核并行、Global Memory 访问优化、片上数据复用、减少重复搬运、减少平方根次数、优化 ReduceMin/ArgMin 以及搬入—计算—搬出流水，使算子性能更优。",
+ "code_template": "custom_template",
+ "cann_version": "9.0.0",
+ "create_time": "2026-09-21T09:31:21.440Z",
+ "score_mode": 1,
+ "use_baseline": false,
+ "iterations": 5,
+ "difficulty": 4,
+ "tags": [],
+ "testcases": [
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd0291e",
+    "type": "default",
+    "baseline": null,
+    "ID": 17529
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd02922",
+    "type": "default",
+    "baseline": null,
+    "ID": 17530
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd02926",
+    "type": "default",
+    "baseline": null,
+    "ID": 17531
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd0292a",
+    "type": "default",
+    "baseline": null,
+    "ID": 17532
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd0292e",
+    "type": "default",
+    "baseline": null,
+    "ID": 17533
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd02932",
+    "type": "default",
+    "baseline": null,
+    "ID": 17534
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd02936",
+    "type": "default",
+    "baseline": null,
+    "ID": 17535
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd0293a",
+    "type": "default",
+    "baseline": null,
+    "ID": 17536
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd0293e",
+    "type": "default",
+    "baseline": null,
+    "ID": 17537
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd02942",
+    "type": "default",
+    "baseline": null,
+    "ID": 17538
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd02946",
+    "type": "default",
+    "baseline": null,
+    "ID": 17539
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd0294a",
+    "type": "default",
+    "baseline": null,
+    "ID": 17540
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd0294e",
+    "type": "default",
+    "baseline": null,
+    "ID": 17541
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd02952",
+    "type": "default",
+    "baseline": null,
+    "ID": 17542
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd02956",
+    "type": "default",
+    "baseline": null,
+    "ID": 17543
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd0295a",
+    "type": "default",
+    "baseline": null,
+    "ID": 17544
+   }
+  },
+  {
+   "testcase_id": {
+    "_id": "6abbe0b9694b590c3cd0295e",
+    "type": "default",
+    "baseline": null,
+    "ID": 17545
+   }
+  }
+ ],
+ "ranking_submission_mode": "latest",
+ "theory_show_answer": false,
+ "theory_max_attempts": null,
+ "theory_quota_days": 1,
+ "theory_quota_limit": 50,
+ "theory_pass_score": 60,
+ "theory_shuffle_questions": false,
+ "theory_shuffle_options": false,
+ "theory_selection_mode": "fixed",
+ "theory_questions": [],
+ "theory_quota_reset_at": "2026-09-21T09:31:21.440Z",
+ "theory_selection_rules": [],
+ "__v": 1,
+ "version_root_id": "6ab0f969b0477ec41e31c112"
+}

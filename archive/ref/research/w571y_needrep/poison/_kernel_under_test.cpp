@@ -1,0 +1,1 @@
+﻿#error "POISON: wrapper 没落在 build/<sig>/ 里，编译被污染文件接住 —— 只为让回退变成硬错误"

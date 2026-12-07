@@ -1,0 +1,1033 @@
+                                                                                                                                              1
+
+
+
+
+     MAGMA Batched: A Batched BLAS Approach
+    for Small Matrix Factorizations and Applications
+                       on GPUs
+    Tingxing Dong, Azzam Haidar, Piotr Luszczek, Stanimire Tomov, Ahmad Abdelfattah and Jack Dongarra
+
+       Abstract—A particularly challenging class of problems arising in many applications, called batched problems, involves linear algebra
+       operations on many small-sized matrices. We proposed and designed batched BLAS (Basic Linear Algebra Subroutines), Level-2
+       GEMV and Level-3 GEMM, to solve them. We illustrate how to optimize batched GEMV and GEMM to assist batched advance
+       factorization (e.g. bi-diagonalization) and other BLAS routines (e.g. forward/back substitution) to achieve optimal performance on
+       GPUs. Our solutions achieved up to 2.8-3× speedups compared to CUBLAS and MKL solutions, wherever possible. We applied our
+       batched methodology in a real-world Hydrodynamic application by reformulating the tensor operations into batched BLAS GEMV and
+       GEMM operations. A 2.5× speedup and a 1.4× greenup are obtained by changing 10% of the code. We accelerated and scaled it on
+       Titan supercomputer to 4096 nodes.
+
+       Index Terms—GPU, Batched, Bi-diagonalization, Hydrodynamic.
+
+                                                                             F
+1      I NTRODUCTION
+1.1     Background and Motivations                                               problems, the data movement via PCI-E cannot be hidden
+                                                                                 by enough computation. Their operation should be carried
+T    HE emergence of multicore and heterogeneous archi-
+     tectures requires many linear algebra algorithms to be
+redesigned to take advantage of the accelerators, such as
+                                                                                 on GPU only.
+
+
+GPUs. A particularly challenging class of problems, arising                      1.2   Related Work
+in numerous applications, involves the use of linear algebra
+                                                                                 Small problems can be solved efficiently on a single CPU
+operations on many small-sized matrices. The size of these
+                                                                                 core, e.g., using vendor supplied libraries such as MKL [7]
+matrices is usually the same, up to a few hundred. The num-
+                                                                                 or ACML [8] because the CPU’s memory hierarchy would
+ber of them can be thousands, even millions. Billions of 8x8
+                                                                                 favor a natural data reuse in cache. Batched factorizations
+and 32x32 eigenvalue problems need to be solved in mag-
+                                                                                 then can be efficiently computed for multicore CPUs by
+netic resonance imaging (MRI). Hydrodynamic simulations
+                                                                                 having a single core factorize a single problem at a time
+with Finite Element Method (FEM) need to compute thou-
+                                                                                 as investigated in our previous paper [9].
+sands of matrix-matrix (GEMM) and matrix-vector(GEMV)
+                                                                                     Getting high performance batched execution on accel-
+products [1]. The size of matrices increases with the order
+                                                                                 erators remains a challenging problem. In Villa et al.’s
+of methods, which can range from ten to a few hundred.
+                                                                                 batched LU implementation, a single CUDA thread or a
+GEMM in at the heart of deep neural network (DNN).
+                                                                                 single thread block was used to solve one linear system
+Rather than treating convolution as a problem of one large
+                                                                                 [10] [11]. Their implementation targets problems of sizes up
+GEMM operation, it is much more efficient to to view it as
+                                                                                 to 128. Their work is released in CUBLAS as the batched
+many small GEMMs [2]. In an astrophysics ODE solver [3],
+                                                                                 LU routine. Similar techniques of a warp of threads for a
+multiple zones are simulated, and each zone corresponds
+                                                                                 single factorization, were investigated by Wainwright [12]
+to a small linear system with an LU factorization [3]. If the
+                                                                                 for LU with full pivoting of size to 32. Recently, Intel added
+matrix is symmetric and definite, the problem is reduced to
+                                                                                 their first batched GEMM routine in MKL 11.3 on Xeon Phi
+a batched Cholesky factorization [4], [5].
+                                                                                 acclerators [13].
+    Compared to large matrix problems with more data                                 Batched one-sided factorizations (LU, QR, and Cholesky)
+parallel computation that are well suited on GPUs, the                           were developed in our previous papers [9] [14] [15]. The
+challenges of small matrix problems lie in: the computing                        one-sided factorizations are rich in compute-bound Level
+intensity (flops per memory refs) is relatively small and the                    3 BLAS operations, therefore the main efforts lie in en-
+sequential operations (usually in the form of BLAS Level 2                       hancing Level 3 BLAS operations algorithmically. Different
+routines) are relatively big. For large enough problems, the                     from previous work, here we consider two new classes of
+panel factorization and associated CPU-GPU data transfers                        linear algebra algorithms and a real application. The first
+can be overlapped with the GPU work [6]. For batched small                       algorithm is a two-sided Householder bi-diagonalization
+                                                                                 (GEBRD). The second is the forward and backward substitu-
+•     Authors are with the Innovative Computing Laboratory, University of        tion (TRSV) which is usually applied after one-sided factor-
+      Tennessee, Knoxville, TN, 37996.                                           izations in solving linear systems. Instead, the two problems
+      E-mail: tdong; haidar; luszczek; tomov; ahmad; dongarra@eecs.utk.edu
+                                                                                 are memory-bound algorithms rich in Level 2 BLAS GEMV
+                                                                                                                                                 2
+
+operations. In this paper, we show how our batched BLAS           sequence of in-place transformations of A as follows, whose
+approach minimizes memory transactions and improves the           storage is overwritten with the entries of bi-diagonal matrix
+bandwidth in the two algorithms. We compare our solution          B , matrix U and V , where vectors defining the left and
+with other solutions on CPU and GPU, if possible, and apply       right Householder reflectors are stored in matrix U and V ,
+                                                                  respectively.
+our approach in a real application. The same approach can              (0)                                                 
+                                                                               (0)     (0)     (0)              (1)  (1)  (1)
+be applied on other two-sided factorizations: Hessenberg               a11 a12 a13 a14                    b11 a12 a13 a14
+reduction (GEHRD) and tri-diagonalization (SYTRD), as                  (0)    (0)     (0)     (0)             (1)  (1)  (1) 
+                                                                      a21 a22 a23 a24                  v1 a22 a23 a24 
+                                                                                                        
+well. Beside of GEMV, GEHRD and SYTRD are also rich                    (0)    (0)     (0)     (0)  →         (1)  (1)  (1)  →
+                                                                      a31 a32 a33 a34                  v1 a32 a33 a34 
+in the other two BLAS-2 routines TRMV (triangular matrix-               (0)    (0)
+                                                                       a41 a42 a43 a44
+                                                                                       (0)     (0)              (1)  (1)
+                                                                                                          v1 a42 a43 a44
+                                                                                                                          (1)
+
+vector multiplication) and SYMV (symmetric matrix-vector
+                                                                          b11 b12       u1      u1          b11 b12 u1     u1
+                                                                                                                            
+multiplication), respectively. Our main efforts focus on the
+same-sized problems, that is, all the matrices are of identical          v1 a(2)22
+                                                                                         (2)
+                                                                                       a23 a24 
+                                                                                                 (2)
+                                                                                                          v1 b22 a(3)23
+                                                                                                                           (3)
+                                                                                                                          a24 
+                                                                      → v1 a(2) a(2) a(2)  →  v1
+                                                                                                                    (3)  (3)
+                                                                                                                               →
+size. Variable-sized problems are also considered, though to                     32      33      34              v2 a33 a34 
+                                                                                 (2)     (2)     (2)                  (3)  (3)
+a lesser extent.                                                          v1 a42 a43 a44                    v1   v2 a43 a44
+    Our contributions can be summarized as follows.                                                                        
+                                                                           b11 b12 u1           u1          b11 b12 u1    u1
+    •   First, we designed batched BLAS device functions                 v1 b22 b23            u2       v1 b22 b23 u2 
+                                                                      → v1             (4)     (4)  →                 (5)  →
+        and kernels. We examined the trade-offs between                          v2 a33 a34              v1    v2 b33 a34 
+                                                                                         (4)     (4)                      (5)
+        data reuse and degrees of parallelism. Memory align-               v1    v2 a43 a44                 v1   v2  v3 a44
+        ment and auto-tuning are adopted to optimize their
+                                                                                     b11 b12 u1 u1
+                                                                                                            
+        performance.                                                               v       b22 b23 u2 
+                                                                               → 1                            → U BV ∗ ,
+                                                                                                                       
+    •   Second, we redesigned two-sided bi-diagonalization                           v1      v2 b33 b34 
+        and linear system solves for batched execution on                            v1      v2     v3 b44
+        GPUs based on the batched BLAS approach. To
+                                                                  This algorithm is sequential and rich in Level 2 BLAS GEMV
+        our best knowledge, this work has not been seen
+                                                                  routine that is applied in every step for updating the rest of
+        before. Together with our previous paper, we formu-
+                                                                  the matrix. The blocked two-phase algorithm is described
+        lated a batched linear algebra framework, MAGMA
+                                                                  in Algorithm 1. The factorization of the panel Ai proceeds
+        batched, to solve many data-parallel, small-sized
+                                                                  in n/nb steps of blocking size nb. One step is composed by
+        problems/tasks.
+                                                                  BLAS and LAPACK routines, with LABRD for panel factor-
+    •   Third, we illustrated the batched methodology on
+                                                                  ization and GEMM for trailing matrix update. The panel
+        real-world applications and scaled it up to 4096
+                                                                  factorization LABRD is still sequential. The accumulated
+        nodes on the Titan supercomputer at Oak Ridge
+                                                                  transformations are saved in matrix X and Y , respectively.
+        National Laboratory.
+                                                                  Once the transformations are accumulated within the panel,
+    •   Finally, we analyzed the power and energy consump-
+                                                                  they can be applied to update trailing matrix once by
+        tion of the application on GPUs. By improving the
+                                                                  Level 3 BLAS operations efficiently. The blocked algorithm
+        bandwidth of on-chip memory with batched oper-
+                                                                  transforms half of the operations into Level 3 BLAS GEMM
+        ations, both time and power consumption can be
+                                                                  (for trailing matrix update) to make it between Level 2 and
+        lowered.
+                                                                  3.
+
+2   H OUSEHOLDER B I - DIAGONALIZATION                                     for i ∈ {1, 2, 3, . . . , n/nb} do
+                                                                             {Aix = A(i−1)×nb:(n−1),(i−1)×nb:i×nb }
+Singular value decomposition (SVD) is used to solve un-
+                                                                             {Aiy = A(i−1)×nb:i×nb,(i−1)×nb:(n−1) }
+derdetermined and overdetermined systems of linear equa-
+                                                                             {Ci = Ai×nb:(n−1),i×nb:(n−1) }
+tions. A high order FEM CFD simulation requires solving
+                                                                             Panel Factorize LABRD(Ai ), reduce Ai x and Ai y to bi-diagonal
+SVD in a batched fashion [1]. SVD reduces the matrix to bi-
+                                                                             form, returns matrices X, Y to update trailing matrix Ci , U , V are stored
+diagonal form in the first stage and then diagonalizes it us-
+                                                                             in factorized A
+ing the QR algorithm in the second stage. Most efforts focus
+                                                                             Trailing Matrix Update Ci = Ci − V ∗ Y 0 − X ∗ U 0 with
+on the more complicated first stage, bi-diagonalization(or
+                                                                             gemm
+GEBRD for short). Previous studies show that GEBRD por-
+                                                                            end for
+tion takes 90% - 99% of the time if only singular values              Algorithm 1: Two-phase implementation of the House-
+are needed, or 30% -75% if singular vectors are additionally          holder GEBRD algorithm. Without loss of generality, A
+required [16] .                                                       is assumed n × n. A(i : j, m : n) is the submatrix of A
+    The first stage of bi-diagonalization factorizes a M × N          consisting of i-th through j -th row and m-th through n-th
+matrix A as A = U BV ∗ , where U and V are orthogonal
+matrix. B is in upper diagonal form with only the diagonal            column with 0-based indexing.
+and upper superdiagonal elements being non-zero. Given a
+vector u with unit length, the matrix H = I − 2uu∗ is a
+Householder transformation (reflection). For a given vector
+x, there exists a Householder transformation to zero out          3     L INEAR S YSTEM S OLVER
+all but the first element of the vector x. The classic stable
+Golub-Kahan method applies a sequence of Householder              Solving linear systems Ax = b is a fundamental problem in
+transformations from left to right to reduce a matrix into        linear algebra, where A is an n × n matrix, b is the input vec-
+bi-diagonal form [17]. Algorithmically, this corresponds to a     tor of size n, and x is the unknown solution vector. Solving
+                                                                                                                                        3
+
+linear systems can fall into two broad classes of methods:             easy to see that TRSV is also a Level 2 BLAS routine like
+direct methods and iterative methods. Iterative methods                GEMV.
+are less expensive in terms of flops but hard to converge.
+Preconditioning is usually required to improve convergence.
+Direct methods are more robust but more expensive. In
+this paper, we consider direct methods of the one-sided
+factorizations, Cholesky, LU, and the Householder QR.
+    Forward/backward substitution (TRSV) is used in solv-
+ing linear systems, after matrix A is factorized into triangu-
+lar matrices by one of the three one-sided factorizations. For
+example, after an LU factorization, we get A = LU where
+L is a lower triangular matrix with all the entries above
+the main diagonal are zero and U is a upper triangular
+one. Forward substitution is used to solve Lz = b, where               Fig. 1. Blocked overview of the forward substitution algorithm
+z = (U x). Backward substitution is then applied on U x = z ,
+and solution x is obtained finally. Although many dense
+matrix algorithms have been substantially accelerated on               4     BATCHED M ETHODOLOGY AND I MPLEMENTA -
+GPUs, mapping TRSV on GPUs is not easy due to its                      TION FOR GPU S
+inherently sequential nature. In GPU computing, execution
+                                                                       The purpose of batched routines is to solve a set of indepen-
+of threads should be independent as much as possible to
+                                                                       dent problems in parallel. When one matrix is large enough
+allow parallel execution. Orders among the threads in one
+                                                                       to fully load the device with work, batched routines are not
+warp (32 threads) should be avoided since any divergence
+                                                                       needed; the set of independent problems can be solved in
+will cause serialization execution. If one thread is in the
+                                                                       serial as a sequence of problems. Moreover, it is preferred
+divergence branch, the other 31 threads in the same warp
+                                                                       to solve it in serial rather than in a batched fashion, to
+will be idle. Unfortunately, in TRSV, computation (and thus,
+                                                                       better enforce locality of data and increase the cache reuse.
+threads) must be ordered because of data dependence. The
+                                                                       However, when matrices are small (for example, matrices of
+following is an example of forward substitution. Backward
+                                                                       size less than or equal to 512), the amount of work needed to
+substitution is similar.
+                                                                       perform the factorization cannot saturate the device, either
+                                        a11 x1 = b1                    the CPU or the GPU); thus, there is a need for batched
+                                                                       routines.
+                              a21 x1 + a22 x2 = b2
+                                                                           Our batched work is part of the Matrix Algebra on GPU
+                     a31 x1 + a32 x2 + a33 x3 = b3                     and Multicore Architectures (MAGMA) project, which aims
+                                      :           :                    to develop a dense linear algebra library similar to LA-
+              an1 x1 + an2 x2 + ... + ann xn = bn                      PACK but for heterogeneous architectures [18]. MAGMA
+                                                                       has several functionalities targeting corresponding types of
+     It is easy to see that xn depends Pon   all previous results
+                                          n−1                          problems, including dense, sparse, native and hybrid. Their
+x1 , x2 , ..., xn−1 , due to xn = bn − k=1 (ank xk ). Although         assumptions of problem size and hardware are different.
+the operations’ order cannot be changed, the rich multipli-            The hybrid functionality exploits both the CPU and the
+cations (ank xk ) in the right hand side of the formula can            GPU hardware for large problems. The native functionality
+be aggregated in the form of matrix-vector multiplication              only exploits the GPU for large problems. The batched func-
+(GEMV) to improve the memory throughput by minimizing                  tionality solving many small problems is recently integrated
+memory transactions in a blocked algorithm. The blocked                as MAGMA batched. Throughout this paper, our batched
+overview of forward substitution is given in Figure 1. The             routines are named as MAGMA batched routines.
+original matrix is divided into triangular blocks Ti (in red)
+and rectangular blocks Ai (in yellow). The solution vector X
+is also divided into blocks Xi, where i = 1, 2, ..., n/(jb) with       4.1   Batched BLAS Kernel Design
+jb the blocking size. It first sequentially computes solution          In a batched problem solution methodology that is based
+X1 = {x1 , x2 , .., x(jb) }, then applies a GEMV with A2∗X1            on batched BLAS, many small dense matrices must be
+to obtain partial results of X2 = {x(jb)+1 , x(jb)+2 , .., x2(jb) }.   factorized simultaneously, meaning that all the matrices will
+X2 will be updated to final results in solving T2. The DAG             be processed simultaneously by the same kernel.
+shows the solving orders. GEMV routines are applied on
+the rectangular blocks Ai with all previous solution blocks            4.1.1 Two-level Parallelism and Device-kernel Mode
+X1,X2,...,Xi-1 to get partial result of Xi except the first            Our batched BLAS kernels do not make any assumption
+one. The computation of GEMV is regular and there is no                about the layout of these matrices in memory. The batched
+thread divergences. The triangular blocks are solved by the            matrices are not necessarily stored continuously in memory.
+sequential algorithm to update Xi to final results. Triangular         The starting addresses of every matrix is stored in an array
+blocks Ti lie in the critical path.                                    of pointers. The batched kernel takes the array of pointers as
+     Each triangular blocks Ti can be viewed as a new TRSV             input. Inside the kernel, each matrix is assigned to a unique
+problem and further blocked recursively, which becomes a               batch ID and processed by one device function. Device
+recursive blocked algorithm. However, the performance of               functions are low-level and callable only by CUDA kernels
+TRSV will be bounded by the performance of GEMV. It is                 and execute only on GPUs.
+                                                                                                                                       4
+
+    The device function only sees a matrix by the batched ID             computation of the tiles is accomplished by ending and re-
+and thus still maintains the same interface as the standard              launching kernels. When one kernel exits, the data in shared
+BLAS. Different from [10] where one thread is used for one               memory has to be copied back to the GPU main memory
+matrix factorization, each matrix problem is still parallelized          as the shared memory will be flushed. Therefore, the data
+by CUDA threads in our design. Therefore, our batched                    dependency is resolved by synchronization of these kernels
+BLAS is characterized by two levels of parallelism. The first            in the GPU main memory (device memory). However, in
+level is the task-level parallelism among the independent                small-sized batched problems, too many kernel launchings
+matrices that are simultaneously processed. The second                   should be avoided, especially for panel factorization where
+level of fine-grained data parallelism is per each matrix                each routine has a small workload and a high probability of
+to exploit the SIMT architecture through device functions.               data reuse in shared memory.
+    The device function is templated with CUDA C++. The                      In our batched design, each matrix is assigned with one
+settings (thread blocks size, tile size, see Section 5.2) are            thread block. The synchronization of all threads computa-
+stored in C++ template parameters. Figure 2 shows that the               tion is accomplished by barriers inside per thread block.
+same GEMV device function can be called by multiple ker-                 We call this setting big-tile setting. The naming is from this
+nels, standard/batched GEMV and LABRD, TRSV kernels.                     observation: if the tile is big enough that the whole matrix is
+(Standard GEMV targets a large matrix instead of many                    inside the tile, it reduces to the point that one thread block
+small ones.) We use auto-tuning techniques (see Section 5.2)             accesses the whole matrix.
+to find the best setting for each type of kernel. Only one                   However, compared to the big-tile setting, the classic
+copy of device function is maintained, and optimization of               setting with multiple thread blocks processing one matrix
+the GEMV device function other than setting will propagate               has a higher degree of parallelism as different parts of the
+to upper kernels.                                                        matrix are processed simultaneously, especially for large
+    Multiple device functions can be called in one kernel.               square matrices. Thus, overall there is a trade-off. Big-tile
+The usage of device functions allows multiple BLAS rou-                  setting allows data to be reused through shared memory
+tines to be merged easily in one kernel without demod-                   readily but suffers a lower degree of parallelism. The classic
+ulizing the BLAS-based structure of LAPACK algorithm.                    setting has a higher degree of parallelism but may lose
+Because device functions preserve the BLAS-like interface,               the data reuse benefits. The optimal setting depends on
+the BLAS-based structure can be gracefully maintained.                   many factors, including the algorithm type and matrix size,
+Multiple device functions can load data from the same                    and is often selected by practical tuning. Our experience
+shared memory to improve data reuse. In order to do it,                  shows that for the panel factorization, the big-tile setting
+we propose a big-tile setting which will be described in next            has advantage. While for the big trailing matrix update with
+section.                                                                 GEMM computation, the classic setting is preferred.
+
+                                                                         4.2 Batched Bi-diagonalization Implementations on
+                                                                         GPUs
+                                                                         One approach to the batched problems is to consider that
+                                                                         the entire matrix is small enough to fit into shared memory.
+                                                                         However, the implementation of such a technique is com-
+                                                                         plicated for the small problems considered as it depends
+                                                                         on the hardware, the precision, and the algorithm. The
+                                                                         current size of the shared memory is 48 KB per streaming
+                                                                         multiprocessor (SMX) for the high-end NVIDIA K40 (Ke-
+                                                                         pler) GPUs, which is a low limit for the amount of batched
+                                                                         problems data that can fit at once. Completely saturating
+                                                                         the shared memory per SMX can decrease the memory-
+                                                                         bound routines’ performance since only one thread-block
+                                                                         will be mapped to that SMX at a time. Due to a limited
+                                                                         parallelism in a small panel’s factorization, the number of
+Fig. 2. The same GEMV device function is called by various kernels.      threads used in the thread block will be limited, resulting in
+The setting information is stored in C++ template parameters. vbatched   low occupancy, and subsequently poor core utilization. The
+is for batched matrix computation of variable sizes. See Section 5.3
+                                                                         advantages of multiple blocks residing on the same SMX is
+                                                                         that the scheduler can swap out a thread block waiting for
+                                                                         data from memory and push in the next block that is ready
+4.1.2   Data Reuse and Degrees of Parallelism                            to execute [20]. This process is similar to pipelining in CPU
+As an important feature in CUDA programming, the fre-                    to hide the device memory access and latency.
+quent accessed data is loaded in shared memory to perform                    We found that redesigning the algorithm to use a small
+computation as much as possible before copying back to                   amount of shared memory per kernel (less than 10KB) not
+the GPU main memory. However, shared memory is private                   only provides an acceptable data reuse but also allows many
+per thread block. In standard one large matrix problem, the              thread-blocks to be executed by the same SMX concurrently,
+matrix is divided into tiles with each tile loaded in shared             thus taking better advantage of its resources. See Figure 3.
+memory. Different thread block accesses the tiles in an                      For good performance of Level 3 BLAS in trailing matrix
+order determined by the algorithm. Synchronization of the                update, panel width nb is increased. Yet, increasing nb in-
+                                                                                                                                         5
+
+creases tension as the panel is a sequential operation because              5     AUTO - TUNING
+a larger panel width results in larger Amdahl’s sequential
+fraction. The best panel size is usually a trade-off product                The efforts of maximizing BLAS, especially GEMM, perfor-
+by balancing the two factors and is obtained by tuning. We                  mance generally fall into two directions: writing assembly
+discovered empirically that the best value of nb for one-                   code and the source level code tuning. The vendor libraries
+sided factorizations is 32, and 16 or 8 for two-sided bi-                   (e.g. Intel MKL, AMD ACML, NVIDIA CUBLAS) supply
+diagonalization. A smaller nb for two-sided is better because               their own routines on their hardware. To achieve perfor-
+the panel operations (mainly GEMV operations) in two-                       mance, the GEMM routine is implemented in assembly
+sided factorization are more significant than that in one-                  code, like the CUBLAS GEMM on Kepler GPUs. The assem-
+sided.                                                                      bly code usually delivers high performance. A disadvantage
+                                                                            is that it is highly architectural specific. The vendors main-
+                                                                            tain the performance portability across different generations
+                                                                            of their architectures [21].
+                                                                                Another direction is to explore the source level code
+                                                                            auto-tuning to achieve optimal performance. Different from
+                                                                            assembly code, source code auto-tuning relies on the com-
+                                                                            pilers to allocate registers and schedule instructions. The
+                                                                            advantage is source code is architecturally independent and
+                                                                            is easy to maintain. Our effort focuses on source code auto-
+                                                                            tuning.
+
+
+                                                                            5.1   Batched Level 3 BLAS GEMM
+                                                                            Linear algebra routines’ performance highly reply on the
+Fig. 3. Multiple factorizations reside on one streaming-multiprocessor to   Level 3 BLAS GEMM. The trailing matrix update of bi-
+allow the scheduler to swap to hide the memory latency.
+                                                                            diagonalization is GEMM operations. Our batched GEMM
+    GEBRD panel: Provides the batched equivalent of LA-                     is modified from the standard MAGMA GEMM [22]. The
+PACK’s LABRD routine to reduce the first nb rows and                        template parameters of our batched GEMM include the
+columns of a m by n matrix A to upper or lower real                         number of threads, the size of shared memory, and the data
+bidiagonal form by a Householder transformation, and                        tile size. Therefore, the search space size is DIM-X * DIM-Y *
+returns the matrices X and Y that later are required to                     BLK-M * BLK-N * BLK-K. The search space is big but can be
+apply the transformation to the unreduced trailing matrix.                  powerfully pruned by constraints. The derived constraints
+It consists of nb steps where each step calls two routines                  of the search space include correctness as well as hard-
+generating Householder reflectors (LARFG), one for column                   ware constraints and soft constraints. Hardware constraints
+and one for row Householder reflector, and a set of GEMV                    stem from the realities of the accelerator architecture, like
+and scaling SCAL routines. The LARFG involves a norm                        registers and shared memory size. Based on these metrics,
+computation followed by a SCAL that uses the results of the                 invalid kernels violating the hardware requirement (like
+norm computation in addition to some underflow/overflow                     exceeding 48KB shared memory) will be discarded. The
+checking. The norm computation is a sum reduce and thus                     constraints may be soft in terms of performance. We require
+a synchronization step. To accelerate it, we implemented                    at least 512 threads per GPU SM to ensure a reasonable
+a two-layer tree reduction where for sizes larger than 32,                  occupancy.
+all 32 threads of a warp progress to do a tree reduction                         Figure 4 shows our batched DGEMM (denoted as the
+to reduce to 32 elements. The last 32 elements are reduced                  MAGMA batched) performance against other solutions after
+to one by only one thread. The Householder reflectors are                   auto-tuning. The number of matrices is 400. The best CPU
+frequently accessed and are loaded in shared memory. A set                  solution is to parallelize with 16 OpenMP threads on a 16-
+of GEMV routines are called to update the rest of panel                     core Sandy Bridge CPU. Its performance is stable around
+and matrices X and Y . Since there are nb steps, these                      100 Gflop/s. In the non-batched GPU solution, it is solved
+routines are called nb times; thus, one can expect that the                 by a loop over the 400 matrices by calling Standard GEMM
+performance depends on the performances of Level 2 and                      routine, where the GPU sequentially processes each matrix
+Level 1 BLAS operations. Hence, it is a slow, memory-bound                  and relies on the multi-threading per matrix to achieve
+algorithm.                                                                  performance. The non-batched curve linearly grows below
+    Trailing matrix updates: For Householder GEBRD, the                     size 320 and catches up with CUBLAS batched GEMM
+update is achieved by two GEMM routines with the re-                        around size 448. Our MAGMA batched GEMM outperforms
+turned matrices X and Y from panel factorization. The first                 other solutions. It is 75 Gflop/s or 30% faster than CUBLAS
+one is a GEMM with a non-transpose matrix and a transpose                   on average and more than 3× faster than the CPU solution.
+matrix (A = A − V ∗ Y 0 ), followed by another GEMM                              Note that batches of small matrices cannot achieve the
+with a non-transpose matrix and a non-transpose matrix                      same FLOPS as one large matrix. One n2 matrix performs
+                                                                                                               n
+(A = A − X ∗ U 0 ) . The update is directly applied on trailing             n3 operations, but k 2 small ( )2 matrices only perform
+matrix A. However, for small matrices it might be difficult to                                                 k
+                                                                                 n       n3
+extract performance from very small Level 3 BLAS kernels.                   k 2 ( )3 =      operations with the same input size [23].
+                                                                                 k       k
+                                                                                                                                                                                                    6
+
+                               TABLE 1                                            the result will be accumulated naturally in one thread
+ Parameter searching space: DIM-X and DIM-Y denote the number of                  falling back to the previous case; otherwise, a final reduction
+threads per thread block. BLK-M(N,K) denotes the data tile size. Tiling
+ in the reduction dimension of GEMV transpose (GEMVT) and GEMV                    among threads in y-dimension is demanded.
+non-transpose (GEMVN) is not applicable. GEMV does not have a third                   The matrices can be in different shapes, like wide with
+                          dimension BLK-K.                                        row m >> column n, or tall with m << column n or square
+                                                                                  with m = n. There are 13 GEMV instances in one step
+  Name               DIM-X         DIM-Y    BLK-M        BLK-N    BLK-K
+ GEMM                  D            D         D D                       D         of BRD panel factorization (see Table 2). The overall BRD
+ GEMVN                 D            D       D(∞) n/a                n/a
+                                                                                  performance highly relies on efficient implementations and
+ GEMVT                 D            D        n/a D(∞)               n/a
+                                                                                  tuning of these GEMV instances. By auto-tuning, the four
+                                                                                  precisions, complex/real and double/single, are automati-
+                                                                                  cally tackled.
+               450           Batched DGEMM batchCount=400, K=32
+                      GPU:MAGMA_Batched                                                                                  TABLE 2
+               400    GPU:Standard                                                                    Different GEMV instances needs to be optimized
+                      GPU:CUBLAS_Batched
+               350    CPU:16 OMP Threads
+                                                                                                  Number of calls            Wide matrix                 Tall matrix             Square
+               300                                                                                  GEMVN                         1                           6                    1
+                                                                                                    GEMVT                         2                           2                    1
+               250
+     Gflop/s
+
+
+
+
+               200
+
+               150                                                                                                                 dgemv batched fat16
+                                                                                             20
+               100
+
+                50
+                                                                                             15
+                 0    64     128      192   256    320     384    448       512
+                                            M=N                                     Gflops
+
+
+
+
+                                                                                             10
+Fig. 4. Performance of our batched DGEMM (K=32) vs. other solutions
+on CPUs or GPUs.
+
+                                                                                             5
+5.2 Different Batched Level 2 BLAS GEMV instances                                                                                                        Performance bound
+                                                                                                                                                         Magma id5:8 16 10000
+                                                                                                                                                         Magma id6:8 32 10000
+Tuning                                                                                                                                                   Magma id4:8 8 10000
+                                                                                                                                                         Magma id7:8 64 10000
+                                                                                                                                                         Magma id12:16 16 10000
+In matrix-vector multiplication using a non-transpose ma-                                    0
+                                                                                                  0   32   64   96   128   160   192   224   256   288   320   352   384   416    448   480   512
+trix (GEMVN), a reduction is performed per row. Each                                                                                    matrix size
+
+thread is assigned to a row and a warp of threads is as-
+signed to a column. Each thread iterates row-wise in a loop                       Fig. 5. Tuning results of batched DGEMVT in a wide matrix instance with
+and naturally owns the reduction result. Since matrices are                       row M = 16 but different columns. It is a big-tile setting with BLK-N as
+                                                                                  ∞, where we put 10000 as a big number.
+stored in column-major format, the data access by the warp
+is in a coalescing manner in GEMVN. However, in GEMV
+using a transpose matrix (GEMVT), the reduction has to be
+performed on each column. Assigning a thread to a column                          5.3         Batched Problems of Variable Matrix Size
+will make the reduction easy but lead to memory access                            Applications like Geographic Information System (GIS)
+in a striding way. To overcome the non-coalescing problem                         need to calculate a set of matrices. For each GIS object, an
+in GEMVT, a two-dimension thread block configuration is                           independent matrix is associated with it. The matrix size
+adopted.                                                                          may be different since the geometric shape of objects varies.
+    Threads in x-dimension are assigned per row. These                            The batched problem with variable matrix size is another
+threads access row-wise to avoid the memory non-                                  class of problems. The use of device function makes the
+coalescing penalty. A loop of these threads over the column                       implementation of variable batched algorithms easy in our
+is required in order to do the column reduction in GEMVT.                         two-level parallelism design of batched BLAS (see Section
+Partial results owned by each thread are accumulated in                           4.1).
+every step of the loop. At the final stage, a tree reduction                          We consider a variable-sized batched GEMV as an exam-
+among the threads is performed to obtain the final result,                        ple to explain our implementation. Different from uniform-
+similar to MPI REDUCE.                                                            sized problem, each matrix has different metadata, like sizes
+    Threads in y-dimension are assigned per column. A                             and leading dimension. Inside each kernel, each matrix is
+outside loop is required to finish all the columns. Threads in                    assigned a unique batch ID and called by a device function.
+x-dimension ensure the data access is in a coalescing pattern.                    Each device function only takes care of one matrix and its
+Threads in y-dimension preserve the degree of parallelism,                        associated metadata.
+especially for the wide matrix (or called fat matrix, with both                       The main challenge of variable-sized problem is that the
+terms being interchangeable throughout this paper) where                          optimal setting for one matrix size may not to be optimal for
+the parallelism is more critical to performance.                                  another. In CUDA, when a kernel is launched, the number
+    For the GEMVN, if there is only thread in y-dimension,                        of threads per thread block is fixed if without using dynamic
+                                                                                                                                                                   7
+
+parallelism, indicating the same setting for every matrix. We                    For example, in the high order FEMs, each zone assembles
+pick up one setting optimal for the most ranges of sizes.                        one matrix on the GPU. The conjugation is performed
+Yet, some matrices are not running at the optimal speed,                         immediately, followed by a batched GEMM. All the data
+especially if the size distribution is in a worst case of random                 is generated and computed on the GPU.
+distribution. Figure 6 describes two batched problems with
+uniform size and random size, respectively. The matrices                         6.1   Performance of Forward/Backward Substitution
+are square and the number of them is 1000. For uniform                           Different solutions of batched forward substitutions (solving
+curve, M in x-axis denotes the matrix size, which is the                         Ax = b, where A is triangular, and b is a vector) in
+same for all 1000 matrices. For random curve, M refers                           double precision (DTRSV) is shown in Figures 8. Back-
+to the maximum size of the 1000 matrices. For example,                           ward substitution has the similar behavior. The solution
+M = 256 on the x-axis indicates 1000 random matrices                             of inverting matrix A and then solving it with a GEMV
+with their row/column ranging from 1 to 256. The value                           routine (x = A−1 b [24]) proves to be the slowest because
+of y-axis denotes the 1000 uniform/random size matrices’                         inverting matrix is expensive. An implementation using
+overall performance in Gflop/s. The uniform curve grows                          CUBLAS TRSM routine (solving Ax = B , where B is a
+fast below size 128 and levels off in performance beyond                         matrix) is to call dtrsmBatched. By setting the number of
+128. Below size 192, there is an obvious gap between the                         column 1, the right-hand side matrix B is reduced to a
+two curves since small matrices in the random problem are                        vector, and the TRSM routine is reduced to TRSV. The per-
+not running at the speed of biggest size M . Above 192, the                      formance of CUBLAS dtrsmBatched levels off at 12 Gflop/s
+gap becomes smaller and the random curve also levels off,                        beyond size 320. Our two implementations, one-level block-
+as more matrices run at the speed of bigger size.                                ing and recursive blocking, scale with the size and reaches
+                                                                                 30 Gflop/s and 34 Gflop/s, respectively. Recursive blocking
+                                                                                 is comparable or better than one-level blocking most of the
+              100
+                     Batched ZGEMV No Transpose batchCount=1000
+                                                                                 time in performance. In the blocking algorithm, the solution
+                                                                                 vector x is loaded in shared memory. The required shared
+              80
+                                                                                 memory is proportional to the size of x. The blocked curve
+                                                                                 shakes down after size 512 because over shared memory
+                                                                                 usage decreases the occupancy of GPU SMX. The recursive
+              60                                                                 algorithm blocks the shared memory usage of x to a fixed
+    Gflop/s
+
+
+
+
+                                                                                 size 256. Beyond 256, x is recursively blocked and solved. It
+                                                                                 overcomes the shaky problem and continues to scale beyond
+              40
+                                                                                 size 512.
+
+              20                                                                                                Batched DTRSV batchCount=1000,Forward
+                                                                                                 40
+                                                            Uniform Size                                 MAGMA_DTRSV_REC_BLOCKING
+                                                            Random Size                          35      MAGMA_DTRSV_BLOCKING
+               0                                                                                         DTRSV(Inverse)
+                    64    128    192    256    320    384       448        512                           CUBLAS_DTRSM(N=1)
+                                        M=N                                                      30      CPU:16 OMP Threads
+                                                                                                 25
+Fig. 6. Performance of batched GEMV in double complex precision with
+                                                                                       Gflop/s
+
+
+
+
+uniform size and random size, respectively.                                                      20
+
+                                                                                                 15
+
+                                                                                                 10
+6   P ERFORMANCE
+                                                                                                  5
+We conducted our experiments on a multicore system with
+two 8-cores socket Intel Xeon E5-2670 (Sandy Bridge) pro-                                         0   64 128 192 256 320 384 448 512 576 640 704 768 832 896 960
+                                                                                                                                  M
+cessors with each running at 2.6 GHz. Each socket has a
+shared 20 MB L3 cache, and each core has a private 256 KB
+L2 and a 64 KB L1 cache. The system is equipped with 64                          Fig. 7. Performance in Gflops/s of different solutions of batched DTRSV
+                                                                                 (forward substitution) for different matrix sizes
+GB of memory and the theoretical peak in double precision
+is 20.8 Gflop/s per core, i.e., 332.8 Glop/s in total for the
+two sockets. It is also equipped with an NVIDIA K40c GPU
+with 11.6 GB GDDR memory per card running at 825 MHz.                            6.2   Performance of Bi-diagonalization
+The theoretical peak in double precision is 1, 430 Gflop/s.                      The total time of bi-diagonalization (GEBRD) includes the
+The GPU is connected to the CPU via PCIe I/O hubs with 6                         time spending on GEMV and GEMM. The total floating
+GB/s bandwidth.                                                                  point counts of GEBRD is 8n3 /3 [?] assuming the matrix
+    In our testings, we assume the data already resided in the                   is of size n by n. The performance of GEBRD (in flop/s) can
+processor’s memory. Unless explicitly noted, the memory                          be calculated by the following equation:
+transfer time between processors is not considered. We
+believe this is a reasonable assumption since the matrices                                8n3 /3         4n3 /3       4n3 /3
+are usually generated and processed on the same processor.                                          =             +
+                                                                                       (GEBRDperf )   (GEM Vperf ) (GEM Mperf )
+                                                                                                                                                               8
+
+                                                                                  memory effect. Yet, the classic setting can not fully take
+                40            Batched DTRSV batchCount=1000,Backward
+                                                                                  advantage of shared memory due to spanning thread blocks.
+                        MAGMA_DTRSV_REC_BLOCKING
+                35      MAGMA_DTRSV_BLOCKING                                      By taking into account of shared memory, we found there is
+                        DTRSV(Inverse)                                            a switch over at size 128 for square matrix computation. We
+                        CUBLAS_DTRSM(N=1)
+                30      CPU:16 OMP Threads                                        adopt classic setting beyond size 128 and big-tile for size
+                25                                                                less than 128. The big-tile setting is still adopted for other
+                                                                                  wide/tall instances no matter the size is because the data
+      Gflop/s
+
+
+
+
+                20
+                                                                                  caching proves to be more important. By this switch-over,
+                15                                                                the performance of version 3 boosts to 50 Gflop/s from 40
+                                                                                  Gflops in version 2 at size 512 after we adopt this technique.
+                10
+
+                 5
+                                                                                                 50
+                                                                                                       Batched DGEMV Transpose batchCount=1000
+                 0   64 128 192 256 320 384 448 512 576 640 704 768 832 896 960
+                                                 M
+
+                                                                                                 40
+Fig. 8. Performance in Gflops/s of different solutions of batched DTRSV
+(backward substitution) for different matrix sizes
+                                                                                                 30
+
+
+
+
+                                                                                       Gflop/s
+    By reforming it, we get                                                                      20
+
+                                      2 ∗ (GEM Vperf ) ∗ (GEM Mperf )                            10
+    (GEBRDperf ) =
+                                       (GEM Vperf ) + (GEM Mperf )                                                                     classic-setting
+                                                                                                                                       bigtile-setting
+    From Figure 4 and 10, by averaging all size, the GEMM                                         0   64    128   192    256   320    384    448         512
+is 7× faster than GEMV. Therefore, we obtain                                                                              M
+
+                                  7(GEM Vperf )
+                        (GEBRDperf ) ≃                                            Fig. 9. Performance of batched DGEMVT kernels of square matrix with
+                                          4                                       two settings. The matrices and vectors are loaded from device memory.
+    Since the performance of GEMV at size 512 on K40c                             In GEBRD, the GEMV (in the form device functions) may read/write data
+                                                                                  from shared memory in the big-tile setting. Each matrix is processed by
+is around 40 Gflop/s, the GEBRD will be bounded by 70                             multiple thread blocks in classic-setting but only one thread block in big-
+Gflop/s according to the equation.                                                tile setting.
+    Figure 12 demonstrates the performance improvement
+progress of our implementation. The non-blocked version                               By profiling the GEMV time in GEBRD step by step, we
+rich in Level 2 BLAS operations does not scale any more                           find it does not match the optimal performance obtained in
+after size 256. The first non-optimized blocked version fol-                      our auto-tuning. In Figure 10, the blue curves depicts the
+lows the LAPACK’s two-phase implementation as depicted                            performance of GEMV transpose of double precision with
+in Algorithm 1 in which the trailing matrix is updated with                       every matrix being aligned in memory. However, when the
+Level 3 BLAS operations. Additional memory allocation                             algorithm iterates the sub-matrix as in GEBRD factorization,
+overhead has to be introduced in order to use the array of                        the starting address may not be aligned (green curve). The
+pointers interfaces in the blocked algorithm. Below size 224,                     performance curve fluctuates because when the starting
+the performance of version 1 is even slower than the on-                          address of the sub-matrix is aligned in memory, the peak
+blocked due to the overhead. Beyond 224, it starts to grow                        performance is reached; otherwise, it drops drastically. The
+steadily because of GEMM performance.                                             fluctuation is more serious for bigger matrices since most
+    The main issue of the first blocked version is that GEMV                      threads are mis-aligned as more threads are used in large
+routines are not optimized for all the instances in Table                         size.
+2. By tuning these GEMV routines as described in Sec-                                 To overcome the fluctuation issue, we adopt a padding
+tion 5.2 , the performance is doubled in version 2. These                         technique. The starting thread always reads from the recent
+GEMV routines are called in the form of device functions                          upper aligned address. It introduces extra data reading.
+in the panel factorization kernel. The column/row vector                          The extra reading is up to 15 elements per row because
+of Householder reflectors and the to-be-updated column in                         16 threads fit in an aligned 128-byte segment as a double
+matrices X and Y are repeatedly accessed at each step. We                         element is of 8 byte. Although more data is read, it is
+load them into fast on-chip shared memory. In order to reuse                      coalescing that the 128-byte segment can be fetched by only
+and synchronize data in shared memory, one matrix can not                         one transaction. Overall the number of memory transactions
+span multiple thread blocks. Therefore, we adopt the big-tile                     is reduced as shown in Figure 11. Since the transactions de-
+setting to call these GEMV device functions.                                      creases, the bandwidth is improved accordingly. By padding
+    As discussed in Section 4.1.2, there is a trade-off between                   the corresponding elements in the multiplied vector as
+data reuse (with big-tile setting) and the degree of paral-                       zeros, extra results are computed but finally discarded in the
+lelism (with classic setting). As demonstrated in Figure 9,                       writing stage. Figure 10 show that our padding technique
+the classic setting is 5Gflop/s faster than big-tile setting for                  enables the GEMV in the GEBRD algorithm to run at a speed
+square matrix at size 512 without considering any shared                          close to the aligned address’ speed.
+                                                                                                                                                                                                  9
+
+
+
+               45
+                             Batched DGEMV Transpose batchCount=1000                                                70               MAGMA DGEBRD,BatchCount = 1000
+                                                                                                                               CPU
+               40                                                                                                   60         non-blocked
+                                                                                                                               blocked v1
+               35                                                                                                              blocked v2
+                                                                                                                    50         blocked v3
+               30                                                                                                              blocked v4
+                                                                                                                    40
+               25
+
+
+
+
+                                                                                                          Gflop/s
+     Gflop/s
+
+
+
+
+               20                                                                                                   30
+
+               15                                                                                                   20
+               10
+                                                                           aligned                                  10
+                5                                                          mis-aligned
+                                                                           pad                                       032
+                0                                                                                                                  128           224          320           416           512
+                           64      128        192   256        320   384       448     512                                                             M=N
+                                                     M
+
+                                                                                                   Fig. 12. Performance progresses of different versions of batched DGE-
+Fig. 10. Performance of batched DGEMV(transpose) in three situations:                              BRD on a K40c GPU.
+aligned, mis-aligned, and pad.
+
+
+                          Memory Bandwidth and Transac5ons (10^6)                                  where v, e, and x are the unknown velocity, specific inter-
+                    600                                                                            nal energy, and grid position, respectively. The kinematic
+                                (30)
+                    500                                        Pad                                 mass matrix MV is the density weighted inner product of
+                                                                                                   continuous kinematic basis functions and is therefore global,
+                    400
+                                       (49)                    Mis-aligned
+                                                                                                   symmetric, and sparse.
+           GB/s
+
+
+
+
+                    300                                                                                We solve the linear system of (1) by using a pre-
+                                                                           (71) (92)               conditioned conjugate gradient (PCG) iterative method at
+                    200                             (58)
+                                                           (64)                                    each time step. We solve the linear system of (2) by pre-
+                    100
+                                                                                                   computing the inverse of each local dense matrix at the
+                     0                                                                             beginning of a simulation and applying it at each time step
+                                   L1                     L2           Device Mem
+                                                                                                   using sparse linear algebra routines.
+                                                                                                       F, called the generalized force, depends on the hydro-
+Fig. 11. Number of transactions (on top of the bar, in millions) and                               dynamic state (v, e, x), and needs to be evaluated at every
+bandwidth of L1, L2 cache and device memory (in GB/s) before and
+after padding optimization. Memory transactions in L2 is low compared                              time step. F is a tensor of rank-3 and can be assembled from
+to other memory types because the L2 cache is designed to be shared                                the generalized corner force matrices {Fz } computed in every
+by all SMXs; while each matrix is processed by one SMX independently,                              zone (or element) of the computational mesh. Evaluating Fz
+the reuse of L2 cache is very low. Data is collected by CUDA Profiler.
+                                                                                                   is a locally FLOP-intensive process based on transforming
+                                                                                                   each zone back to the reference element where we apply a
+    By padding the corresponding elements in the mul-                                              quadrature rule with points {q̂k } and weights {αk }:
+tiplied vector as zeros, extra results were computed but
+                                                                                                                              Z
+finally discarded in the writing stage. By padding, version                                                         (Fz )ij =       (σ : ∇w~ i ) φj
+                                                                                                                                                   Ωz (t)
+4 reaches 56 Gflop/s at size 512 which is 80% of the upper
+bound of the performance. Overall, we find the GEMV takes
+90% of the total time, GEMM takes 10% at size 512, though
+                                                                                                                     X
+                                                                                                             ≈               αk σ̂(~qˆk ) : Jz−1 (~qˆk )∇
+                                                                                                                                                        ˆw~ˆi (~qˆk ) φ̂j (~qˆk )|Jz (~qˆk )|.   (4)
+both take half of the floating-point operations.                                                                         k
+                                                                                                   where, Jz is the Jacobian matrix, and the hat symbol
+7   A PPLICATION                                                                                   indicates the quantity is on the reference zone. Each zone
+BLAST is a software package simulating hydrodynamics                                               computes a component of the corner forces associated with
+problems [25]. The BLAST C++ code uses high-order Finite                                           it independently. A local corner force matrix Fz can be
+Element Method (FEM) in a moving Lagrangian frame to                                               written in a compact GEMM form
+solve the Euler equations of compressible hydrodynamics.
+It supports 2D (triangles, quads) and 3D (tets, hexes) un-                                                                                    Fz = Az BT ,
+structured curvilinear meshes.
+                                                                                                   with
+    On a semi-discrete level, the conservation laws of La-
+grangian hydrodynamics can be written as [25]:                                                                  (Az )ik = αk σ̂(~qˆk ) : Jz−1 (~qˆk )∇
+                                                                                                                                                     ˆw~ˆi (~qˆk ) |Jz (~qˆk )|,                 (5)
+                                                                     dv                            and
+     Momentum Conservation:                                     MV      = −F · 1,            (1)
+                                                                     dt                                                                    (B)jk = φ̂j (~qˆk ) .                                 (6)
+                                                                de
+                    Energy Conservation:                           = M−1   T
+                                                                        E F ·v,              (2)   Therefore, in the CPU code, F is constructed by a loop over
+                                                                dt
+                                                                dx                                 zones (for each z ) in the domain with each zone is associated
+                      Equation of Motion:                          = v,                      (3)   with a GEMM problem for Fz .
+                                                                dt
+                                                                                                                                     10
+
+    Finite element zones are defined by a parametric map-         is still sequentially solved by one thread. In addition to the
+ping Φz from a reference zone. The Jacobian matrix Jz             task level parallelism, the optimal solution explore the fine-
+is non-singular. Its determinant |Jz | represents the local       grained data parallelism per matrix with multi-threading.
+volume. The stress tensor σ̂(~qˆk ) requires evaluation at each   The related optimization techniques of configuring thread
+time step and is rich in FLOPs at each quadrature point (see      blocks and shared memory are similar to those in Section
+[25] for more details).                                           5.1 and 5.2.
+    A finite element solution is specified by the order of the
+                                                                                                 TABLE 3
+kinematic and thermodynamic bases, Qk -Qk−1 with k ≥ 1.            Optimal Implementations of the BLAST code on GPUs. Kernel 9 is a
+By increasing the order of the finite element method, k , we                   set of kernels instead of one single kernel.
+can arbitrarily increase the floating point intensity of the
+corner force kernel of (4) as well as the overall algorithm                 No.      Kernel Type              Purpose
+of (1) - (3). The corner force computation only takes 10%                    1      custom kernel      SVD,Eigen,Ajugate
+amount of the code but takes more than 60% of the running                    2      custom kernel           EoS, σ̂(q~ˆk )
+time.                                                                        3     batched GEMM          ˆ
+                                                                                                        ∇w ˆ
+                                                                                                           ~ i (q~ˆk ), Jz (q~ˆk )
+                                                                             4     batched GEMM                  σ̂(q~ˆk )
+                                                                             5     batched GEMM              Auxiliary
+7.1   CUDA Implementation                                                    6     batched GEMM              Auxiliary
+                                                                             7     batched GEMM                Az BT
+Our implementation has two layers of parallelism: (1) MPI-                   8    batched GEMVN                 −F · 1
+based parallel domain-partitioning and communication be-                    10    batched GEMVT                 FT · v
+tween CPUs; (2) CUDA based parallel corner force calcula-                    9       CUDA PCG         Solve linear system(1)
+tion on GPUs inside each MPI task.                                          11          SpMV          Solve linear system(2)
+      We redesigned the corner force CPU code into CUDA
+code. The key observation is the rich rank-3 tensor opera-            We profile the bandwidth of the base and optimized ker-
+tions in the right hand side can be translated into batched       nels on a K20c GPU. Figure 13 shows the bandwidth of all
+matrix operations. A tensor is a 3-dimensional array. A           the three level memory, from on-chip memory L1/Shared,
+matrix stores two dimension (not necessary the first two di-      off-chip L2 to device memory. All the optimized kernels ex-
+mensions), while the batch number (not necessary the third        ceeded the base implementation in bandwidth of L1/Shared
+dimension in the array) can be viewed the last dimension.         and device memory except kernel 3 which instead achieved
+For example, F can be viewed as batched Fz . The number           very high bandwidth in L1/shared memory. The four op-
+of batches is number of zones. Therefore, in the GPU code,        timized batched kernels (kernel 3-6) achieved much higher
+F can be computed by a batched GEMM given Az and B                bandwidth in L1/Shared memory as they exploited shared
+are ready.                                                        memory a lot. Because on-chip memory is much faster
+      We identify three important properties of batched prob-     than off-chip memory, the bandwidth of on-chip memory
+lem. First, to allow parallel execution, these matrices must      is more critical to performance. Again, batched kernels do
+be independent. Otherwise, they still have to be solved           not achieve high bandwidth in L2 cache compared to non-
+with a loop. Second, the size of them should be small. If         batched Kernel 1 and 2 as discussed in Section ??.
+the matrix is big enough to saturate the GPU, the batched
+launching will fall back to sequential launching (see Fig-
+ure 4, the cuBLAS batched GEMM merges with standard
+GEMM at size 512). Third, the batch number should be large
+to allow a higher degrees of parallelism to hide the memory
+latency.
+      The challenge is to recognize batched matrices to satisfy
+these properties in a 3-dimension tensor in Az (see Eq 5).
+For example, a batched GEMM is involved in computing
+σ̂(~qˆk ). The number of batch is number of points which
+is much bigger than zones. Moreover, there are different
+choices to organize the matrix products because the matrix        Fig. 13. Memory bandwidth of base and optimized kernels. The theoret-
+multiplications are associative, which further complicates        ical peak bandwidth of device memory of K20 is 208GB/s.
+the implementation. For example, A∗B ∗C can be organized
+as either A ∗ (B ∗ C) or (A ∗ B) ∗ C . Although they are the          Kernel 8 and 10 are batched DGEMV. An implementa-
+same mathematically, they might be drastically different in       tion involving CUBLAS is to put cublasDgemv in streams,
+performance. In our optimal implementation, we designed           as recommended in the User Guide [23] since there is no
+six batched kernels 1-6. Kernel 4-8 are characterized by          batched DGEMV routine in CUBLAS. However, the per-
+batched DGEMM or DGEMV routines as shown in Table                 formance is very poor, as shown in Table 4. Our kernel is
+3 . Depending on the order of the methods, most matrices          90x faster than that of cublasDgemv, achieving 50 % of
+are with size ranging from 2 to 126.                              theoretical peak performance of batched DGEMV on C2050.
+      In our CUDA code development, we also developed a           The theoretical peak performance of DGEMV is one fourth
+base implementation. The base implementation is a simple          of bandwidth because it reads a 64-bit (8-byte) element and
+kernel only exploring the task level parallelism (each matrix     only performs two operations (one multiplication and one
+problem is considered as a task) but each matrix problem          adding).
+                                                                                                                                                                                                   11
+
+    We also developed a custom conjugate gradient solver                                                                     for multicore CPUs. On the other hand, the development
+(kernel 9) to solve Equation (1) as {MV } is a sparse matrix.                                                                of small problems on GPUs is not straightforward. We
+It is with a diagonal preconditioner (PCG) [26]. It is con-                                                                  demonstrated that with a batched approach, small problems
+structed with CUSPARSE SpMV and cublasDdot [27]. The                                                                         can have an advantage over CPUs, as well.
+CUDA-PCG solver is outside of corner force. Kernel 11 is a                                                                       For batched linear algebra problems, we designed
+sparse matrix-vector multiplication routine in CUSPARSE.                                                                     batched BLAS CUDA kernels. We propose one-matrix-
+                                                                                                                             visible device functions as the underlying components of
+                              TABLE 4                                                                                        batched kernels. The use of device functions allows the data
+  Custom kernel 8 and streamed cublasDgemv implement batched                                                                 to be easily reused through shared memory, which is critical
+ DGEMV on one C2050. In this test case, each small matrix is 81 by 8
+                                                                                                                             to panel factorizations performance in advance routines,
+       and each vector is 8. The number of matrices is 4096.
+                                                                                                                             but without demodulizing the BLAS-based structure. The
+                                    streamed cublasDgemv                                 kernel 8              theoretical   device functions are CUDA C++ templated. Auto-tuning
+      Gflop/s                                 0.2                                           18                    35.5       is used to help find the optimal setting for different types
+                                                                                                                             of kernels. Since device function only sees one matrix, the
+                                                                                                                             variable sized batched problem is easily extended from
+7.2    Single Node Performance and Scalability                                                                               uniform sized problems.
+                                                                                                                                 We consider a batched two-sided bi-diagonalization
+In our test, the CPU is a Intel 8-core Sandy Bridge E5-2670
+                                                                                                                             and a batched triangular solve problem based on the
+and the GPU is a K20c GPU. We consider a Q2 -Q1 and a Q4 -
+                                                                                                                             batched BLAS approach. They are optimized for coalescing
+Q3 method. Only corner force component is accelerated on
+                                                                                                                             and alignment to improve the GPU memory throughput.
+GPU (noted as core speedup). The other parts are still per-
+                                                                                                                             Other solutions of batched triangular solves are also ex-
+formed on the CPU. Table ?? shows the speedup achieved
+                                                                                                                             amined. Our best implementation achieves 3× speedups
+by the CPU-GPU over the CPU only. The core speedups are
+                                                                                                                             compared to optimal MKL implementations on two Intel
+5× and 3× for the Q2 -Q1 and Q4 -Q3 method, respectively.
+                                                                                                                             Sandy Bridge CPU. Compared with NVIDIA CUBLAS rou-
+However, the overall speedups are 1.9× and 2.5×, because
+                                                                                                                             tines, our triangular solve achieves up to 2.8× speedups.
+the corner force take a more significant portion in Q4 -Q3
+                                                                                                                             For a memory-bound Householder bi-diagonalization, we
+methods.
+                                                                                                                             achieve 56Gflop/s, 80% of the theoretical performance
+    We tested our code on the ORNL Titan supercomputer,
+                                                                                                                             bounded by GEMV on a K40c GPU. Our methodology ap-
+which has 16 AMD CPU cores and one K20m GPU per node.
+                                                                                                                             plies to other two-sided factorizations as well, for example,
+We scaled it up to 4096 computing nodes. Eight nodes is
+                                                                                                                             Hessenberg reduction using Level 2 BLAS GEMV and tri-
+the base line. For a 3D problem, one more refinement level
+                                                                                                                             diagonalization using Level 2 BLAS SYMV.
+increases the domain size 8×. We achieved weak scaling by
+                                                                                                                                 Furthermore, we redesigned a real world hydrodynamic
+fixing the domain size 512 for each computing node and
+                                                                                                                             application with the batched methodology onto CPU-GPU
+increasing 8× more nodes for every refinement step. From
+                                                                                                                             systems. The tensor operations are translated into batched
+8 nodes to 512 nodes, the curve is almost flat in Figure 14.
+                                                                                                                             BLAS GEMV and GEMM operations. By changing less 10%
+From 512 nodes to 4096 nodes, 5-cycle time increases from
+                                                                                                                             of the code, we see 1.9× to 2.5× speedups compared to CPU
+1.05 to 1.83 seconds. The limiting factor is the MPI global
+                                                                                                                             only code. Compared to a base implementation, our optimal
+reduction to find the minimum time step after the corner
+                                                                                                                             implementation is twice faster and lowers the power by
+force computation and MPI communication in MFEM (Step
+                                                                                                                             10% by efficiently utilizing the on-ship GPU memory. Weak
+5 in Section 7).
+                                                                                                                             scaling is achieved up to 4096 computing nodes on the
+                                                                                                                             ORNL Titan Supercomputer.
+                                                Weaking	  Scaling	  on	  ORNL	  Titan	  
+                         2.5	                                                                                                   We released and maintained this new functionality
+                                                                                                                             through the MAGMA batched on NVIDIA GPU accelera-
+                            2	  
+                                                                                                                             tors. The batched is a GPU-only implementation rather than
+                         1.5	                                                                                               hybrid solution. When there is only a single matrix size,
+           Time(s)	  
+
+
+
+
+                                                                                                                             our batched solution is reduced to a GPU native solution.
+                            1	  
+                                                                                                                             The native solution can have a performance advantage
+                         0.5	                                                                                               over hybrid one where the host CPU is much weaker than
+                                                                                                                             the accelerator. In mobile devices featuring ARM CPUs
+                            0	  
+                                        8	                  64	              512	                4096	                   with discrete GPUs, the total GPU implementations have
+                                                               Compu-ng	  Nodes	  
+                                                                                                                             significant advantages in both energy consumption and
+                                                                                                                             performance [33].
+Fig. 14. Weak scaling of the BLAST code on the Titan supercomputer.
+The time is of 5 cycles of steps.
+                                                                                                                             ACKNOWLEDGMENTS
+                                                                                                                             This work is supported by the National Science Foundation,
+8     C ONCLUSIONS AND F UTURE W ORK                                                                                         the Department of Energy, and NVIDIA.
+GPU Improvements have been observed extensively on
+large dense and sparse linear algebra problems which have                                                                    R EFERENCES
+more data parallelism. Small problems taking advantage                                                                       [1]   T. Dong, V. Dobrev, T. Kolev, R. Rieben, S. Tomov, and J. Dongarra,
+of CPU cache reuse can be implemented relatively easily                                                                            “A step towards energy efficient computing: Redesigning a hy-
+                                                                                                                                                    12
+
+     drodynamic application on CPU-GPU,” in IEEE 28th International [22] R. Nath, S. Tomov, and J. Dongarra, “An improved magma gemm
+     Parallel Distributed Processing Symposium (IPDPS), 2014.                     for fermi graphics processing units,” Int. J. High Perform. Comput.
+[2] “Accelerate        machine        learning       with   the     cudnn         Appl., vol. 24, no. 4, pp. 511–515, Nov. 2010. [Online]. Available:
+     deep          neural       network         library,”    2015,       at       http://dx.doi.org/10.1177/1094342010385729
+     http://devblogs.nvidia.com/parallelforall/accelerate-machine-          [23] “CUBLAS,” 2015, at http://docs.nvidia.com/cuda/cublas/.
+     learning-cudnn-deep-neural-network-library/.                           [24] P. Du, R. Weber, P. Luszczek, S. Tomov, G. Peterson, and
+[3] O. Messer, J. Harris, S. Parete-Koon, and M. Chertkow, “Multi-                J. Dongarra, “From cuda to opencl: Towards a performance-
+     core and accelerator development for a leadership-class stellar              portable solution for multi-platform gpu programming,” Parallel
+     astrophysics code,” in Proceedings of ”PARA 2012: State-of-the-Art           Comput., vol. 38, no. 8, pp. 391–407, Aug. 2012. [Online]. Available:
+     in Scientific and Parallel Computing.”, 2012.                                http://dx.doi.org/10.1016/j.parco.2011.10.002
+[4] J. Molero, E. Garzón, I. Garcı́a, E. Quintana-Ortı́, and A. Plaza,     [25] V. Dobrev, T. V. Kolev, and R. N. Rieben, “High-order curvilinear
+     “Poster: A batched Cholesky solver for local RX anomaly detection            finite element methods for lagrangian hydrodynamics,” SIAM
+     on GPUs,” 2013, PUMPS.                                                       J. Scientific Computing, vol. 34, no. 5, 2012. [Online]. Available:
+[5] N. Corporation, https://devtalk.nvidia.com/default/topic/527289/              http://dx.doi.org/10.1137/120864672
+     help-with-gpu-cholesky-factorization-/.                                [26] M. Naumov, “Incomplete-lu and cholesky preconditioned iterative
+[6] S. Tomov, R. Nath, and J. Dongarra, “Dense linear algebra                     methods using cusparse and cublas,” 2011.
+     solvers for multicore with GPU accelerators,” in Proc. of the IEEE [27] “Cusparse,” 2014, at http://docs.nvidia.com/cuda/cusparse/.
+     IPDPS’10, Atlanta, GA, April 19-23 2014.                               [28] “Intel R       64   and     IA-32    architectures   software     de-
+[7] “Intel       Math     Kernel      Library,”     2014,   available    at       veloper’s       manual,”     July    20     2014,    available     at
+     http://software.intel.com/intel-mkl/.                                        http://download.intel.com/products/processor/manual/.
+[8] “ACML - AMD Core Math Library,” 2014, avail-                            [29] E. Rotem, A. Naveh, D. Rajwan, A. Ananthakrishnan, and
+     able        at     http://developer.amd.com/tools-and-sdks/cpu-              E. Weissmann, “Power-management architecture of the in-
+     development/amd-core-math-library-acml.                                      tel microarchitecture code-named sandy bridge,” IEEE Micro,
+[9] A. Haidar, T. T. Dong, S. Tomov, P. Luszczek, and J. Dongarra,                vol. 32, no. 2, pp. 20–27, March/April 2012, iSSN: 0272-1732,
+     “A framework for batched and gpu-resident factorization algo-                http://dx.doi.org/10.1109/MM.2012.1210.1109/MM.2012.12.
+     rithms applied to block householder transformations,” in High          [30]  “Available at https://developer.nvidia.com/nvidia-management-
+     Performance Computing - 30th International Conference, ISC High              library-nvml,” 2014.
+     Performance 2015, Frankfurt, Germany, July 12-16, 2015, Proceedings,   [31] “Cuda               programming               guide             v5.0,”
+     2015, pp. 31–47.                                                             http://docs.nvidia.com/cuda/cuda-c-programming-guide/.
+[10] V. Oreste, M. Fatica, N. A. Gawande, and A. Tumeo,                     [32] J. Choi and R. W. Vuduc, “How much (execution) time
+     “Power/performance trade-offs of small batched LU based solvers              and energy does my algorithm cost?” ACM Crossroads,
+     on GPUs,” in 19th International Conference on Parallel Processing,           vol. 19, no. 3, pp. 49–51, 2013. [Online]. Available:
+     Euro-Par 2013, ser. Lecture Notes in Computer Science, vol. 8097,            http://doi.acm.org/10.1145/2425676.2425691
+     Aachen, Germany, August 26-30 2013, pp. 813–825.                       [33]  A. Haidar, S. Tomov, P. Luszczek, and J. Dongarra, “Magma
+                                                                                  embedded: Towards a dense linear algebra library for energy
+[11] V. Oreste, N. A. Gawande, and A. Tumeo, “Accelerating sub-
+                                                                                  efficient extreme computing,” 2015 IEEE High Performance Extreme
+     surface transport simulation on heterogeneous clusters,” in IEEE
+                                                                                  Computing Conference (HPEC 2015), 2015.
+     International Conference on Cluster Computing (CLUSTER 2013),
+     Indianapolis, Indiana, September, 23-27 2013.
+[12] I. Wainwright, “Optimized LU-decomposition with full
+     pivot      for    small      batched     matrices,”    April,    2013,
+     gTC’13 – ID S3069. [Online]. Available: http://on-
+     demand.gputechconf.com/gtc/2013/presentations/S3069-LU-
+     Decomposition-Small-Batched-Matrices.pdf
+[13] “Introducing        batch      gemm       operations,”    2015,     at Tingxing Dong Tingxing Dong obtained a PhD degree in computer
+     https://software.intel.com/en-us/articles/introducing-batch-           science at the Innovative Computing Laboratory (ICL) at the University
+     gemm-operations.                                                       of Tennessee, Knoxville (UTK) in 2015. He received a master degree
+[14] T. Dong, A. Haidar, S. Tomov, and J. Dongarra, “A fast batched         in computer science from university of Chinese academy of science
+     cholesky factorization on a GPU,” in 43rd International Conference in 2010. His research interests include linear algebra problems and
+     on Parallel Processing, ICPP 2014, Minneapolis, MN, USA, September     computational fluid dynamics implementations on hybrid architectures.
+     9-12, 2014, 2014, pp. 432–440.                                         He is now a Senior Software Engineer in AMD, Austin, TX.
+[15] T. Dong, A. Haidar, P. Luszczek, A. Harris, S. Tomov, and J. Don-
+     garra, “LU Factorization of Small Matrices: Accelerating Batched
+     DGETRF on the GPU,” in 16th IEEE International Conference on High
+     Performance and Communications (HPCC 2014), August 2014.
+[16] H. Ltaief, P. Luszczek, and J. J. Dongarra, “High performance
+     bidiagonal reduction using tile algorithms on homogeneous
+     multicore architectures,” ACM Transactions on Mathematical             Azzam Haidar received a Ph.D. in 2008 from CERFACS, France. He
+     Software, vol. 39, no. 3, pp. 16:1–16:22, May 2013. [Online].          is Research Scientist at the Innovative Computing Laboratory (ICL) at
+     Available: http://dx.doi.org/10.1145/2450153.2450154                   the University of Tennessee, Knoxville (UTK). His research interests
+[17] G. Golub and W. Kahan, “Calculating the singular values                focus on the development and implementation of parallel linear alge-
+     and pseudo-inverse of a matrix,” 1965. [Online]. Available:            bra routines for scalable multi-core architectures, for largescale dense
+     http://www.jstor.org/stable/2949777                                    and sparse problems, as well as approaches that combine direct and
+[18] “Matrix algebra on GPU and multicore architectures (MAGMA),”           iterative algorithms to solve large linear systems as well as eigenvalue
+     2014, available at http://icl.cs.utk.edu/magma/.                       problems.
+[19] “Available at http://developer.download.nvidia.com/assets/
+     cuda/files/CUDADownloads/TechBrief-Dynamic-Parallelism-
+     in-CUDA.pdf,” 2014.
+[20] B. Rymut and B. Kwolek, “Real-time multiview human body
+     tracking using gpu-accelerated pso,” in Int. Conf. on Parallel Pro-
+     cessing and Applied Mathematics (PPAM 2013), ser. Lecture Notes in
+     Computer Science. Berlin, Heidelberg: Springer-Verlag, 2014.           Piotr Luszczek is a Research Director at the University of Tennessee.
+[21] Q. Wang, X. Zhang, Y. Zhang, and Q. Yi, “Augem: Automatically          His research interests are in large-scale parallel algorithms, numerical
+     generate high performance dense linear algebra kernels on              analysis, and highperformance computing. He has been involved in
+     x86 cpus,” in Proceedings of the International Conference on High      the development and maintenance of widely used software libraries
+     Performance Computing, Networking, Storage and Analysis, ser. SC for numerical linear algebra. In addition, he specializes in computer
+     ’13. New York, NY, USA: ACM, 2013, pp. 25:1–25:12. [Online].           benchmarking of supercomputers using codes based on linear algebra,
+     Available: http://doi.acm.org/10.1145/2503210.2503219                  signal processing and PDE solvers.
+                                                                             13
+
+Stanimire Tomov received a Ph.D. in Mathematics from Texas A M Uni-
+versity in 2002. He is a Research Director in ICL and Adjunct Assistant
+Professor in the EECS at UTK. His research interests are in parallel
+algorithms, numerical analysis, and high-performance scientific comput-
+ing (HPC). Currently, his work is concentrated on the development of
+numerical linear algebra software for emerging architectures for HPC.
+
+
+
+
+Jack Dongarra holds appointments at the University of Tennessee,
+Oak Ridge National Laboratory, and the University of Manchester. He
+specializes in numerical algorithms in linear algebra, parallel computing,
+use of advanced computer architectures, programming methodology
+and tools for parallel computers. His contributions to the HPC field
+have received numerous recognitions including the IEEE Sid Fernbach
+Award (2004), the first IEEE Medal of Excellence in Scalable Com-
+puting (2008), the first SIAM Special Interest Group on Supercomput-
+ing?s award for Career Achievement (2010) and the IEEE IPDPS 2011
+Charles Babbage Award. He is a fellow of the AAAS, ACM, IEEE and
+SIAM and a member of the National Academy of Engineering.
+

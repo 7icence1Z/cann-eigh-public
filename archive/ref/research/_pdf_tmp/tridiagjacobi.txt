@@ -1,0 +1,1445 @@
+                                     Abstract
+
+Householder tridiagonalization is not normally used before a Jacobi eigensolver:
+ the reduction costs (n³), and the subsequent Jacobi rotations do not preserve
+                               the zeros it creates.
+            We show that this argument does not settle the question.
+
+    After tridiagonalization all off-diagonal energy lies in the n − 1 first-band
+                                      positions,
+  and the standard first Jacobi set covers approximately half of those positions,
+
+
+
+
+Tridiagonalization itself can also move energy either to or away from the diagonal.
+   We show algebraically that the possible unfavorable loss has the exact ceiling
+
+
+
+
+     We test this with NVIDIA cuSOLVER (sytrd and syevj, double precision)
+    on 6 dense symmetric matrix families, n = 16 to 1024, on 3 NVIDIA GPUs.
+
+         For the 5 ordinary families the complete preprocessing pipeline,
+   timed as tridiagonalization, cleanup, and Jacobi together, had lower mean
+                         runtime than standalone Jacobi
+from n = 32 onward on both GeForce processors and from n = 128 on the A100.
+    Averaged over those families, the runtime reduction ranged across the 3
+                                     processors
+      from 7.5% to 10.0% at n = 128 and from 20.8% to 31.6% at n = 1024.
+
+Matrices with a clustered spectrum benefit most, with runtime reduction reaching
+               𝑂
+                                      49%.
+  The additional benefit results from a favorable diagonal-energy shift during
+                               tridiagonalization.
+               We give an algebraic explanation for that case.
+
+
+
+ The additional cost results from an unfavorable diagonal-energy shift during
+                                 tridiagonalization.
+                   We give an algebraic explanation for that case.
+A large initial diagonal spread provides an (n) warning that preprocessing may
+                                  be unfavorable.
+
+Eigenvalues from the two paths showed close agreement at every tested matrix
+                                type and size.
+
+ A separate experiment requesting eigenvectors showed the same separation
+                               between families,
+with the onset moved to larger n in the explicit form-Q-and-multiply eigenvector
+                           reconstruction used here.
+
+
+
+
+      ──────────────────────────────
+
+
+
+
+                                 Introduction
+
+Can Householder tridiagonalization be used as preprocessing before the Jacobi
+                                 algorithm?
+
+        Even though the Jacobi algorithm generally requires more work
+                                     𝑂
+than standard methods for solving a single dense symmetric eigenvalue problem,
+     it has properties that make it better suited to parallel and batched GPU
+                                   computation.
+
+Within one matrix, each Jacobi set consists of the maximum possible number of
+                            nonintersecting pivot pairs,
+          so all rotations in the set can be processed independently.
+
+      Across multiple matrices, the computations are also independent,
+   and Jacobi convergence is reasonably uniform across similar problems.
+Many matrices can therefore be processed concurrently as a batch with relatively
+                               balanced work.
+
+ NVIDIA documents Jacobi as particularly suited for GPU computation on small
+                       and medium symmetric matrices,
+   noting that the parallelism of the Jacobi method can provide better GPU
+                                   performance
+
+
+
+
+ Independently of how Jacobi compares with other methods, it is a production
+                       eigensolver that users invoke,
+             so reducing its cost is warranted on its own terms.
+
+ The usual objection to using Householder tridiagonalization as preprocessing
+             before Jacobi is that the reduction itself costs O(n³),
+            while the Jacobi rotations that follow do not preserve
+
+
+
+
+This observation, however, does not prove that the preprocessing cost cannot be
+                                   recovered.
+Householder tridiagonalization concentrates the off-diagonal entries into the first
+                               off-diagonal band.
+                The published NVIDIA Jacobi design begins with
+
+
+ so after tridiagonalization this first set covers approximately half of the nonzero
+                               off-diagonal positions,
+
+
+
+
+Householder tridiagonalization also has a complementary advantage for batched
+                                   computation.
+ For matrices of the same size, the reduction follows a fixed sequence of stages,
+  so its workload is predictable and naturally lends itself to balanced execution
+                                  across a batch.
+
+         Jacobi has also been studied for a potential numerical-accuracy
+
+
+   That advantage relies on a dynamically determined convergence criterion.
+    The cuSOLVER Jacobi implementation tested here instead uses a global
+                     Frobenius-norm convergence criterion,
+       so the classical relative-accuracy result is not invoked in this study.
+
+In this article, we present a study of several matrix families with recorded sweep
+                                counts and runtimes.
+    In addition, we analyze the energy shifts produced by tridiagonalization.
+          We also provide algebraic justification for the favorable effects,
+    as well as the unfavorable effects in one particular matrix group: unequal
+                                variance-covariance.
+A large initial diagonal spread provides an (n) warning that preprocessing may
+                                  be unfavorable.
+                                       𝑂
+     ──────────────────────────────
+
+
+
+
+         Off-diagonal and diagonal energy ( ) after tridiagonalization
+
+                                     Ⓐ
+The first step of symmetric Householder tridiagonalization proceeds as follows:
+                            𝐸
+                             • H₁ is orthogonal
+                                      ↓
+
+
+
+
+                           • Q₁ is orthogonal
+                                    ↓
+    of the trailing block C is equal to of the trailing block Q₁ C Q₁ᵀ
+
+                               Ⓑ
+         Now repeat the same construction one level down.
+𝐸
+                         𝐸
+                                    As in step Ⓐ,
+                                  • H₂ is orthogonal
+                                           ↓
+                                      (A₂) = (A₁)
+
+
+
+
+                                • Q₂ is orthogonal
+                                         ↓
+        of the trailing block C₁ is equal to of the trailing block Q₂ C₁ Q₂ᵀ
+𝐸
+𝐸
+    𝐸
+                              𝐸
+                                     Ⓒ
+Examine diagonal and off-diagonal   in the trailing block C after a Householder
+                                    step
+
+
+
+
+          For the Householder step to be performed, (x, y) ≠ (0, 0)
+
+
+
+
+                        Its new off-diagonal entry is
+                            𝐸
+            Because the Householder similarity preserves Frobenius energy,
+
+
+
+
+    • Δ > 0 reduces off-diagonal energy and creates a favorable start for the Jacobi
+                                       algorithm
+       • Δ < 0 increases off-diagonal energy and may create an unfavorable start
+
+
+
+
+                                            ↓
+
+
+
+
+                                   Since x² + y² > 0,
+
+
+
+
+                          For b ≠ 0, divide both sides by | b |:
+
+
+
+
+                                            ↓
+𝐸
+𝐸
+                                ↓
+
+
+
+
+Because x² + y² > 0, the absolute-value inequality is equivalent to
+
+
+
+
+                                ↓
+
+
+
+
+                     If x = 0 or y = 0, Δ = 0
+
+
+
+
+                                ↓
+
+
+
+
+                              y² > 0
+                                 ↓
+     𝐸
+                                  ↓
+
+
+
+
+                               ↓
+         • the favorable condition is always satisfied if
+
+
+
+
+    • the possibly unfavorable condition is always satisfied if
+
+
+
+
+                                  ↓
+      • Δ > 0: | a − d | is sufficiently small relative to | b |
+      • Δ < 0: | a − d | is sufficiently large relative to | b |
+                                  ↓
+
+
+
+
+             Between these two magnitude bounds
+𝐸
+𝐸
+• the width of the interval remains the same, as shown in the image for z = 2 and z
+                                        = -2:
+
+
+
+
+       ──────────────────────────────
+
+
+
+
+                                 Extension to ℝⁿ
+
+
+
+
+                          • small | a − d | favors Δ > 0
+                          • large | a − d | favors Δ < 0
+
+                        For the initial n×n matrix, denote
+                   𝐸
+                   𝐸
+The diagonal spread is directly related to diagonal energy.
+
+
+
+
+                            ↓
+
+
+
+
+                            ↓
+
+
+
+
+                            ↓
+  Householder tridiagonalization produces T = Q A Qᵀ and preserves trace(A).
+            Therefore the complete change in diagonal energy is
+
+
+
+
+   Thus the initial diagonal spread places an exact upper bound on how much
+                                  diagonal energy
+                   the complete Householder reduction can lose:
+
+
+
+
+                                For such a matrix,
+
+
+so Householder tridiagonalization cannot transfer energy away from the diagonal.
+
+        The 3×3 analysis identified the local diagonal separation | a − d |
+                as an important factor in energy redistribution.
+
+
+                   of the overall spread of the diagonal entries.
+
+   As the reduction proceeds, the diagonal entries and trailing blocks evolve,
+  so the local diagonal separations encountered later are not fixed by the initial
+                                     matrix.
+           on the total unfavorable diagonal-energy redistribution
+           that the complete Householder reduction can produce.
+The reduction is an orthogonal similarity, so (T) = (A) and trace(T) = trace(A).
+      The bound therefore compares only the initial and the final matrix.
+
+
+
+
+             of susceptibility to unfavorable energy transfer,
+  and examine experimentally how it relates to the observed redistribution
+                 and to subsequent Jacobi performance.
+
+
+
+
+                                   Summary
+
+                                At every step i:
+
+
+
+
+  • The trailing block changes in ways that can move    either to or from the
+                                   diagonal
+
+
+
+
+                   For the complete tridiagonal reduction:
+                                      𝐸
+                                             𝐸
+                                                 𝐸
+       ──────────────────────────────
+
+
+
+
+                         The sets of each Jacobi sweep
+
+
+
+
+                 For n = 8, one complete sweep contains 7 sets:
+                          • Set 1: (1,2), (3,4), (5,6), (7,8)
+                          • Set 2: (1,4), (2,6), (3,8), (5,7)
+                          • Set 3: (1,6), (4,8), (2,7), (3,5)
+                          • Set 4: (1,8), (6,7), (4,5), (2,3)
+                          • Set 5: (1,7), (8,5), (6,3), (4,2)
+                          • Set 6: (1,5), (7,3), (8,2), (6,4)
+                          • Set 7: (1,3), (5,2), (7,4), (8,6)
+
+                                       Ⓐ
+                               First Jacobi set
+                            (1,2), (3,4), (5,6), (7,8)
+                  as documented in NVIDIA's published design
+
+
+
+
+This image below shows the first set inside a tridiagonal 8×8 matrix obtained from
+                       preprocessing
+      (entries included in the first set are highlighted)
+
+
+
+
+The following illustrates fill-in for an 8×8 tridiagonal matrix.
+  The standard first parallel set is (1,2), (3,4), (5,6), (7,8).
+          Thus e₁, e₃, e₅, and e₇ are pivot entries,
+    while e₂, e₄, and e₆ couple neighboring pivot pairs.
+• Each bridge entry e₂, e₄, and e₆ is redistributed across the green and red entries
+                             of a local 2×2 coupling block.
+  • At the top and bottom borders there is only one neighboring bridge, so the
+                                fill-in is one-sided there.
+• The first-set pivots e₁, e₃, e₅, and e₇ are eliminated, with their energy transferred
+                                 to the diagonal entries.
+ • Right-multiplication by Gᵀ begins spreading the bridges e₂, e₄, and e₆ inside
+                                    pivot rows.
+• Left-multiplication by G restores symmetry by spreading inside pivot columns.
+
+   The image below shows how fill-in occurs after application of the first set.
+
+
+
+
+                                     Ⓑ
+                             Second Jacobi set
+              NVIDIA has published an syevj-family Jacobi design
+
+
+                            (1,4), (2,6), (3,8), (5,7)
+      although the exact schedule used by the current cusolverDnDsyevj
+                   implementation could not be obtained.
+
+Wide borders show these scheduled pivots on the matrix produced by the first
+                                  set.
+
+
+
+
+Thus, while the first set is almost perfectly matched to the tridiagonal structure,
+                the second set in the published ordering is not.
+  A schedule adapted to the resulting fill-in pattern could provide additional
+                          benefit.
+
+
+
+
+──────────────────────────────
+
+
+
+
+            Experiment setup and data collection
+
+The numerical experiments used the following common design.
+Mathematical quantities of energy and validation
+         Console output from the numerical experiments was parsed
+          and imported into the table-generating code by ChatGPT.
+             A deterministic verification program was then used
+           to confirm the imported values against the output files.
+
+       Batched execution was not included in the reported experiments.
+   cuSOLVER provides a batched Jacobi eigensolver, but no corresponding
+      batched Householder tridiagonalization routine for this comparison.
+   A meaningful batched comparison would therefore require development
+and architecture-specific optimization of a custom Householder implementation.
+    That implementation problem is outside the scope of the present study.
+
+
+
+
+      ──────────────────────────────
+──────────────────────────────
+
+
+
+
+       Symmetric matrices used for testing
+The first 5 matrix groups are encountered in practical eigenvalue problems.
+
+     The last group was suggested by the preceding energy analysis.
+                  Recall the condition that the analysis identified:
+ Diagonal    increases when the difference (a − d) lies between the two boundary
+                                       values
+
+
+
+
+Consider two centered variables u⃗ and v⃗, and scale the second variable by a factor
+                                         s:
+
+
+
+
+This is the two-variable case of the scaling A = S R S used to construct that matrix
+                                       group,
+                                 with S = diag(1, s).
+
+  As s increases, one diagonal entry grows as s² while the off-diagonal coupling
+                                 grows only as s.
+      The matrix therefore moves toward the unfavorable starting condition
+                                 | a − d | ≫ | b |.
+
+            This is an adverse rather than a typical data-analysis case:
+  variables that differ greatly in scale are usually standardized first, producing a
+                                   correlation matrix.
+
+  Sparse matrices were not included because they are usually not solved by the
+                                Jacobi method.
+     𝐸
+     ──────────────────────────────
+
+
+
+
+                Results: sweep counts by matrix size and type
+                   (reported as mean ± standard deviation)
+For the same input matrices, the counts were identical on all 3 processors. This
+                          experiment is non-batched.
+
+                           • J = standalone Jacobi
+
+
+
+
+                                General dense
+
+
+
+
+                          Dense clustered spectrum
+
+
+
+
+                         Strictly diagonally dominant
+        Weakly coupled dense blocks
+
+
+
+
+             Dense correlation
+
+
+
+
+        Unequal variance-covariance
+
+
+
+
+──────────────────────────────
+                 Results: runtimes by matrix size and type
+(reported as mean ± sample standard deviation across independent matrices)
+
+       (non-batched; NVIDIA GeForce RTX 5060 Ti, eigenvalues only)
+
+                         • J = standalone Jacobi
+                   • H = Householder tridiagonalization
+
+
+         • H + cleanup + J = the complete preprocessing pipeline
+
+
+
+
+                              General dense
+
+
+
+
+                        Dense clustered spectrum
+
+
+
+
+                       Strictly diagonally dominant
+                        Weakly coupled dense blocks
+
+
+
+
+                              Dense correlation
+
+
+
+
+                        Unequal variance-covariance
+
+
+
+
+Cleanup means zeroing the stored Householder-reflector entries below the first
+                               subdiagonal.
+For the complete preprocessing path, the matrix returned by SYTRD is reused in
+                                   place.
+
+On the NVIDIA GeForce RTX 5060 Ti, the first tested matrix size with a sustained
+                   positive mean runtime reduction was:
+                        • General dense: n = 32 (3.1%)
+                • Dense clustered spectrum: n = 16 (16.4%)
+                • Strictly diagonally dominant: n = 32 (0.6%)
+               • Weakly coupled dense blocks: n = 32 (3.8%)
+                      • Dense correlation: n = 32 (4.7%)
+
+
+
+    Note that, at fixed matrix size, Householder runtime was nearly identical,
+                consistent with its fixed computational workload.
+
+
+
+
+      ──────────────────────────────
+
+
+
+
+                    Results: eigenvector branch runtimes
+     (non-batched; NVIDIA GeForce RTX 5060 Ti; eigenvectors requested)
+
+ The table reports complete-pipeline runtime reduction relative to direct Jacobi
+                           with eigenvectors requested.
+For the preprocessing path, timing includes all additional work required to return
+                                   eigenvectors:
+                        • Householder tridiagonalization
+     • Construction of T from the returned diagonal and off-diagonal bands
+ (necessary because the SYTRD output buffer retains the Householder reflectors
+                                needed to form Q
+     and therefore cannot be reused in place as in the eigenvalue-only path)
+                             • Formation of Q
+                    • Formation of Jacobi eigenvectors Z
+                         • Computation of V = Q Z
+
+The individual stages were timed separately; construction of T was negligible,
+ while formation of Q and computation of V = Q Z added measurable costs.
+
+ Compared with the eigenvalue-only experiment, the first tested size with a
+            sustained positive mean runtime reduction was:
+ cuSOLVER also provides cusolverDnDormtr, which applies the Householder
+                     reflectors to Z without forming Q.
+  We tested this route but observed nonmonotonic timing, suggesting an
+           undocumented size-dependent implementation effect.
+Therefore, we used the readily interpretable explicit-Q implementation using
+                       ORGTR followed by V = Q Z.
+
+
+
+
+    ──────────────────────────────
+
+
+
+
+                 Results: runtimes on different processors
+                     (non-batched; eigenvalues only)
+
+
+
+
+                              General dense
+
+
+
+
+                         Dense clustered spectrum
+Strictly diagonally dominant
+
+
+
+
+Weakly coupled dense blocks
+
+
+
+
+     Dense correlation
+
+
+
+
+Unequal variance-covariance
+   For each GPU, the first tested size with a sustained positive mean runtime
+                                    reduction
+                   for all five ordinary matrix families was:
+                    • NVIDIA GeForce RTX 3060: n = 32
+                   • NVIDIA GeForce RTX 5060 Ti: n = 32
+                         • NVIDIA A100 PCIe: n = 128
+
+  The later onset of a sustained positive mean runtime reduction on the A100
+                    reflects the relative costs of the two stages.
+             The sweep counts were identical on all three processors,
+so the difference lies in runtime rather than in the amount of Jacobi work saved.
+   The A100 reduces the Jacobi runtime substantially for both the direct and
+                               preprocessed matrices,
+   so the absolute Jacobi time saved by preprocessing also becomes smaller,
+      while the Householder stage does not speed up to the same degree.
+ Householder reduction therefore represents a larger cost relative to the Jacobi
+                                     time it saves,
+           and a larger matrix is required before that cost is recovered.
+
+
+
+
+      ──────────────────────────────
+
+
+
+
+         Results: eigenvalue agreement and eigenvector orthogonality
+
+For the orthogonality rows, V = Q Z is the reconstructed eigenvector matrix from
+                         the Householder + Jacobi path.
+      Table entries are means over the independently generated matrices.
+
+                                 General dense
+ Dense clustered spectrum
+
+
+
+
+Strictly diagonally dominant
+
+
+
+
+Weakly coupled dense blocks
+                              Dense correlation
+
+
+
+
+                         Unequal variance-covariance
+
+
+
+
+                            Accuracy qualification
+
+Demmel and Veselić showed that direct Jacobi can attain unusually high relative
+                                 accuracy
+    for small eigenvalues of some symmetric positive-definite matrices
+     when used with a componentwise relative convergence criterion.
+              A preceding Householder reduction can destroy
+
+
+
+
+The NVIDIA cusolverDnDsyevj implementation examined here does not use that
+                             convergence criterion;
+               it uses a global Frobenius-norm convergence test.
+Accordingly, the validation above concerns eigenvalue agreement between the
+                                    two paths
+             and orthogonality of the reconstructed eigenvectors,
+ not preservation of the specialized high-relative-accuracy property established
+                                     above.
+
+
+
+
+      ──────────────────────────────
+
+
+
+
+               Results: energy before and after tridiagonalization
+
+  We previously showed that tridiagonalization can either increase or decrease
+                               diagonal energy.
+ The following measurements check the direction and magnitude of the shift in
+                                   practice.
+
+In the derivations above, Δ denotes the change in diagonal energy produced by
+                           Householder tridiagonalization.
+               In the tables below, we report the normalized quantity
+
+
+
+
+          The maximum possible unfavorable transfer is bounded by
+
+
+
+
+When Δ < 0, the tables also report the unfavorable transfer as a percentage of
+                                this ceiling:
+  𝐸
+                     𝐸
+                When Δ ≥ 0, this quantity is reported as N ∕ A.
+
+Each table entry combines results from several independently generated matrices.
+
+
+                  and those squared values are then averaged.
+
+
+                                General dense
+
+
+
+
+                           Dense clustered spectrum
+   𝐸
+Strictly diagonally dominant
+Weakly coupled dense blocks
+
+
+
+
+     Dense correlation
+                            Unequal variance-covariance
+
+
+
+
+                             Summary of the above tables:
+                                     • General dense
+     as n increases, the initial diagonal spread becomes small, and so does the
+                                  diagonal-energy shift.
+                              • Dense clustered spectrum
+ tridiagonalization produces a large favorable transfer to the diagonal; this case is
+                              examined algebraically next.
+                             • Strictly diagonally dominant
+the transfer is unfavorable and approaches the ceiling, but the initial spread is very
+                                           small.
+                            • Weakly coupled dense blocks
+     as n increases, the initial diagonal spread becomes small, and so does the
+                                  diagonal-energy shift
+                                   • Dense correlation
+                            • Unequal variance-covariance
+the initial spread gives a large unfavorable-transfer ceiling, and the observed loss
+                             reaches ≈50% of the ceiling.
+
+ Note that each nonzero Jacobi rotation can only increase the diagonal spread,
+
+since trace(A) stays unchanged, and the pivot's off-diagonal energy is transferred
+                                to the diagonal.
+
+
+
+
+       ──────────────────────────────
+
+
+
+
+             Results: diagonal-energy shift and Jacobi performance
+
+                                 The tables report
+
+
+
+
+                              Matrix size = 512×512
+                        Matrix size = 1024×1024
+
+
+
+
+   ──────────────────────────────
+
+
+
+
+           How tridiagonalization benefits the first Jacobi set
+
+The preceding measurements and derivations show two distinct effects of
+                        tridiagonalization:
+ ① At each step,   of the current row and column tails becomes concentrated in
+                          the first off-diagonal position
+   ② The trailing block changes in ways that can move either to or from the
+                                      diagonal
+
+                     For 4 of the 6 matrix families studied here
+(general dense, strictly diagonally dominant, weakly coupled dense blocks, dense
+                                     correlation)
+
+
+
+
+        changed comparatively little, especially as matrix size increased.
+
+    For these cases, the main structural change is therefore the concentration
+of approximately the same off-diagonal energy into many fewer matrix positions.
+
+The standard first set pairs consecutive indices, with one index left unpaired when
+                                      n is odd.
+
+
+
+
+  The wide borders in the following images mark these same scheduled pivots.
+
+                            ① Without preprocessing
+
+
+
+
+          If the off-diagonal energy is approximately evenly distributed,
+           𝐸
+                                                𝐸
+                     ② After Householder tridiagonalization
+
+   All off-diagonal energy is now concentrated in the n−1 first-band positions.
+                       The blue entries show the first band,
+
+
+
+
+             If the first-band energy is approximately evenly distributed,
+the first set therefore contains approximately half of the total off-diagonal energy.
+
+
+
+
+ Thus, when Householder approximately preserves the amount of off-diagonal
+                                     energy,
+  the same standard first Jacobi set begins with a much larger fraction of that
+                        energy after tridiagonalization.
+
+                     This estimate concerns only the first set.
+       ──────────────────────────────
+
+
+
+
+              Sets and fill-in of a 16×16 matrix during the first sweep
+
+   The images below follow the standard textbook merry-go-round ordering of
+                                  Jacobi sets
+                        and concern only the first sweep
+
+   • Gray entries are on the diagonal, white entries have not yet been filled, red
+                               entries have been filled
+                 • Wide borders show the pivots of the current set
+  • Once a position has become structurally populated, it remains colored in the
+                                       schematic
+          even though a Jacobi rotation sets its own pivot entry to zero.
+• A scheduled pivot that is still structurally zero is assumed to produce the identity
+                                        rotation
+                        and therefore creates no new fill-in.
+
+
+
+            Set 1: (1,2), (3,4), (5,6), (7,8), (9,10), (11,12), (13,14), (15,16)
+
+
+
+
+            Set 2: (1,4), (2,6), (3,8), (5,10), (7,12), (9,14), (11,16), (13,15)
+Set 3: (1,6), (4,8), (2,10), (3,12), (5,14), (7,16), (9,15), (11,13)
+
+
+
+
+Set 4: (1,8), (6,10), (4,12), (2,14), (3,16), (5,15), (7,13), (9,11)
+
+
+
+
+Set 5: (1,10), (8,12), (6,14), (4,16), (2,15), (3,13), (5,11), (7,9)
+
+
+
+
+Set 6: (1,12), (10,14), (8,16), (6,15), (4,13), (2,11), (3,9), (5,7)
+      Set 7: (1,14), (12,16), (10,15), (8,13), (6,11), (4,9), (2,7), (3,5)
+
+
+
+
+      Set 8: (1,16), (14,15), (12,13), (10,11), (8,9), (6,7), (4,5), (2,3)
+
+
+
+
+After the above set, every off-diagonal position has become structurally
+                             populated, and
+         the remaining 7 sets contain no structurally zero pivots.
+
+
+
+
+  ──────────────────────────────
+   Second-set substitution within the merry-go-round schedule for first sweep
+
+    Starting from the tridiagonal matrix produced by Householder reduction,
+      we considered several ways to improve the order within the existing
+                              merry-go-round sets.
+
+    1. Repeatedly choose the unused set containing the greatest number of
+                            structurally nonzero pivots.
+           2. Among such sets, prefer pivots closer to the diagonal.
+3. Keep the standard first set, replace only the second set by the best remaining
+                                merry-go-round set,
+              and then use the remaining sets in their usual order.
+
+Because the ordering inside NVIDIA's batched Jacobi implementation cannot be
+                                 altered directly,
+ we evaluated these schedules by counting complete sweeps to convergence in
+                              our implementation.
+   Sweep count provides a reasonable first-order proxy for Jacobi runtime in a
+                            parallel implementation:
+   each sweep contains the same number of parallel sets, and a set with a few
+                          inactive pivots still requires
+approximately the same parallel stage and synchronization as a fully occupied set.
+  The comparison therefore concerns Jacobi-stage work rather than complete
+                                pipeline runtime.
+
+ Among these variants, only the third produced a modest and reasonably robust
+                           benefit in our experiments.
+              The image below shows the substituted second set.
+ The red entries are the positions that have become structurally populated after
+                               the standard first set,
+      and the wide borders show the pivots of the substituted second set.
+       Standard set 1: (1,2), (3,4), (5,6), (7,8), (9,10), (11,12), (13,14), (15,16)
+
+
+
+
+       Standard set 2: (1,4), (2,6), (3,8), (5,10), (7,12), (9,14), (11,16), (13,15)
+
+
+
+
+      Substituted set 2: (1,16), (14,15), (12,13), (10,11), (8,9), (6,7), (4,5), (2,3)
+
+This single deterministic substitution, followed by the usual merry-go-round order,
+  gave a modest reduction in the number of complete sweeps to convergence.
+
+
+
+
+                                   Table 1:
+      Each row reports the mean sweep count over all 6 test-matrix families.
+         The reduction is computed from these averaged sweep counts.
+                                  Table 2:
+        Each row reports the mean sweep count over all 4 matrix sizes.
+          Values are reported as mean ± sample standard deviation.
+         The reduction is computed from the averaged sweep counts.
+
+
+
+
+ Replacing only the second merry-go-round set produced a modest reduction in
+sweep count across the tested matrix sizes and families, more pronounced at the
+                                 smaller sizes.
+ A separate diagnostic tested convergence after every set rather than only after
+                              complete sweeps.
+   This additional convergence testing is too costly to propose as part of the
+                                   algorithm,
+but the reduction in the number of sets to reach convergence persisted across all
+                              sizes and families.
+
+
+
+
+       ──────────────────────────────
+
+
+
+
+              Clustered spectrum matrices:       after tridiagonalization
+
+        The clustered-spectrum matrices stood out in the experiments
+ by producing a particularly large favorable transfer of energy to the diagonal.
+
+  We therefore examine this case algebraically, starting with the simplest 3×3
+                        repeated-eigenvalue model.
+
+   Let D = diag( s, s, s + t ) = s + t e⃗₃ e⃗₃ᵀ (where s and t are scalars, and t > 0)
+
+                 We obtain a clustered spectrum matrix A as
+   A = Q D Qᵀ = Q (s + t e⃗₃ e⃗₃ᵀ) Qᵀ = s + Q t e⃗₃ e⃗₃ᵀ Qᵀ = s + t (Q e⃗₃) (Q e⃗₃)ᵀ
+
+           Q t e⃗₃ e⃗₃ᵀ Qᵀ is a rank-1 update and can be presented as v⃗ v⃗ᵀ
+
+                  A has a repeated eigenvalue, so its tridiagonal form
+
+
+        For the present derivation, we do not take advantage of this fact.
+              𝐼
+                          𝐼
+                              𝐸
+                                   𝐼
+                                                        𝐼
+    The   transfer inequality for A is
+
+
+
+
+                   or
+
+
+
+
+              Substitute
+             • (p q) for x
+              • (p r) for y
+              • (q r) for b
+            • (s + q²) for a
+            • (s + r²) for d
+                    ↓
+𝐸
+        and the middle quantity becomes
+
+
+
+
+    Therefore the -transfer inequality becomes
+
+
+
+
+      For example, consider z = 2 and z = -2:
+𝐸
+ For every z ≠ 0, the middle quantity lies at the center of the favorable interval
+               (shown as long dashed lines on the image above).
+
+                         The width of the favorable interval is
+
+
+
+
+        Therefore, when p q r ≠ 0, the middle quantity is exactly centered
+    in a favorable interval with width ≥ 2, so the repeated-eigenvalue model
+                    satisfies the favorable -transfer condition.
+             If p = 0, q = 0, or r = 0, then x = 0 or y = 0 and Δ = 0.
+
+                          We can also compute Δ directly
+
+
+
+
+                 The first-column tail of A is (p q, p r), so for p ≠ 0
+ the tridiagonalizing reflector H is the one that aligns the tail components of v⃗.
+H leaves the first component p unchanged and concentrates the tail components
+                                    q and r into
+                 𝐸
+                     𝐸
+                                               𝐸
+                                          ↓
+
+
+
+
+                 Denote this repeated-eigenvalue matrix by A₀.
+
+                         For p q r ≠ 0, Δ (A₀) = 2 q² r² > 0,
+                 which agrees with the interval argument above.
+     In a neighborhood of A₀ where the first-column tail remains nonzero,
+       the Householder transformation and Δ vary continuously with A.
+Therefore, sufficiently small perturbations of A₀ retain favorable energy transfer.
+
+            Note on possible block splits after tridiagonalization:
+        None of the matrices studied here produced exact block splits.
+       However, for real-world matrices with truly repeated eigenvalues,
+            tridiagonalization can provide this additional benefit.
+
+
+
+
+      ──────────────────────────────
+
+
+
+
+                                     Scatterplots
+         𝐸
+                                 𝐸
+Each point is the mean over all tested matrix sizes for that matrix family.
+
+
+
+
+                       Energy transfer to diagonal
+
+
+
+
+                       Sweep-count improvement
+Runtime improvement
+Among the families tested, the single adverse covariance family had by far the
+                       largest initial diagonal spread.
+
+
+                  we retain it as a simple initial diagnostic.
+    This was tested on NVIDIA GeForce RTX 5060 Ti, and required about
+                    0.005–0.0065 ms over n = 16–1024.
+
+
+
+
+     ──────────────────────────────
+                        Limitations and future directions
+
+                     ① Comparison with other eigensolvers
+    We did not measure our implementation against divide-and-conquer or
+                              QR-iteration solvers.
+Jacobi is a production eigensolver. NVIDIA ships and supports it in cuSOLVER as
+                                    syevj, and
+provides a batched Jacobi eigensolver as well. Making it faster therefore has its
+                                   own merit,
+           independently of how it compares with other solver families.
+
+                           ② Diagonal-spread criterion
+     The initial diagonal spread provides an (n) warning that Householder
+                       preprocessing may be unfavorable,
+ but we have not determined a quantitative threshold separating favorable and
+                               unfavorable cases.
+ Any such threshold must be placed on a scale-invariant quantity; dividing the
+                            bound by the total energy
+
+
+
+
+           unfavorable diagonal-energy loss can at most account for.
+
+                        ③ Eigenvector reconstruction
+ The reported eigenvector experiment forms Q explicitly with ORGTR and then
+                             computes V = Q Z.
+
+
+
+ stored Householder reflectors to Z performs the same transformation without
+                                  forming Q,
+                            at approximately 2n³.
+      We tested that route with cusolverDnDormtr, but observed strongly
+                                  𝑂
+                     nonmonotonic size-dependent timing:
+           the measured time at n = 128 was larger than at n = 256.
+We therefore report the explicit route, which gives a conservative measure of the
+                                 eigenvector cost
+                            for the tridiagonal path.
+
+                             ④ Batched execution
+                  The reported experiments are non-batched.
+  As of the cuSOLVER version used here, the library provides a batched Jacobi
+                              eigensolver but no
+         corresponding batched Householder tridiagonalization routine,
+     so a meaningful batched comparison would require an independently
+                                 implemented
+                and hardware-optimized Householder reduction.
+
+                                ⑤ Jacobi set selection
+   The reported experiments leave the Jacobi set ordering unchanged after
+                                  tridiagonalization.
+ At that point the initial off-diagonal structure is known exactly, so selecting or
+                                       reordering
+ the same nonintersecting sets to exploit that structure may provide additional
+                                        savings.
+
+                          ⑥ Two-stage tridiagonalization
+Two-stage symmetric tridiagonalization first reduces a matrix to band form and
+                      then the band matrix to tridiagonal.
+  The first stage lends itself better to parallel hardware than direct one-stage
+                                     reduction.
+ Such a routine was not available through the cuSOLVER interface used in this
+                                        study.
+   If implemented, it could reduce the preprocessing cost on highly parallel
+                           processors such as the A100
+and make the Householder + Jacobi candidate favorable at smaller matrix sizes
+                                than observed here.
+       ──────────────────────────────
+
+
+
+
+                                   Conclusions
+
+                                       Ⓐ
+                              Algebraic conclusions
+
+   The usual objection to Householder preprocessing before Jacobi is that
+                           tridiagonalization costs O(n³),
+  while the zeros it creates are not preserved by subsequent Jacobi rotations.
+   The algebra above shows that this does not by itself determine whether
+                               preprocessing is useful.
+
+Each Householder step moves the off-diagonal energy of the current column into
+                               its first off-diagonal entry.
+ After tridiagonalization, all remaining off-diagonal energy is concentrated in the
+                                         first band.
+   The standard first parallel Jacobi set acts on alternating entries of that band
+       and, when the first-band energy is approximately evenly distributed,
+            contains approximately half of the total off-diagonal energy.
+This contrasts with the same first set applied to the original dense matrix, where,
+                under approximately even off-diagonal distribution,
+
+
+
+
+ Thus Householder preprocessing can present the unchanged Jacobi schedule
+                  with a much stronger initial set of pivots.
+  Householder similarity can also redistribute energy between the diagonal and
+                           off-diagonal parts of the matrix.
+ The 3×3 analysis shows that this redistribution may be favorable or unfavorable:
+small diagonal separation relative to existing off-diagonal coupling favors transfer
+                                 toward the diagonal,
+  while sufficiently large diagonal separation can produce transfer away from it.
+
+  However, the unfavorable effect has an exact ceiling determined by the initial
+                               diagonal spread:
+
+
+     Thus, although diagonal-energy redistribution can oppose the structural
+                        advantage of tridiagonalization,
+the maximum possible loss is bounded by a quantity known before preprocessing.
+
+A further opportunity may arise from reordering the same nonintersecting Jacobi
+                            sets after tridiagonalization
+    so that the first sweep makes better use of the known structural pattern of
+                                  nonzero pivots.
+
+                                      Ⓑ
+                            Experimental conclusions
+
+   We tested six dense symmetric matrix families representing several different
+                                 structural regimes.
+   Five were ordinary test families, and the unequal variance-covariance family
+  was included as a deliberately adverse stress test suggested by the preceding
+                                  energy analysis.
+
+For the original RTX 3060 experiment, the reduction in Jacobi runtime eventually
+                                     exceeded
+       the additional cost of tridiagonalization for all five ordinary families,
+ so the complete Householder preprocessing + cusolverDnDsyevj computation
+                     became faster than standalone Jacobi.
+
+Repeating the experiment with five different base random seeds on the RTX 3060
+              produced the same qualitative family-level behavior.
+
+The eigenvalue-only runtime experiment was also performed on an RTX 5060 Ti
+                       and an A100 using the same first seed.
+Across all three GPUs, the complete preprocessing pipeline had a positive mean
+                                   runtime reduction
+                 for all five ordinary families from n = 128 onward.
+  The processor affected the size at which a sustained positive mean runtime
+              reduction began and the magnitude of that reduction,
+              but not the qualitative separation of the matrix families.
+
+    Averaged across the five ordinary families, the complete-pipeline runtime
+                   reduction ranged across the three GPUs
+                        from 7.5% to 10.0% at n = 128,
+                     and from 20.8% to 31.6% at n = 1024.
+
+    The deliberately adverse unequal variance-covariance family behaved in the
+                                opposite direction.
+        Householder transferred substantial energy away from the diagonal,
+     and the subsequent Jacobi computation required more sweeps and longer
+                                     runtime.
+Its complete-pipeline runtime reduction remained unfavorable at every tested size
+                                on all three GPUs.
+This behavior was consistent with the unfavorable local condition identified by the
+                                     algebra.
+
+      A separate timing experiment requested eigenvectors in both paths.
+It showed the same qualitative separation between the five ordinary families and
+                          the adverse covariance family,
+ although the additional eigenvector work changed the size at which a sustained
+                    positive mean runtime reduction began.
+The reconstructed eigenvectors retained orthogonality to approximately the level
+                     expected from floating-point roundoff.
+
+The adverse covariance family also had by far the largest initial diagonal spread.
+
+
+
+
+  One family benefited disproportionately: matrices with a clustered spectrum.
+They showed a particularly large favorable transfer of energy to the diagonal and
+                     correspondingly large Jacobi savings.
+ The repeated-eigenvalue model analyzed above gives an algebraic explanation
+                                for this tendency.
+
+                                      Ⓒ
+                               Scope of the result
+
+         The experiments therefore support a conditional conclusion:
+     Householder preprocessing can substantially improve a parallel Jacobi
+                                   eigensolver
+                  in 5 out of 6 studied dense matrix groups.
+
+                 The algebra explains both sides of the result:
+     first-band energy concentration creates a favorable starting structure,
+   while unfavorable diagonal-energy redistribution can offset or reverse that
+                                  advantage.
+
+The runtime measurements are specific to the tested matrix families, matrix sizes,
+          three NVIDIA GPUs, and NVIDIA cuSOLVER implementation,
+so we do not claim that the measured mean runtime reductions or their crossover
+                   sizes transfer unchanged to other settings.
+     The consistency across processors and random seeds strengthens the
+                               experimental result,
+       while the underlying algebraic mechanisms are independent of the
+                                 implementation.
+ Thus the O(n³) cost of tridiagonalization is not by itself a reason to reject it as
+                           preprocessing before Jacobi.
+For matrices in favorable structural regimes, the subsequent reduction in Jacobi
+                       work can recover that cost and more;
+a large initial diagonal spread may provide advance warning that preprocessing
+                              may not be beneficial.
+
+
+
+
+      ──────────────────────────────
+
+
+
+
+                                    References
+
+                       ① L. N. Trefethen and D. Bau III
+                Numerical Linear Algebra, lecture 26, lecture 30
+                 SIAM, 1997; 25th-anniversary edition, 2022.
+
+                       ② G. H. Golub and C. F. Van Loan
+                  Matrix Computations, 4th edition, Chapter 8
+                    Johns Hopkins University Press, 2013.
+
+                               ③ F. J. Corbató
+                    On the Coding of Jacobi's Method
+   for Computing Eigenvalues and Eigenvectors of Real Symmetric Matrices
+                 Journal of the ACM, 10(2), 123–125, 1963.
+
+                        ④ J. Demmel and K. Veselić
+                Jacobi's Method is More Accurate than QR
+  SIAM Journal on Matrix Analysis and Applications, 13(4), 1204–1245, 1992.
+                                 ⑤ NVIDIA
+             cuSOLVER Library, CUDA Toolkit Documentation
+Dense symmetric eigensolvers: syevj and syevd; Jacobi performance discussion
+                      for small and medium matrices.
+
+                               ⑥ L.-S. Chien
+ Hierarchical Jacobi Methods and Systems Implementing a Dense Symmetric
+                             Eigenvalue Solver
+     U.S. Patent 10,867,008 B2, assigned to NVIDIA Corporation, 2020.
+
+
+
+
+     ──────────────────────────────
+
